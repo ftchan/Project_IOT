@@ -1,3 +1,4 @@
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -74,7 +75,7 @@ class AssistantHistoryTest(TestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "legacy.sqlite3"
             legacy_turn = str(uuid4())
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 db.execute("""
                     CREATE TABLE assistant_turns (
                         id INTEGER PRIMARY KEY,

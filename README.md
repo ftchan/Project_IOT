@@ -192,6 +192,14 @@ npm run build && npm start
 
 ---
 
+### 场景工作区与旧数据迁移
+
+当前发布场景、可回退的上一版和单独保存的作业蓝图位于 `var/workspace.sqlite3`。导入的 GLB 原文件按内容哈希保存在 `var/workspace-models/<SHA-256>.glb`，场景记录保存模型 ID 与哈希的对应关系。备份或搬迁工作区时，请在服务停止后一起复制数据库和模型目录。项目自带模型继续从 `models/` 加载。
+
+升级后，用之前编辑场景的浏览器和原网址（包括端口）打开工作站，页面会一次性读取旧 IndexedDB，并在模型文件校验通过后提交迁移。之后的读取、保存、发布和回退均通过本地后端。各浏览器及网址独立迁移；已有工作区遇到不同版本时会保留当前内容，同时将来源数据保存在数据库的 `workspace_imports` 表中。迁移中断后可刷新重试。
+
+---
+
 ## 无硬件快速演示
 
 1. **三维蓝图作业模拟**：进入「场景编辑 → 作业蓝图」，加载「标准全流程」模板，开启右侧 **「IO 调试模式」** 后点击 **「同步并运行」**，系统自动切回「全景监控」演示完整五道工序。
@@ -237,6 +245,7 @@ npm run build && npm start
 | `IOT_SPEECH_REPLY_DIR` | 语音回复规则、密钥与固定 WAV 目录 | `var/speech-replies` |
 | `IOT_OPERATION_DB` | 作业采样与助手对话历史 SQLite 路径 | `var/operations.sqlite3` |
 | `IOT_VISION_DB` | 视觉质检记录 SQLite 路径 | `var/vision.sqlite3` |
+| `IOT_WORKSPACE_DB` / `IOT_WORKSPACE_MODELS` | 场景工作区 SQLite 路径与导入模型原文件目录 | `var/workspace.sqlite3` / `var/workspace-models/` |
 | `IOT_WORKCELL_MODE` | 蓝图、点位绑定与 IO 调试配置路径 | `var/workcell-mode.json` |
 
 完整 REST / WebSocket 接口文档在开发模式下可直接访问 `http://127.0.0.1:8001/docs`（或调用 `GET /api/v1/lines/cell-01/operations/catalog`）。主要端点包括：

@@ -1,0 +1,100 @@
+import asyncio
+from contextlib import closing
+from hashlib import sha256
+import json
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+from fastapi import HTTPException
+from starlette.requests import Request
+
+from server.workspace import DraftPlan, LegacyWorkspace, Publish, WorkspaceStore, workspace_router
+
+
+def bundle(revision, files=None):
+    return {"document": {"schemaVersion": 1, "sceneRevision": revision, "units": "m", "coordinateSystem": "Y_UP",
+                         "name": f"工作台 {revision}", "assets": [], "instances": [], "anchors": []}, "files": files or {}}
+
+
+class WorkspaceTest(TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "metadata" / "workspace.sqlite3"
+        self.models = Path(temp.name) / "originals"
+        self.store = WorkspaceStore(self.path, self.models)
+        routes = {route.name: route.endpoint for route in workspace_router(self.store).routes}
+        self.upload = routes["write_model"]
+        self.download = routes["read_model"]
+
+    def put_file(self, digest, content):
+        async def receive():
+            return {"type": "http.request", "body": content, "more_body": False}
+        request = Request({"type": "http", "headers": []}, receive)
+        return asyncio.run(self.upload(digest, request))
+
+    def test_migration_preserves_both_versions_plan_and_exact_model_on_disk(self):
+        original = b"glTF\x00\xff" + b"original model bytes" * 20
+        digest = sha256(original).hexdigest()
+        self.put_file(digest, original)
+        self.put_file(digest, original)
+        revisions = {"active": bundle(9, {"arm": digest}), "previous": bundle(8, {"motor": digest}),
+                     "defaultLayoutVersion": 4}
+        plan = [{"stage": "transfer", "input": "I0.1", "output": ""}]
+        source = LegacyWorkspace(origin="http://127.0.0.1:5173", revisions=revisions, workPlan=plan)
+        self.assertEqual(self.store.import_legacy(source)["status"], "imported")
+        reopened = WorkspaceStore(self.path, self.models)
+        saved = reopened.read()
+        self.assertEqual((saved["revisions"], saved["workPlan"], saved["version"]), (revisions, plan, 1))
+        self.assertEqual(list(self.models.iterdir()), [self.models / f"{digest}.glb"])
+        self.assertEqual(Path(self.download(digest).path).read_bytes(), original)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(json.loads(db.execute("SELECT payload FROM workspace_imports").fetchone()[0]),
+                             {"revisions": revisions, "workPlan": plan})
+            self.assertEqual(db.execute("SELECT typeof(revisions), typeof(work_plan) FROM workspace").fetchone(),
+                             ("text", "text"))
+
+        changed = reopened.publish(Publish(version=1, active=bundle(9), baseline=revisions["active"], defaultLayoutVersion=5))
+        self.assertEqual(changed, {"version": 2, "sceneRevision": 10})
+        self.assertEqual(reopened.import_legacy(source)["status"], "alreadyImported")
+        self.assertIsNone(reopened.read()["workPlan"])
+        self.assertEqual(reopened.read()["revisions"]["previous"], revisions["active"])
+        # Re-publish the previous scene using the normal rollback path.
+        current = reopened.read()["revisions"]
+        reopened.publish(Publish(version=2, active=current["previous"], baseline=current["active"], defaultLayoutVersion=5))
+        self.assertEqual(reopened.read()["revisions"]["active"]["files"], {"arm": digest})
+
+    def test_missing_or_invalid_model_cannot_commit_or_damage_existing_file(self):
+        original = b"custom GLB bytes"
+        digest = sha256(original).hexdigest()
+        source = LegacyWorkspace(origin="local", revisions={"active": bundle(2, {"robot": digest})}, workPlan=[])
+        with self.assertRaises(HTTPException) as failure:
+            self.store.import_legacy(source)
+        self.assertEqual(failure.exception.status_code, 409)
+        self.assertEqual(self.store.read()["version"], 0)
+        self.put_file(digest, original)
+        with self.assertRaises(HTTPException) as failure:
+            self.put_file(digest, b"damaged")
+        self.assertEqual(failure.exception.status_code, 422)
+        self.assertEqual(list(self.models.iterdir()), [self.models / f"{digest}.glb"])
+        self.assertEqual(Path(self.download(digest).path).read_bytes(), original)
+        self.store.import_legacy(source)
+        self.assertEqual(self.store.read()["workPlan"], [])
+
+    def test_late_import_stale_writer_and_retry_preserve_current_workspace(self):
+        self.store.save_plan(DraftPlan(version=0, workPlan=[]))
+        source = LegacyWorkspace(origin="other profile", revisions={"active": bundle(6)},
+                                 workPlan=[{"stage": "inspect", "input": "", "output": "Q1.0"}])
+        receipt = self.store.import_legacy(source)
+        self.assertEqual(receipt["status"], "archived")
+        state = self.store.read()
+        self.assertEqual((state["version"], state["workPlan"], state["revisions"]["active"]), (2, [], bundle(6)))
+        with self.assertRaises(HTTPException) as conflict:
+            self.store.publish(Publish(version=1, active=bundle(7), baseline=bundle(6), defaultLayoutVersion=5))
+        self.assertEqual(conflict.exception.status_code, 409)
+        self.assertEqual(self.store.read(), state)
+        self.assertEqual(self.store.import_legacy(source)["id"], receipt["id"])
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM workspace_imports").fetchone()[0], 1)

@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 全景监控 | `/#monitor` | 三维工作台实时监控、工序与 ABB 六轴状态、视觉采图/历史与 RAPID 当前行；开启调试后右侧显示「I/O 调试」开关，左下角含「产线助手」（右上角下拉菜单配置语音）。 |
 | 轨迹点云 | `/#replay` | 回放真实作业各工序 ABB TCP 轨迹与等高线地台，支持「产线助手」文字/语音诊断查询。 |
-| 场景编辑与交付 | `/#editor`、`/#exchange` | 编排设备与 PLC I/O 作业蓝图，发布/回滚保存在浏览器 IndexedDB（`DEFAULT_LAYOUT_VERSION = 5` 自动迁移旧布局），支持 ZIP 导入导出。 |
+| **场景编辑与交付** | `/#editor` · `/#exchange` | 三维布局、上一发布版与作业蓝图持久化至本机 SQLite，导入 GLB 原文件存于 `var/workspace-models/`。旧浏览器数据首次访问原网址时迁移，保留布局版本升级、发布回退与 ZIP 导入导出。 |
 | 后端通信 | `/#communication` | 查看 PLC、ABB、WebSocket 连接状态与点位原始读数。 |
 | 开发者模式 | `/#developer` | 含真实作业（「IO调试」、「传送带方向」正/反切换与 11 项动作点位绑定）、USB 相机、测试样本、上传照片、质检历史与语音回复。`/#developer?tool=operation&section=io` 直达 IO 调试。 |
 

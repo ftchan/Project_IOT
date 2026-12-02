@@ -1,11 +1,9 @@
 import { PROCESS, type Vec3 } from "../sim/types";
-import { DEFAULT_BUNDLE, DEFAULT_CONVEYOR_SCALE_Y, DEFAULT_WORKBENCH_ID, validateDocument, validateWorkPlan, type Operation, type SceneBundle } from "./document";
+import { DEFAULT_BUNDLE, DEFAULT_CONVEYOR_SCALE_Y, DEFAULT_WORKBENCH_ID, validateDocument, validateWorkPlan, type Operation, type SceneBundle, type SceneDocument } from "./document";
 
-const DB_NAME = "pcb-cell-twin";
-const STORE = "scene-revisions";
-const PLAN_KEY = "work-plan";
 const DEFAULT_LAYOUT_VERSION = 5;
-type StoredRevisions = { active: SceneBundle; previous?: SceneBundle; defaultLayoutVersion?: number };
+type StoredRevisions<B = SceneBundle> = { active: B; previous?: B; defaultLayoutVersion?: number };
+export type WorkspaceData<B = SceneBundle> = { revisions?: StoredRevisions<B>; workPlan?: Operation[] };
 
 function alignPresetConveyors(bundle: SceneBundle): SceneBundle {
   const { instances } = bundle.document;
@@ -116,68 +114,132 @@ function currentRevisions(stored?: StoredRevisions): StoredRevisions | undefined
   };
 }
 
-async function database() {
-  return new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 1);
-    request.onupgradeneeded = () => request.result.createObjectStore(STORE);
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-    request.onblocked = () => reject(new Error("场景存储正被另一个页面升级"));
+type BundleRecord = { document: SceneDocument; files: Record<string, string> };
+type WorkspaceSnapshot = {
+  databaseId: string; version: number; revisions: StoredRevisions<BundleRecord> | null; workPlan: Operation[] | null;
+};
+
+const API = "/api/v1/workspace";
+const migrationKey = "pcb-cell-twin.workspace-sqlite-v1";
+const savedFiles = new WeakMap<Blob, string>();
+let checkedDatabase: string | undefined;
+let workspaceVersion: number | undefined;
+
+async function request(path: string, init?: RequestInit): Promise<Response> {
+  const response = await fetch(API + path, { cache: "no-store", ...init });
+  if (!response.ok) {
+    const error = await response.json().catch(() => null);
+    throw new Error(typeof error?.detail === "string" ? error.detail : `本地工作区请求失败（${response.status}）`);
+  }
+  return response;
+}
+
+async function send<T>(path: string, method: string, body: unknown): Promise<T> {
+  const response = await request(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  return response.json();
+}
+
+async function storeBundle(bundle: SceneBundle, uploaded: Set<string>): Promise<BundleRecord> {
+  const files: [string, string][] = [];
+  for (const [id, blob] of Object.entries(bundle.files)) {
+    let digest = savedFiles.get(blob);
+    if (!digest) {
+      const hash = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+      digest = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+      if (!uploaded.has(digest)) {
+        await request(`/models/${digest}`, { method: "PUT", body: blob });
+        uploaded.add(digest);
+      }
+      savedFiles.set(blob, digest);
+    }
+    files.push([id, digest]);
+  }
+  return { document: bundle.document, files: Object.fromEntries(files) };
+}
+
+async function mapRevisions<A, B>(revisions: StoredRevisions<A>, convert: (bundle: A) => Promise<B>): Promise<StoredRevisions<B>> {
+  const active = await convert(revisions.active);
+  const previous = revisions.previous == null ? undefined : await convert(revisions.previous);
+  return { active, previous, defaultLayoutVersion: revisions.defaultLayoutVersion };
+}
+
+async function restoreRevisions(revisions: StoredRevisions<BundleRecord>): Promise<StoredRevisions> {
+  const loaded = new Map<string, Blob>();
+  return mapRevisions(revisions, async bundle => {
+    const files: [string, Blob][] = [];
+    for (const [id, digest] of Object.entries(bundle.files)) {
+      let blob = loaded.get(digest);
+      if (!blob) {
+        blob = await (await request(`/models/${digest}`)).blob();
+        loaded.set(digest, blob);
+        savedFiles.set(blob, digest);
+      }
+      files.push([id, blob]);
+    }
+    return { document: bundle.document, files: Object.fromEntries(files) };
   });
 }
 
-export async function readWorkspace(): Promise<{ revisions?: StoredRevisions; workPlan?: Operation[] }> {
-  const db = await database();
-  try {
-    return await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE);
-      const store = tx.objectStore(STORE);
-      const revisions = store.get("published");
-      const plan = store.get(PLAN_KEY);
-      tx.oncomplete = () => resolve({ revisions: currentRevisions(revisions.result), workPlan: plan.result });
-      tx.onabort = () => reject(tx.error);
-    });
-  } finally {
-    db.close();
+function migrationComplete(databaseId: string) {
+  if (checkedDatabase === databaseId) return true;
+  try { return localStorage.getItem(migrationKey) === databaseId; } catch { return false; }
+}
+
+async function importOldWorkspace(databaseId: string) {
+  const { readLegacyWorkspace } = await import("./legacyWorkspace");
+  const legacy = await readLegacyWorkspace();
+  let receipt: { status: string; id: string } | undefined;
+  if (legacy?.revisions || legacy?.workPlan !== undefined) {
+    const uploaded = new Set<string>();
+    const revisions = legacy.revisions && await mapRevisions(legacy.revisions, bundle => storeBundle(bundle, uploaded));
+    receipt = await send("/import", "POST", { origin: location.origin, revisions, workPlan: legacy.workPlan });
   }
+  checkedDatabase = databaseId;
+  try { localStorage.setItem(migrationKey, databaseId); } catch { /* This session already completed the check. */ }
+  return receipt;
+}
+
+export async function readWorkspace(): Promise<WorkspaceData & { notice?: string }> {
+  const snapshot = async (): Promise<WorkspaceSnapshot> => (await request("")).json();
+  let state = await snapshot();
+  let notice: string | undefined;
+  if (!migrationComplete(state.databaseId)) {
+    let receipt;
+    try {
+      receipt = await importOldWorkspace(state.databaseId);
+    } catch (error) {
+      notice = `旧浏览器工作区迁移未完成，刷新可重试。${error instanceof Error ? error.message : ""}`;
+    }
+    if (receipt) {
+      state = await snapshot();
+      if (receipt.status === "archived") notice = `旧浏览器数据已另存为迁移记录 ${receipt.id}，已保留本机当前工作区。`;
+    }
+  }
+  const revisions = state.revisions ? currentRevisions(await restoreRevisions(state.revisions)) : undefined;
+  workspaceVersion = state.version;
+  return { revisions, workPlan: state.workPlan ?? undefined, notice };
+}
+
+function versionForSave() {
+  if (workspaceVersion === undefined) throw new Error("本地工作区尚未载入，请刷新后再保存。");
+  return workspaceVersion;
 }
 
 export async function saveWorkPlan(plan: Operation[]) {
-  const data = validateWorkPlan(plan);
-  const db = await database();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE, "readwrite");
-      tx.objectStore(STORE).put(data, PLAN_KEY);
-      tx.oncomplete = () => resolve();
-      tx.onabort = () => reject(tx.error ?? new Error("作业蓝图保存失败"));
-    });
-  } finally {
-    db.close();
-  }
+  const saved = await send<{ version: number }>("/work-plan", "PUT", { version: versionForSave(), workPlan: validateWorkPlan(plan) });
+  workspaceVersion = saved.version;
 }
 
-export async function publishRevision(bundle: SceneBundle, baseline: SceneBundle) {
-  validateDocument(bundle.document);
-  const db = await database();
-  try {
-    return await new Promise<StoredRevisions>((resolve, reject) => {
-      const tx = db.transaction(STORE, "readwrite");
-      const store = tx.objectStore(STORE);
-      const request = store.get("published");
-      let next: StoredRevisions | undefined;
-      request.onsuccess = () => {
-        const previous = currentRevisions(request.result)?.active ?? baseline;
-        const revision = Math.max(previous.document.sceneRevision, bundle.document.sceneRevision) + 1;
-        const document = validateDocument({ ...bundle.document, sceneRevision: revision });
-        next = { active: { ...bundle, document }, previous, defaultLayoutVersion: DEFAULT_LAYOUT_VERSION };
-        store.put(next, "published");
-        store.delete(PLAN_KEY);
-      };
-      tx.oncomplete = () => next ? resolve(next) : reject(new Error("场景保存失败"));
-      tx.onabort = () => reject(tx.error ?? new Error("场景保存事务中止"));
-    });
-  } finally {
-    db.close();
-  }
+export async function publishRevision(bundle: SceneBundle, baseline: SceneBundle): Promise<StoredRevisions> {
+  const version = versionForSave();
+  const document = validateDocument(bundle.document);
+  const uploaded = new Set<string>();
+  const active = await storeBundle({ ...bundle, document }, uploaded);
+  const previous = await storeBundle(baseline, uploaded);
+  const saved = await send<{ version: number; sceneRevision: number }>("/publish", "POST", {
+    version, active, baseline: previous, defaultLayoutVersion: DEFAULT_LAYOUT_VERSION,
+  });
+  workspaceVersion = saved.version;
+  return { active: { ...bundle, document: { ...document, sceneRevision: saved.sceneRevision } },
+    previous: baseline, defaultLayoutVersion: DEFAULT_LAYOUT_VERSION };
 }

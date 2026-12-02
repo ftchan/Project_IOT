@@ -153,18 +153,19 @@ export function App() {
 
   useEffect(() => {
     let current = true;
-    readWorkspace().then(({ revisions, workPlan }) => {
+    readWorkspace().then(({ revisions, workPlan, notice }) => {
       if (!current) return;
       const published = revisions?.active ?? DEFAULT_BUNDLE;
       const plan = workPlan === undefined ? published.document.workPlan ?? DEFAULT_WORK_PLAN : validateWorkPlan(workPlan);
       setActive(published);
       setPrevious(revisions?.previous);
+      if (notice) setProblem(notice);
       if (!edited.current) {
         if (workPlan !== undefined || revisions?.active.document.workPlan) setSavedPlan(plan);
         setDraft(draftAt({ ...published, document: { ...published.document, workPlan: plan } }));
       }
-    }).catch(() => {
-      if (current) setProblem("无法读取浏览器保存的发布场景，已载入默认工作台");
+    }).catch(error => {
+      if (current) setProblem(`无法读取本地工作区，已载入默认工作台。${error instanceof Error ? error.message : ""}`);
     }).finally(() => {
       if (current) setSceneReady(true);
     });
