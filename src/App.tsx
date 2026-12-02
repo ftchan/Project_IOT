@@ -98,10 +98,11 @@ export function App() {
   const edited = useRef(false);
   const saving = useRef(false);
   const feed = useTelemetry();
-  const { subscribe, getConnection, getSnapshot, getWorkcell, readFrame: liveRead, samples } = feed;
+  const { subscribe, getConnection, getSnapshot, getWorkcell, getAbbLive, readFrame: liveRead, samples } = feed;
   const usesFrameUi = route === "monitor" || route === "replay";
   const connection = useSyncExternalStore(subscribe, getConnection);
   const workcell = useSyncExternalStore(subscribe, getWorkcell);
+  const abbLive = useSyncExternalStore(subscribe, getAbbLive);
   const ioDebugEnabled = workcell?.ioDebugEnabled ?? false;
   const openIoDebug = route === "monitor" && query.get("panel") === "io-debug";
   const telemetry = useSyncExternalStore(usesFrameUi ? subscribe : ignoreUpdates, usesFrameUi ? getSnapshot : noSnapshot);
@@ -542,6 +543,7 @@ export function App() {
         framingRail={route === "monitor" ? monitorRail : route === "replay" ? traceRail : null} monitorLoading={monitorLoading}
         selected={editing ? selected : noSelection} tool={tool} snap={snap} trace={trace}
         readFrame={read} readIo={playback ? noSnapshot : getWorkcell}
+        readAbbLive={() => (playback ? null : getAbbLive())}
         onBlueprintTelemetry={setBlueprintTelemetry}
         history={history} stageSamples={stageSamples} onSelect={select}
         onTransform={(id: string, value: Transform) => patch(id, value)} onAsset={addAsset}
@@ -580,7 +582,7 @@ export function App() {
         onTrace={() => setTrace(value => !value)} onReset={() => runtime.current?.resetView()}
         onToggle={player.toggle} onStep={() => player.seek(player.elapsed + 0.1)} onSpeed={player.changeSpeed} onSeek={player.seek}
         onEvidence={showCapture} /> :
-      <Monitor mode={mode} frame={frame} entry={monitorEntry}
+      <Monitor mode={mode} frame={frame} abbLive={playback ? null : abbLive} plcIO={playback ? null : telemetry?.plcIO ?? null} entry={monitorEntry}
         panelOpen={monitorPanelOpen} setPanelOpen={setMonitorPanelOpen}
         tab={monitorTab} setTab={setMonitorTab} registerRail={setMonitorRail}
         inspectionSelection={inspectionSelection} setInspectionSelection={setInspectionSelection}
@@ -607,7 +609,7 @@ export function App() {
     <main data-monitor-entry={route === "monitor" ? monitorEntry : undefined}>
       {!editing && scene}
       <div className="world-gradient" />
-      <Header workspace={workspace} connection={connection} workcell={workcell} inert={monitorLoading && !headerShown} />
+      <Header workspace={workspace} connection={connection} workcell={workcell} abbLive={abbLive} inert={monitorLoading && !headerShown} />
       {workspace === "developer"
         ? <section className="workspace-panel" aria-label="开发者模式">{page}</section>
         : <TabsContent value={workspace} className="workspace-panel">{page}</TabsContent>}

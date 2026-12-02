@@ -9,7 +9,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
-import { clamp, lerp, PROCESS, smooth, STEPS, type ConveyorDirections, type Cycle, type Frame, type IoPointStatus, type SimulationFrame, type Vec3 } from "../sim/types";
+import { clamp, lerp, PROCESS, smooth, STEPS, type AbbLiveData, type ConveyorDirections, type Cycle, type Frame, type IoPointStatus, type JointAngles, type SimulationFrame, type Vec3 } from "../sim/types";
 import type { BlueprintLiveTelemetry, BlueprintProgram, BlueprintRunStatus } from "../blueprint/types";
 import { ASSETS, DEFAULT_BUNDLE, DEFAULT_WORKBENCH_ID, getAssetFile, modelUrl, type Asset, type AssetKind, type Instance, type SceneBundle } from "./document";
 import { BlueprintRunner, type ChoreographyScene } from "./BlueprintChoreography";
@@ -40,6 +40,7 @@ type RuntimeCallbacks = {
   onReferencePoint(id: string, point: Vec3): void;
   readIo(): readonly IoPointStatus[] | undefined;
   readConveyorDirections?(): ConveyorDirections | undefined;
+  readAbbLive?(): AbbLiveData | null;
   readBlueprint?(): {
     ioDebugEnabled: boolean;
     program: BlueprintProgram | null | undefined;
@@ -442,6 +443,10 @@ export class Runtime {
   private blueprintActive = false;
   private lastBlueprintReportAt = 0;
   private lastBlueprintStepKey = "";
+  private abbLiveActive = false;
+  private abbLiveSmoothed: JointAngles | null = null;
+  private abbLiveTickAt = 0;
+  private abbLiveLastObservedAt = -1;
   private history: Cycle | null = null;
   private stageSamples: readonly Frame[] = [];
   private stageTraceDirty = true;
@@ -1043,7 +1048,12 @@ export class Runtime {
     const prior = this.bundle;
     if (prior && this.robotOnly === robotOnly && this.matteFinish === matteFinish && prior.files === bundle.files && prior.document.assets === bundle.document.assets &&
         this.sceneObjects.size === bundle.document.instances.length &&
-        bundle.document.instances.every(i => this.sceneObjects.get(i.id)?.asset.id === i.assetId)) {
+        bundle.document.instances.every(instance => {
+          const entry = this.sceneObjects.get(instance.id);
+          // Parent and drive changes can change the gripper, conveyor and trace-view meshes.
+          return entry?.asset.id === instance.assetId && entry.instance.parentId === instance.parentId &&
+            entry.instance.driven === instance.driven;
+        })) {
       this.bundle = bundle;
       if (prior.document.instances !== bundle.document.instances || prior.document.anchors !== bundle.document.anchors) this.applyInstances(bundle);
       // Reusing the assembly also clears progress from an interrupted load.
@@ -1106,6 +1116,7 @@ export class Runtime {
   }
 
   private clearAssembly() {
+    this.clearLiveAbbTracking();
     this.controls.detach();
     if (this.fixture) {
       this.fixture.geometry.dispose();
@@ -1255,6 +1266,7 @@ export class Runtime {
   }
 
   private restorePose() {
+    this.clearLiveAbbTracking();
     this.ioPoseDirty = true;
     this.ioTravel.belt = this.ioTravel.uv = 0;
     for (const item of this.sceneObjects.values()) {
@@ -1369,7 +1381,9 @@ export class Runtime {
       compactLayout: this.compactLayout,
     };
 
-    const liveJoints = mode === "plc" && this.last?.source === "live" ? this.last.abb.joints : undefined;
+    const liveJoints = mode === "plc"
+      ? (this.last?.source === "live" ? this.last.abb.joints : this.handlers.readAbbLive?.()?.joints)
+      : undefined;
     const telemetry = this.blueprintRunner.apply(
       scene,
       program,
@@ -1410,6 +1424,65 @@ export class Runtime {
       this.handlers.onBlueprintTelemetry?.(telemetry);
     }
     return true;
+  }
+
+  private clearLiveAbbTracking() {
+    this.abbLiveActive = false;
+    this.abbLiveSmoothed = null;
+    this.abbLiveTickAt = 0;
+    this.abbLiveLastObservedAt = -1;
+  }
+
+  private applyLiveAbb(time: number) {
+    const abbLive = this.handlers.readAbbLive?.() ?? null;
+    const robot = this.device("robot")?.action;
+    if (!abbLive || !(robot instanceof Robot)) {
+      if (this.abbLiveActive) this.restorePose();
+      return;
+    }
+    const target = abbLive.joints;
+    const dt = this.abbLiveTickAt > 0 ? clamp((time - this.abbLiveTickAt) / 1000, 0, 0.1) : 0.016;
+    this.abbLiveTickAt = time;
+    let moved = !this.abbLiveActive;
+    if (!this.abbLiveSmoothed || this.reducedMotion.matches) {
+      this.abbLiveSmoothed = [...target] as JointAngles;
+      moved = true;
+    } else {
+      const alpha = 1 - Math.exp(-dt * 18);
+      for (let i = 0; i < 6; i++) {
+        const diff = target[i] - this.abbLiveSmoothed[i];
+        if (Math.abs(diff) > 0.005) {
+          this.abbLiveSmoothed[i] = Math.abs(diff) < 0.03 ? target[i] : this.abbLiveSmoothed[i] + diff * alpha;
+          moved = true;
+        }
+      }
+    }
+    if (moved) {
+      robot.setJointAngles(this.abbLiveSmoothed, "controller");
+      if (time - this.lastShadowAt >= 180) {
+        this.renderer.shadowMap.needsUpdate = true;
+        this.lastShadowAt = time;
+      }
+      this.invalidate();
+    }
+    const observedAt = abbLive.observedAtMs ?? 0;
+    if (this.visiblePath && (moved || observedAt !== this.abbLiveLastObservedAt)) {
+      const key = "abb-live/" + this.layoutGeneration;
+      if (this.traceKey !== key) {
+        this.traceKey = key;
+        this.count = 0;
+        this.lastPoint.set(99, 99, 99);
+      }
+      const prevCount = this.count;
+      robot.tcp.getWorldPosition(this.position);
+      this.appendPoint(this.position, 0.00004);
+      if (this.count !== prevCount) {
+        this.path.geometry.setDrawRange(0, this.count);
+        this.path.geometry.getAttribute("position").needsUpdate = true;
+      }
+    }
+    this.abbLiveLastObservedAt = observedAt;
+    this.abbLiveActive = true;
   }
 
   private applyMonitorIo(time: number, opening?: number) {
@@ -1639,7 +1712,7 @@ export class Runtime {
   }
 
   private setRobotPose(robot: Robot, frame: Frame) {
-    robot.setJointAngles(frame.abb.joints);
+    robot.setJointAngles(frame.abb.joints, frame.source === "live" ? "controller" : "model");
     if (frame.source === "simulation") this.workpieceMotion?.aim(frame);
   }
 
@@ -1754,11 +1827,10 @@ export class Runtime {
       this.restorePose();
       this.updateMonitorStage(null);
     }
-    if (monitor && frame?.source !== "simulation") {
-      if (!this.applyMonitorBlueprint(time)) {
-        this.applyMonitorIo(time, frame?.abb.opening);
-      }
-    }
+    const monitorIo = monitor && frame?.source !== "simulation" && !this.applyMonitorBlueprint(time);
+    if (monitorIo) this.applyMonitorIo(time, frame ? frame.abb.opening : this.handlers.readAbbLive?.()?.opening);
+    if (monitorIo && !frame) this.applyLiveAbb(time);
+    else if (this.abbLiveActive) this.clearLiveAbbTracking();
     if (this.viewTransition) {
       const { start, duration } = this.viewTransition;
       this.applyViewTransition(this.reducedMotion.matches ? 1 : clamp((time - start) / duration));

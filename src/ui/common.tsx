@@ -17,7 +17,7 @@ import { Button as LibraryButton } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { TabsList, TabsTrigger } from "@/components/ui/tabs";
 import robotArmIcon from "../assets/robot-arm.png";
-import type { DeviceStatus, Result, WorkcellStatus } from "../sim/types";
+import type { AbbLiveData, DeviceStatus, Result, WorkcellStatus } from "../sim/types";
 import type { Connection } from "../sim/useTelemetry";
 import { getEffectiveTheme, subscribeTheme, toggleTheme } from "./theme";
 
@@ -217,7 +217,47 @@ export const deviceLabels: Record<DeviceStatus, string> = {
   stale: "数据超时",
 };
 
-export function liveOperationLabel(status: WorkcellStatus | null) {
+export function abbOpModeInfo(opMode?: string | null): { label: string; code: string; tone: "active" | "warn" | "standby" } {
+  switch ((opMode ?? "").toUpperCase()) {
+    case "AUTO":
+      return { label: "自动模式", code: "AUTO", tone: "active" };
+    case "MANR":
+      return { label: "手动限速", code: "MANR", tone: "warn" };
+    case "MANF":
+      return { label: "手动全速", code: "MANF", tone: "warn" };
+    case "AUTO_CH":
+      return { label: "切换自动中", code: "AUTO_CH", tone: "warn" };
+    case "MANF_CH":
+      return { label: "切换全速中", code: "MANF_CH", tone: "warn" };
+    case "INIT":
+      return { label: "初始化", code: "INIT", tone: "standby" };
+    default:
+      return { label: opMode ? opMode : "未读取", code: opMode ? opMode.toUpperCase() : "—", tone: "standby" };
+  }
+}
+
+export function abbCtrlStateInfo(ctrlState?: string | null): { label: string; code: string; tone: "active" | "warn" | "standby" } {
+  switch ((ctrlState ?? "").toLowerCase()) {
+    case "motoron":
+      return { label: "电机上电", code: "MOTOR ON", tone: "active" };
+    case "motoroff":
+      return { label: "电机断电", code: "MOTOR OFF", tone: "standby" };
+    case "guardstop":
+      return { label: "安全门停止", code: "GUARD STOP", tone: "warn" };
+    case "emergencystop":
+      return { label: "急停触发", code: "E-STOP", tone: "warn" };
+    case "emergencystopreset":
+      return { label: "急停复位中", code: "E-STOP RST", tone: "warn" };
+    case "sysfail":
+      return { label: "系统故障", code: "SYS FAIL", tone: "warn" };
+    case "init":
+      return { label: "初始化", code: "INIT", tone: "standby" };
+    default:
+      return { label: ctrlState ? ctrlState : "未读取", code: ctrlState ? ctrlState.toUpperCase() : "—", tone: "standby" };
+  }
+}
+
+export function liveOperationLabel(status: WorkcellStatus | null, abbLive?: AbbLiveData | null) {
   if (!status) return "等待工作站连接";
   if (status.ioDebugEnabled && status.blueprintRun?.state === "running") return "作业蓝图模拟运行中";
   if (status.ioDebugEnabled && status.blueprintRun?.state === "paused") return "作业蓝图已暂停";
@@ -230,6 +270,11 @@ export function liveOperationLabel(status: WorkcellStatus | null) {
   }
   if (status.liveRunning) return "真实作业进行中";
   if (status.liveReady) return "现场设备就绪，等待作业";
+  if (status.abb === "online") {
+    const mode = abbOpModeInfo(abbLive?.opMode);
+    const exec = abbLive?.running ? "RAPID 运行中" : "RAPID 待机";
+    return `ABB 在线 │ ${mode.label} │ ${exec}`;
+  }
   if (!status.planValid) return "等待配置 PLC I/O 点位";
   if (status.missingPoints.length || status.unlinkedStage)
     return "等待匹配 PLC I/O 点位";
@@ -240,16 +285,19 @@ export function Header({
   workspace,
   connection,
   workcell,
+  abbLive,
   inert,
 }: {
   workspace: Workspace;
   connection: Connection;
   workcell: WorkcellStatus | null;
+  abbLive?: AbbLiveData | null;
   inert?: boolean;
 }) {
   const headerRef = useRef<HTMLElement>(null);
   const navigation = useRef<HTMLElement>(null);
   const live = connection === "online" && workcell;
+  const abbMode = abbOpModeInfo(abbLive?.opMode);
   const status = live
     ? workcell.ioDebugEnabled && workcell.blueprintRun?.state === "running"
       ? "蓝图模拟中"
@@ -261,7 +309,9 @@ export function Header({
             ? "真实作业中"
             : workcell.liveReady
               ? "现场设备就绪"
-              : "等待现场数据"
+              : workcell.abb === "online"
+                ? `ABB ${abbMode.code}`
+                : "等待现场数据"
     : connectionLabels[connection];
 
   useEffect(() => {
@@ -289,7 +339,7 @@ export function Header({
   }, [workspace]);
 
   const connectionState =
-    live && !workcell.liveReady && !workcell.ioDebugEnabled
+    live && !workcell.liveReady && workcell.abb !== "online" && !workcell.ioDebugEnabled
       ? "connecting"
       : connection;
 

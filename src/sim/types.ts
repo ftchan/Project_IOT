@@ -56,14 +56,91 @@ interface PlcFrame {
   captureSeq: number;
 }
 
+export interface AbbSignal {
+  name: string;
+  type: "DI" | "DO" | "GI" | "GO" | "AI" | "AO";
+  value: number;
+  category?: string;
+}
+
+export interface AbbProgramSource {
+  task: string;
+  module: string;
+  routine: string;
+  revision: string;
+  lines: string[];
+}
+
+export interface AbbCollectorStatus {
+  enabled: boolean;
+  url: string;
+  user: string;
+  hasPassword: boolean;
+  unit: string;
+  task: string;
+  tool: string;
+  interval: number;
+  connected: boolean;
+  lastSampleAtMs: number | null;
+  latencyMs: number | null;
+  error: string;
+  sampleCount: number;
+}
+
+export interface PlcCollectorSummary {
+  pduSize: number;
+  mode: "auto" | "manual" | "unknown";
+  running: boolean;
+  stopped: boolean;
+  pointCount: number;
+  activeCounts: Record<"I" | "Q" | "M" | "V", number>;
+  yAxisPos: number | null;
+  zAxisPos: number | null;
+  yHomed: boolean;
+  zHomed: boolean;
+  rawHex: Record<"I" | "Q" | "M", string>;
+}
+
+export interface PlcCollectorStatus {
+  enabled: boolean;
+  host: string;
+  port: number;
+  localTsap: string;
+  remoteTsap: string;
+  interval: number;
+  connected: boolean;
+  lastSampleAtMs: number | null;
+  latencyMs: number | null;
+  error: string;
+  sampleCount: number;
+  summary: PlcCollectorSummary | null;
+}
+
 interface AbbFrame {
   program: string;
   joints: JointAngles;
   tcpM: Vec3;
   io?: PlcBits;
+  signals?: AbbSignal[];
+  opMode?: string;
+  ctrlState?: string;
+  execState?: string;
+  speedRatio?: number;
+  mechUnit?: string;
+  tool?: string;
+  task?: string;
+  module?: string;
+  routine?: string;
   loads?: JointAngles;
   line?: number;
   statement?: string;
+  programRevision?: string;
+}
+
+export interface AbbLiveData extends AbbFrame {
+  running: boolean;
+  opening?: number;
+  observedAtMs?: number;
 }
 
 export interface SimulationFrame extends FrameBase {
@@ -150,6 +227,7 @@ export interface Snapshot {
   plcIO?: PlcBits | null;
   abbTcp?: { tcpM: Vec3; observedAtMs: number } | null;
   robotIO?: PlcBits | null;
+  abbLive?: AbbLiveData | null;
 }
 
 export interface CycleSummary {

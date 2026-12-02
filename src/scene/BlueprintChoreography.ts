@@ -760,7 +760,7 @@ export class BlueprintRunner {
     // 1. Robot pose & opening (preserve live ABB joint angles when real robot telemetry is online)
     if (robot) {
       if (liveRobotJoints) {
-        robot.action.setJointAngles(liveRobotJoints);
+        robot.action.setJointAngles(liveRobotJoints, "controller");
       } else {
         const worldTarget = parent.localToWorld(this.worldPoint.copy(state.robotTarget));
         robot.action.aimWorkpiece(worldTarget, robot.group);

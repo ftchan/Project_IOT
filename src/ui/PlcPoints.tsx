@@ -98,6 +98,8 @@ export function PlcPoints({ plan, feed, paused }: {
   </section>;
 }
 
+import { abbCtrlStateInfo, abbOpModeInfo } from "./common";
+
 function robotBitValue(address: string, io?: PlcBits | null): 0 | 1 | undefined {
   const value = io?.[address];
   if (value === true || value === 1) return 1;
@@ -106,34 +108,57 @@ function robotBitValue(address: string, io?: PlcBits | null): 0 | 1 | undefined 
 
 export function RobotIoPoints({ feed }: { feed: TelemetryFeed }) {
   const getReadings = useMemo(() => {
-    let readings: { source: string; values: (0 | 1 | undefined)[]; count: number } | undefined;
+    let readings: {
+      source: string;
+      values: (0 | 1 | undefined)[];
+      count: number;
+      signalCount: number;
+      highCount: number;
+      modeText: string;
+    } | undefined;
     return () => {
       const connection = feed.getConnection();
       const snapshot = connection === "online" ? feed.getSnapshot() : null;
       const robotIO = snapshot?.robotIO;
+      const abbLive = snapshot?.abbLive;
       const source = connection === "offline" ? "遥测离线"
-        : snapshot ? (robotIO ? "真机遥测" : "机器人 I/O 未上报") : "等待遥测";
+        : snapshot ? (abbLive || robotIO ? "真机遥测" : "机器人 I/O 未上报") : "等待遥测";
+      const signalMap = new Map<string, number>();
+      if (abbLive?.signals) {
+        for (const sig of abbLive.signals) signalMap.set(sig.name, sig.value ? 1 : 0);
+      }
       const values = KEY_ROBOT_IO_ROWS.flatMap(row => [
-        robotBitValue(row.di, robotIO),
-        robotBitValue(row.do, robotIO),
+        robotBitValue(row.di, robotIO) ?? (signalMap.has(row.di) ? (signalMap.get(row.di) as 0 | 1) : undefined),
+        robotBitValue(row.do, robotIO) ?? (signalMap.has(row.do) ? (signalMap.get(row.do) as 0 | 1) : undefined),
       ]);
       const count = robotIO ? Object.keys(robotIO).length : 0;
+      const signalCount = abbLive?.signals?.length ?? count;
+      const highCount = abbLive?.signals
+        ? abbLive.signals.filter(sig => Boolean(sig.value)).length
+        : robotIO ? Object.values(robotIO).filter(Boolean).length : 0;
+      const modeText = abbLive
+        ? `${abbOpModeInfo(abbLive.opMode).label} │ ${abbCtrlStateInfo(abbLive.ctrlState).label}`
+        : "";
       if (
         readings?.source === source &&
         readings.count === count &&
+        readings.signalCount === signalCount &&
+        readings.highCount === highCount &&
+        readings.modeText === modeText &&
         values.every((value, index) => value === readings?.values[index])
       ) return readings;
-      readings = { source, values, count };
+      readings = { source, values, count, signalCount, highCount, modeText };
       return readings;
     };
   }, [feed]);
-  const { source, values, count } = useSyncExternalStore(feed.subscribe, getReadings);
+  const { source, values, signalCount, highCount, modeText } = useSyncExternalStore(feed.subscribe, getReadings);
 
   return <section className="plc-io robot-io" aria-label="机器人 I/O 检测">
     <header className="plc-io-heading">
       <h3>机器人 I/O 检测</h3>
       <span>{source}</span>
     </header>
+    {modeText && <small className="robot-io-summary ef-field">{modeText}</small>}
     <table>
       <caption className="sr-only">ABB DSQC652 机器人输入与输出信号</caption>
       <thead><tr><th scope="col">功能</th><th scope="col">DI 输入</th><th scope="col">DO 输出</th></tr></thead>
@@ -160,7 +185,7 @@ export function RobotIoPoints({ feed }: { feed: TelemetryFeed }) {
       })}</tbody>
     </table>
     <small className="robot-io-summary">
-      {count ? `DSQC652 已上报 ${count} 路 DI/DO` : "DSQC652 · 16 路 DI / 16 路 DO"}
+      {signalCount ? `已上报 ${signalCount} 路 DI/DO（高电平 ${highCount} 路）` : "DSQC652 │ 16 路 DI / 16 路 DO"}
     </small>
   </section>;
 }

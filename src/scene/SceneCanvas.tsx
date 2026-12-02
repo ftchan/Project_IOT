@@ -1,7 +1,7 @@
 import { AlertTriangle, LoaderCircle } from "lucide-react";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { BlueprintLiveTelemetry } from "../blueprint/types";
-import type { Cycle, Frame, Vec3, WorkcellStatus } from "../sim/types";
+import type { AbbLiveData, Cycle, Frame, Vec3, WorkcellStatus } from "../sim/types";
 import type { SceneBundle } from "./document";
 import { Runtime, type Framing, type Tool, type Transform } from "./Runtime";
 import { Button, Panel } from "../ui/common";
@@ -19,6 +19,7 @@ interface Props {
   trace: boolean;
   readFrame: () => Frame | null;
   readIo: () => WorkcellStatus | null;
+  readAbbLive?: () => AbbLiveData | null;
   onBlueprintTelemetry?(telemetry: BlueprintLiveTelemetry | null): void;
   history: Cycle | null;
   stageSamples: readonly Frame[];
@@ -50,6 +51,7 @@ export function SceneCanvas(props: Props) {
         onReferencePoint: (id, point) => latest.current.onReferencePoint(id, point),
         readIo: () => latest.current.readIo()?.ioPoints,
         readConveyorDirections: () => latest.current.readIo()?.conveyorDirections,
+        readAbbLive: () => latest.current.readAbbLive?.() ?? null,
         readBlueprint: () => {
           const workcell = latest.current.readIo();
           return workcell

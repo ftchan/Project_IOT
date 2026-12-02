@@ -5,7 +5,7 @@ import json
 import math
 from pathlib import Path
 
-PROCESS = json.loads((Path(__file__).resolve().parents[1] / "shared/process.json").read_text())
+PROCESS = json.loads((Path(__file__).resolve().parents[1] / "shared/process.json").read_text(encoding="utf-8"))
 STEPS = PROCESS["steps"]
 DURATION = PROCESS["duration"]
 HZ = PROCESS["sampleHz"]

@@ -52,6 +52,7 @@
     "gantryClear": 42.6
   },
   "robotBase": { "position": [0.18, 0.718, -0.105], "yaw": 0.27, "scale": 1.08 },
+  "robotHomeJointsDeg": [0.447674, 3.85581, -0.687368, -1.47287, 87.4033, -122.102],
   "robotGripOffset": 0.078,
   "robotGripDrop": 0.060,
   "robotClosedOpening": 0.12,

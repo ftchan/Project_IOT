@@ -371,7 +371,7 @@ export function MonitorAssistant({ active, visible = true, frame, onEvidence, on
   const localSpeech = useLocalSpeech(
     ({ text, ...match }) => void send(text, "voice", match),
     {
-      autoStart: active,
+      autoStart: false,
       onWake: (_keyword, reply, interrupted) => {
         if (interrupted) {
           cancelAssistantRequests(requests.current);
@@ -408,19 +408,19 @@ export function MonitorAssistant({ active, visible = true, frame, onEvidence, on
   const speaking = Boolean(playback.status);
   const awakened = input.status === "listening" || input.status === "finalizing" || playback.wakeSpeaking;
   const listening = input.status !== "stopped" && input.status !== "error";
-  const listenAction = listening ? "关闭语音唤醒" : "开启语音唤醒";
+  const listenAction = listening ? "关闭语音监听" : "开启语音监听";
   const listenStatus = playback.wakeSpeaking
     ? `已唤醒 │ ${input.wakeReply || "我在，请说"}`
     : {
-      stopped: stoppedStatus[input.reason] ?? "语音监听已暂停，点击麦克风开启",
-      starting: "正在启动语音唤醒…",
+      stopped: stoppedStatus[input.reason] ?? "语音监听未开启，点击麦克风开启",
+      starting: "正在启动语音监听…",
       idle: input.wakeWord ? `待命中 │ 请说「${input.wakeWord.replace(/[，,]/g, "")}」唤醒` : "待命中 │ 等待语音唤醒",
       listening: "已唤醒 │ 请说出指令或问题",
       finalizing: "正在识别语音指令…",
       suspended: input.reason === "barge_in"
         ? `播报中 │ 说「${(input.wakeWord || "你好小智").replace(/[，,]/g, "")}」可随时打断`
         : "播报期间暂停监听",
-      error: "点击麦克风重新开启语音唤醒",
+      error: "点击麦克风重新开启语音监听",
     }[input.status];
 
   function changeOpen(next: boolean) {
@@ -464,7 +464,10 @@ export function MonitorAssistant({ active, visible = true, frame, onEvidence, on
     setHistoryOpen(false);
   }
 
-  const closeOnExit = useEffectEvent(() => changeOpen(false));
+  const closeOnExit = useEffectEvent(() => {
+    changeOpen(false);
+    if (listening) localSpeech.stop();
+  });
   useEffect(() => { if (!active) closeOnExit(); }, [active]);
   useEffect(() => {
     if (!active) return;

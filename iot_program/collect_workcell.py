@@ -20,6 +20,7 @@ from xml.etree import ElementTree
 
 import numpy as np
 
+from server.abb_collector import default_base_transform, rws_optional_state, rws_signals
 from server.operation import AbbObservation, PlcObservation, PROCESS, sample_timeout
 from server.operation_queries import StageEdge
 from server.cycle_history import RoutingFeedback
@@ -75,16 +76,17 @@ def rws_state(client, url, kind, title=None):
 
 
 def abb_sample(client, args, transform):
-    unit = args.url.rstrip("/") + "/rw/motionsystem/mechunits/" + quote(args.unit, safe="")
+    base_url = args.url.rstrip("/")
+    unit = base_url + "/rw/motionsystem/mechunits/" + quote(args.unit, safe="")
     joints = rws_state(client, unit + "/jointtarget", "ms-jointtarget")
     tcp = rws_state(client, unit + "/robtarget?" + urlencode({"coordinate": "Base", "tool": args.tool}), "ms-robtargets")
-    state = rws_state(client, args.url.rstrip("/") + "/rw/rapid/execution", "rap-execution")["ctrlexecstate"]
+    state = rws_state(client, base_url + "/rw/rapid/execution", "rap-execution")["ctrlexecstate"]
     if state not in {"running", "stopped"}:
         raise ValueError("RAPID 运行状态不可用")
-    program, line = "", None
+    module_name, routine_name, program, line = None, None, "", None
     if args.task:
         try:
-            pointer = rws_state(client, args.url.rstrip("/") + "/rw/rapid/tasks/" + quote(args.task, safe="") +
+            pointer = rws_state(client, base_url + "/rw/rapid/tasks/" + quote(args.task, safe="") +
                                 "/pcp", "pcp-info", "progpointer")
         except HTTPError as error:
             if error.code not in (400, 403, 404):
@@ -92,13 +94,51 @@ def abb_sample(client, args, transform):
         except ValueError:
             pass
         else:
-            program = "/".join(v for v in (pointer.get("modulename") or pointer.get("modulemame"), pointer.get("routinename")) if v)
+            module_name = (pointer.get("modulename") or pointer.get("modulemame") or "").strip() or None
+            routine_name = (pointer.get("routinename") or "").strip() or None
+            program = "/".join(v for v in (module_name, routine_name) if v)
             row = pointer.get("beginposition", "").partition(",")[0].strip()
             line = int(row) if row.isdecimal() and int(row) > 0 else None
+    opmode_row = rws_optional_state(client, base_url + "/rw/panel/opmode", "pnl-opmode")
+    op_mode = (opmode_row.get("opmode") or "").strip().upper() if opmode_row else None
+    ctrl_row = rws_optional_state(client, base_url + "/rw/panel/ctrlstate", "pnl-ctrlstate")
+    ctrl_state = (ctrl_row.get("ctrlstate") or "").strip().lower() if ctrl_row else None
+    speed_row = rws_optional_state(client, base_url + "/rw/panel/speedratio", "pnl-speedratio")
+    speed_ratio = None
+    if speed_row and (raw_speed := (speed_row.get("speedratio") or "").strip()):
+        try:
+            speed_ratio = max(0, min(100, int(round(float(raw_speed)))))
+        except ValueError:
+            speed_ratio = None
+    signals, robot_io = (None, None)
+    try:
+        fetched_signals, fetched_io = rws_signals(client, base_url)
+        if fetched_signals:
+            signals = fetched_signals
+        if fetched_io:
+            robot_io = fetched_io
+    except (HTTPError, URLError, OSError, ValueError, ElementTree.ParseError, json.JSONDecodeError):
+        pass
     rotation, origin = transform
     position = rotation @ (np.array([float(tcp[axis]) for axis in "xyz"]) / 1000) + origin
-    return AbbObservation(running=state == "running", joints=[float(joints[f"rax_{i}"]) for i in range(1, 7)],
-                          tcpM=position.tolist(), program=program, line=line)
+    return AbbObservation(
+        running=state == "running",
+        joints=[float(joints[f"rax_{i}"]) for i in range(1, 7)],
+        tcpM=position.tolist(),
+        io=robot_io,
+        signals=signals,
+        opMode=op_mode or None,
+        ctrlState=ctrl_state or None,
+        execState=state,
+        speedRatio=speed_ratio,
+        mechUnit=args.unit,
+        tool=args.tool or None,
+        task=args.task or None,
+        module=module_name,
+        routine=routine_name,
+        program=program,
+        line=line,
+    )
 
 
 class PlcQueue:
@@ -168,7 +208,9 @@ def run(args):
     client = source_client(args.url)
     workstation = build_opener(ProxyHandler({}))
     base = f"http://127.0.0.1:{args.port}/api/v1/lines/{PROCESS['line']}/live/"
-    transform = base_transform(args.base_to_scene) if args.device == "abb" else None
+    transform = (
+        base_transform(args.base_to_scene) if getattr(args, "base_to_scene", None) else default_base_transform()
+    ) if args.device == "abb" else None
     queue = PlcQueue(args.queue, args.url, base) if args.device == "plc" else None
     stopped = Event()
     worker = None
@@ -233,8 +275,8 @@ def main():
     abb.add_argument("--url", required=True)
     abb.add_argument("--unit", default="ROB_1")
     abb.add_argument("--task", help="提供任务名时一并读取 RAPID 程序指针")
-    abb.add_argument("--tool", required=True, help="已校核的实际工具名")
-    abb.add_argument("--base-to-scene", required=True, help="现场标定 JSON")
+    abb.add_argument("--tool", default="tool0", help="已校核的实际工具名（默认 tool0）")
+    abb.add_argument("--base-to-scene", default=None, help="可选现场标定 JSON（留空时使用 shared/process.json 默认位姿）")
     args = parser.parse_args()
     if not 0.05 <= args.interval < sample_timeout or not 1 <= args.port <= 65535:
         parser.error("请核对工作站端口和小于时效阈值的采样间隔")

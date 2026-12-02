@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 import os
 from pathlib import Path
 
@@ -6,6 +7,7 @@ from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconn
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from .abb_collector import AbbCollectorManager, abb_router
 from .assistant_history import history_router
 from .cycle_history import history_router as cycle_history_router
 from .local_access import require_local
@@ -16,6 +18,7 @@ from .operation import (
 from .operation_archive import OperationArchive
 from .operation_assistant import assistant_router
 from .operation_queries import StageEdge, operation_router, record_stage_edge
+from .plc_collector import PlcCollectorManager, plc_router
 from .speech_api import router as speech_router
 from .speech_replies import router as reply_router
 from .speech_synthesis import router as synthesis_router
@@ -28,16 +31,37 @@ from .workspace import WorkspaceStore, workspace_router
 ROOT = Path(__file__).resolve().parents[1]
 LINE = PROCESS["line"]
 recipe()  # Validate and freeze the configured U6 limits before accepting captures.
-app = FastAPI(title="PCB 数字孪生工作站", version="0.2.0")
+archive = OperationArchive(os.environ.get("IOT_OPERATION_DB", ROOT / "var/operations.sqlite3"))
+workcell = Workcell(os.environ.get("IOT_WORKCELL_MODE", ROOT / "var/workcell-mode.json"), archive)
+abb_collector = AbbCollectorManager(workcell, os.environ.get("IOT_ABB_COLLECTOR_CONFIG", ROOT / "var/abb-collector.json"))
+plc_collector = PlcCollectorManager(workcell, os.environ.get("IOT_PLC_COLLECTOR_CONFIG", ROOT / "var/plc-collector.json"))
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    if os.environ.get("IOT_DISABLE_ABB_COLLECTOR") != "1":
+        abb_collector.start()
+    if os.environ.get("IOT_DISABLE_PLC_COLLECTOR") != "1":
+        plc_collector.start()
+    try:
+        yield
+    finally:
+        plc_collector.stop()
+        abb_collector.stop()
+
+
+app = FastAPI(title="PCB 数字孪生工作站", version="0.2.0", lifespan=lifespan)
 app.include_router(vision_router)
 app.include_router(vision_comparison_router)
 app.include_router(camera_router)
 app.include_router(speech_router)
 app.include_router(reply_router)
 app.include_router(synthesis_router)
-archive = OperationArchive(os.environ.get("IOT_OPERATION_DB", ROOT / "var/operations.sqlite3"))
-workcell = Workcell(os.environ.get("IOT_WORKCELL_MODE", ROOT / "var/workcell-mode.json"), archive)
 app.state.workcell = workcell
+app.state.abb_collector = abb_collector
+app.state.plc_collector = plc_collector
+app.include_router(abb_router(workcell, abb_collector))
+app.include_router(plc_router(workcell, plc_collector))
 app.include_router(operation_router(archive, workcell))
 app.include_router(assistant_router(archive, workcell))
 app.include_router(history_router(archive))

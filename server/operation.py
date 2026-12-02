@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StrictBool, StrictInt, field_validator, model_validator
 
-PROCESS = json.loads((Path(__file__).resolve().parents[1] / "shared/process.json").read_text())
+PROCESS = json.loads((Path(__file__).resolve().parents[1] / "shared/process.json").read_text(encoding="utf-8"))
 stages = {step["id"]: index for index, step in enumerate(PROCESS["steps"])}
 io_actions = {action["id"] for action in PROCESS["ioActions"]}
 address_pattern = re.compile(r"[IQ]\d{1,5}\.[0-7]")
@@ -182,6 +182,25 @@ class PlcObservation(BaseModel):
         return self
 
 
+class AbbSignal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=120)
+    type: Literal["DI", "DO", "GI", "GO", "AI", "AO"] = "DI"
+    value: StrictInt | FiniteFloat
+    category: str = Field(default="", max_length=80)
+
+
+class AbbProgramSource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task: str = Field(default="T_ROB1", max_length=64)
+    module: str = Field(min_length=1, max_length=120)
+    routine: str = Field(default="", max_length=120)
+    revision: str = Field(min_length=1, max_length=64)
+    lines: list[str] = Field(default_factory=list, max_length=20000)
+
+
 class AbbObservation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -189,11 +208,22 @@ class AbbObservation(BaseModel):
     joints: list[FiniteFloat] = Field(min_length=6, max_length=6)
     tcpM: list[FiniteFloat] = Field(min_length=3, max_length=3)
     io: dict[str, Signal] | None = Field(default=None, max_length=128)
+    signals: list[AbbSignal] | None = Field(default=None, max_length=512)
+    opMode: str | None = Field(default=None, max_length=32)
+    ctrlState: str | None = Field(default=None, max_length=32)
+    execState: str | None = Field(default=None, max_length=32)
+    speedRatio: Annotated[int, Field(ge=0, le=100)] | None = None
+    mechUnit: str | None = Field(default=None, max_length=64)
+    tool: str | None = Field(default=None, max_length=64)
+    task: str | None = Field(default=None, max_length=64)
+    module: str | None = Field(default=None, max_length=120)
+    routine: str | None = Field(default=None, max_length=120)
     program: str = Field(default="", max_length=160)
     opening: FiniteFloat | None = Field(default=None, ge=0, le=1)
     loads: list[FiniteFloat] | None = Field(default=None, min_length=6, max_length=6)
     line: int | None = Field(default=None, ge=1)
     statement: str | None = Field(default=None, max_length=600)
+    programRevision: str | None = Field(default=None, max_length=64)
 
     @field_validator("io")
     @classmethod
@@ -244,6 +274,7 @@ class Workcell:
         self.plc_bp_cycle_id = ""
         self.plc_last_io = {}
         self.abb_last_io = {}
+        self.abb_program = None
         try:
             saved = json.loads(self.path.read_bytes())
         except FileNotFoundError:
@@ -630,8 +661,23 @@ class Workcell:
                     self._advance_plc_blueprint(now)
                     self.plc_last_io = dict(observation.io)
             else:
+                if (
+                    observation.statement is None
+                    and observation.line is not None
+                    and self.abb_program
+                    and (
+                        not observation.module
+                        or observation.module == self.abb_program["module"]
+                    )
+                    and 1 <= observation.line <= len(self.abb_program["lines"])
+                ):
+                    text_line = self.abb_program["lines"][observation.line - 1].strip()
+                    if text_line:
+                        observation = observation.model_copy(update={"statement": text_line[:600]})
+                if observation.programRevision is None and self.abb_program:
+                    observation = observation.model_copy(update={"programRevision": self.abb_program["revision"]})
                 prev_robot_io = dict(self.abb[0].io or {}) if self.abb else {}
-                self.abb = received
+                self.abb = (observation, now)
                 self.abb_last_io = prev_robot_io
                 if not self.io_debug_enabled:
                     self._advance_plc_blueprint(now)
@@ -647,6 +693,15 @@ class Workcell:
                     self._archive_failed = True
                 else:
                     self._archive_failed = False
+
+    def set_abb_program(self, program: AbbProgramSource):
+        with self.lock:
+            self.abb_program = program.model_dump()
+            return dict(self.abb_program)
+
+    def get_abb_program(self):
+        with self.lock:
+            return dict(self.abb_program) if self.abb_program else None
 
     def capture_context(self):
         with self.lock:
@@ -751,6 +806,21 @@ class Workcell:
     def snapshot(self):
         with self.lock:
             status = self._status(time.monotonic())
+            def _enrich_abb(payload: dict) -> dict:
+                if self.abb_program:
+                    if "programRevision" not in payload:
+                        payload["programRevision"] = self.abb_program["revision"]
+                    line_no = payload.get("line")
+                    if (
+                        "statement" not in payload
+                        and isinstance(line_no, int)
+                        and 1 <= line_no <= len(self.abb_program["lines"])
+                    ):
+                        stmt = self.abb_program["lines"][line_no - 1].strip()
+                        if stmt:
+                            payload["statement"] = stmt
+                return payload
+
             frame = None
             if status["liveReady"]:
                 plc, abb = self.plc[0], self.abb[0]
@@ -764,9 +834,15 @@ class Workcell:
                     "stageIndex": index,
                     "stageProgress": 0,
                     "plc": {"io": plc.io, "step": index + 1, "captureSeq": 0},
-                    "abb": abb.model_dump(exclude={"running"}, exclude_none=True),
+                    "abb": _enrich_abb(abb.model_dump(exclude={"running"}, exclude_none=True)),
                     "captures": [],
                 }
+            abb_live = None
+            if status["abb"] == "online":
+                abb_live = _enrich_abb({
+                    **self.abb[0].model_dump(exclude_none=True),
+                    "observedAtMs": self.last_packet_ms.get("abb"),
+                })
             return {
                 "type": "snapshot", "lineId": PROCESS["line"], "source": "live",
                 "sentAt": round(time.time() * 1000),
@@ -776,4 +852,5 @@ class Workcell:
                 "abbTcp": {"tcpM": self.abb[0].tcpM, "observedAtMs": self.last_packet_ms["abb"]}
                 if status["abb"] == "online" and not status["ioDebugEnabled"] and "abb" in self.last_packet_ms else None,
                 "robotIO": (self.abb[0].io if status["abb"] == "online" and self.abb[0].io is not None else None),
+                "abbLive": abb_live,
             }

@@ -61,6 +61,8 @@ function createTelemetryFeed() {
     getSnapshot: () => snapshot,
     getConnection: () => connection,
     getWorkcell: () => workcell,
+    getAbbLive: () => snapshot?.abbLive ?? null,
+    getPlcIO: () => snapshot?.plcIO ?? null,
     samples,
     receive(message: Snapshot, fromSocket: boolean) {
       const prevSnapshot = snapshot;
@@ -81,7 +83,17 @@ function createTelemetryFeed() {
       const cycleChanged = prevFrame?.cycleId !== currentFrame?.cycleId;
       const framePresenceChanged = Boolean(prevFrame) !== Boolean(currentFrame);
       const operationChanged = prevSnapshot?.operation !== message.operation;
-      if (!prevSnapshot || connectionChanged || workcellChanged || cycleChanged || framePresenceChanged || operationChanged) {
+      const prevAbb = prevSnapshot?.abbLive;
+      const nextAbb = message.abbLive;
+      const abbImportantChanged =
+        Boolean(prevAbb) !== Boolean(nextAbb) ||
+        prevAbb?.opMode !== nextAbb?.opMode ||
+        prevAbb?.ctrlState !== nextAbb?.ctrlState ||
+        prevAbb?.execState !== nextAbb?.execState ||
+        prevAbb?.program !== nextAbb?.program ||
+        prevAbb?.line !== nextAbb?.line ||
+        prevAbb?.programRevision !== nextAbb?.programRevision;
+      if (!prevSnapshot || connectionChanged || workcellChanged || cycleChanged || framePresenceChanged || operationChanged || abbImportantChanged) {
         notifyNow();
       } else {
         scheduleNotify();
@@ -94,7 +106,7 @@ function createTelemetryFeed() {
         updateWorkcell();
         if (snapshot) {
           clearFrames();
-          snapshot = { ...snapshot, frame: null, plcIO: null, workcell: undefined };
+          snapshot = { ...snapshot, frame: null, plcIO: null, abbLive: null, workcell: undefined };
         }
       }
       notifyNow();

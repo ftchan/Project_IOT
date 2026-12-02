@@ -37,6 +37,7 @@ function morphTarget(object: Object3D | undefined, name: string) {
 
 export class Robot {
   readonly tcp = new Object3D();
+  private readonly toolMount?: { node: Object3D; authored: Quaternion; installed: Quaternion };
   private joints: Array<(radians: number) => void>;
   private left: ReturnType<typeof restPosition>;
   private right: ReturnType<typeof restPosition>;
@@ -59,7 +60,11 @@ export class Robot {
     const tool = grip ?? at(root, bindings, "tool") ?? root;
     if (!grip) this.tcp.position.z = 0.105;
     tool.add(this.tcp);
-    if (useBoardGripper && grip) {
+    const mount = grip?.parent;
+    const stockGripper = mount?.name === "Gripper_Base" && mount.parent === at(root, bindings, "tool") &&
+      root.getObjectByName("ABB_IRB120_ROOT")?.userData.robot_model === "ABB IRB120-3/0.6" &&
+      mount.userData.geometry_status === "illustrative, not measured CAD";
+    if (useBoardGripper && grip && stockGripper) {
       const left = at(root, bindings, "left");
       const right = at(root, bindings, "right");
       if (left) left.visible = false;
@@ -93,10 +98,24 @@ export class Robot {
         contact.add(finger);
         this.fingers.push(finger);
       }
+      // At the taught Home position the real jaws are aligned with the editor's jaw line.
+      // Project that line into the Home tool's XY plane to solve only the mounting roll about +Z.
+      const orientation = new Quaternion();
+      const jawLine = new Vector3(1, 0, 0).applyQuaternion(gripper.getWorldQuaternion(orientation));
+      this.setJointAngles(PROCESS.robotHomeJointsDeg as JointAngles);
+      jawLine.applyQuaternion(gripper.getWorldQuaternion(orientation).invert());
+      this.setJointAngles([0, 0, 0, 0, 0, 0]);
+      const authored = mount.quaternion.clone();
+      const angle = Math.hypot(jawLine.x, jawLine.y) > 1e-6 ? Math.atan2(jawLine.y, jawLine.x) : 0;
+      const roll = new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), angle);
+      this.toolMount = { node: mount, authored, installed: authored.clone().multiply(roll) };
     }
   }
 
-  setJointAngles(angles: JointAngles) {
+  setJointAngles(angles: JointAngles, source: "model" | "controller" = "model") {
+    if (this.toolMount) {
+      this.toolMount.node.quaternion.copy(source === "controller" ? this.toolMount.installed : this.toolMount.authored);
+    }
     this.currentAngles = [...angles] as JointAngles;
     this.joints.forEach((rotate, i) => rotate(MathUtils.degToRad(angles[i])));
   }

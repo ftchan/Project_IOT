@@ -143,8 +143,6 @@ export function useLocalSpeech(
   }, []);
 
   useEffect(() => {
-    if (!autoStart) return;
-    const timer = window.setTimeout(() => start(), 120);
     const releaseOnUnload = () => {
       const current = socket.current;
       socket.current = null;
@@ -153,12 +151,19 @@ export function useLocalSpeech(
     window.addEventListener("pagehide", releaseOnUnload);
     window.addEventListener("beforeunload", releaseOnUnload);
     return () => {
-      window.clearTimeout(timer);
       window.removeEventListener("pagehide", releaseOnUnload);
       window.removeEventListener("beforeunload", releaseOnUnload);
       stop();
     };
-  }, [autoStart, start, stop]);
+  }, [stop]);
+
+  useEffect(() => {
+    if (!autoStart) return;
+    const timer = window.setTimeout(() => start(), 120);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [autoStart, start]);
 
   const suspend = useCallback((options?: { allowBargeIn?: boolean }) => {
     const client = socket.current;

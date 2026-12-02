@@ -23,12 +23,16 @@ import {
   IO_ACTIONS,
   LINE_API,
   STEPS,
+  type AbbCollectorStatus,
   type ConveyorDirection,
   type ConveyorDirections,
   type IoPointStatus,
+  type PlcCollectorStatus,
 } from "../sim/types";
 import type { TelemetryFeed } from "../sim/useTelemetry";
 import {
+  abbCtrlStateInfo,
+  abbOpModeInfo,
   Button,
   Notice,
   Panel,
@@ -53,6 +57,452 @@ const directionChoices: readonly { value: ConveyorDirection; label: string }[] =
   { value: "forward", label: "正向" },
   { value: "reverse", label: "反向" },
 ];
+
+function AbbCollectorPanel({ feed }: { feed: TelemetryFeed }) {
+  const abbLive = useSyncExternalStore(feed.subscribe, feed.getAbbLive);
+  const [collector, setCollector] = useState<AbbCollectorStatus | null>(null);
+  const [url, setUrl] = useState("http://192.168.125.1");
+  const [user, setUser] = useState("Default User");
+  const [password, setPassword] = useState("");
+  const [unit, setUnit] = useState("ROB_1");
+  const [task, setTask] = useState("T_ROB1");
+  const [tool, setTool] = useState("tool0");
+  const [interval, setIntervalSec] = useState("0.2");
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState("");
+  const [problem, setProblem] = useState("");
+  const initialized = useRef(false);
+
+  useEffect(() => {
+    let alive = true;
+    async function pollStatus() {
+      try {
+        const res = await fetch(LINE_API + "/abb/collector", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = (await res.json()) as AbbCollectorStatus;
+        if (!alive) return;
+        setCollector(data);
+        if (!initialized.current) {
+          initialized.current = true;
+          setUrl(data.url);
+          setUser(data.user);
+          setUnit(data.unit);
+          setTask(data.task);
+          setTool(data.tool);
+          setIntervalSec(String(data.interval));
+        }
+      } catch {
+        // Keep current state when offline.
+      }
+    }
+    void pollStatus();
+    const timer = window.setInterval(() => void pollStatus(), 2000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  async function save(enabledOverride?: boolean) {
+    if (busy) return;
+    setBusy(true);
+    setProblem("");
+    setFeedback("");
+    try {
+      const payload: Record<string, unknown> = {
+        enabled: enabledOverride ?? (collector?.enabled ?? true),
+        url: url.trim(),
+        user: user.trim(),
+        unit: unit.trim() || "ROB_1",
+        task: task.trim(),
+        tool: tool.trim() || "tool0",
+        interval: Number(interval) || 0.2,
+      };
+      if (password) payload.password = password;
+      const res = await fetch(LINE_API + "/abb/collector", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        throw new Error(typeof err?.detail === "string" ? err.detail : "保存 ABB 采集配置失败。");
+      }
+      const saved = (await res.json()) as AbbCollectorStatus;
+      setCollector(saved);
+      setPassword("");
+      setFeedback(saved.enabled ? "ABB 实时采集已保存并启动。" : "ABB 实时采集已停止。");
+    } catch (cause) {
+      setProblem(cause instanceof Error ? cause.message : "保存 ABB 采集配置失败。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function testConnection() {
+    if (busy) return;
+    setBusy(true);
+    setProblem("");
+    setFeedback("");
+    try {
+      const payload: Record<string, unknown> = {
+        url: url.trim(),
+        user: user.trim(),
+        unit: unit.trim() || "ROB_1",
+        task: task.trim(),
+        tool: tool.trim() || "tool0",
+      };
+      if (password) payload.password = password;
+      const res = await fetch(LINE_API + "/abb/collector/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        throw new Error(typeof err?.detail === "string" ? err.detail : "连接 ABB 控制器失败。");
+      }
+      const result = (await res.json()) as {
+        latencyMs: number;
+        opMode?: string;
+        ctrlState?: string;
+        signalCount: number;
+        program?: string;
+        line?: number;
+        programLines: number;
+      };
+      const mode = abbOpModeInfo(result.opMode);
+      const ctrl = abbCtrlStateInfo(result.ctrlState);
+      setFeedback(
+        `连接成功（${result.latencyMs} ms）│ ${mode.label} │ ${ctrl.label} │ DI/DO ${result.signalCount} 路 │ 程序 ${result.program || "—"}` +
+        (result.line ? ` LN ${result.line}` : "") +
+        (result.programLines ? `（${result.programLines} 行源码）` : ""),
+      );
+    } catch (cause) {
+      setProblem(cause instanceof Error ? cause.message : "连接 ABB 控制器失败。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const modeInfo = abbOpModeInfo(abbLive?.opMode);
+  const ctrlInfo = abbCtrlStateInfo(abbLive?.ctrlState);
+
+  return (
+    <Panel
+      className="operation-panel operation-abb"
+      data-connected={collector?.connected || undefined}
+      aria-labelledby="abb-collector-heading"
+    >
+      <header className="operation-abb-header">
+        <div>
+          <span className="ef-eyebrow slash" lang="en">ABB RWS CONNECTOR</span>
+          <h2 id="abb-collector-heading">ABB 机器人实时接入</h2>
+          <p className="operation-note">
+            通过 Robot Web Services 1.0 同步六轴角度至三维模型，并读取运行模式、DI / DO 变量及 RAPID 当前执行行。
+          </p>
+        </div>
+        <div className="operation-abb-status-col">
+          <span className="operation-state" data-ready={Boolean(collector?.connected)} role="status">
+            {collector?.connected
+              ? `已连接 │ ${collector.latencyMs ?? 0} ms │ 采样 ${collector.sampleCount}`
+              : collector?.enabled
+                ? "自动重连中"
+                : "已停止采集"}
+          </span>
+          <IoSwitch
+            label="ABB 实时采集"
+            enabled={collector?.enabled ?? true}
+            disabled={busy || !collector}
+            onChange={(enabled) => void save(enabled)}
+          />
+        </div>
+      </header>
+
+      {abbLive && (
+        <div className="operation-abb-livebar ef-field">
+          <span>模式：{modeInfo.label} ({modeInfo.code})</span>
+          <span>控制柜：{ctrlInfo.label}</span>
+          <span>执行：{abbLive.running ? "运行中" : "已停止"}{abbLive.speedRatio !== undefined ? ` │ ${abbLive.speedRatio}%` : ""}</span>
+          <span>信号：{abbLive.signals?.length ?? Object.keys(abbLive.io ?? {}).length} 路</span>
+          <span>程序：{abbLive.program || "—"}{abbLive.line ? ` LN ${abbLive.line}` : ""}</span>
+        </div>
+      )}
+
+      <form
+        className="operation-abb-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save(true);
+        }}
+      >
+        <div>
+          <Label htmlFor="abb-rws-url">控制器地址（RWS URL）</Label>
+          <Input id="abb-rws-url" value={url} onChange={(e) => setUrl(e.target.value)} disabled={busy} spellCheck={false} />
+        </div>
+        <div>
+          <Label htmlFor="abb-rws-user">RWS 用户名</Label>
+          <Input id="abb-rws-user" value={user} onChange={(e) => setUser(e.target.value)} disabled={busy} spellCheck={false} />
+        </div>
+        <div>
+          <Label htmlFor="abb-rws-pass">RWS 密码</Label>
+          <Input
+            id="abb-rws-pass"
+            type="password"
+            placeholder={collector?.hasPassword ? "已保存，留空保持不变" : "默认 robotics"}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            disabled={busy}
+            autoComplete="new-password"
+          />
+        </div>
+        <div>
+          <Label htmlFor="abb-rws-unit">机械单元</Label>
+          <Input id="abb-rws-unit" value={unit} onChange={(e) => setUnit(e.target.value)} disabled={busy} spellCheck={false} />
+        </div>
+        <div>
+          <Label htmlFor="abb-rws-task">RAPID 任务</Label>
+          <Input id="abb-rws-task" value={task} onChange={(e) => setTask(e.target.value)} disabled={busy} spellCheck={false} />
+        </div>
+        <div>
+          <Label htmlFor="abb-rws-tool">持板工具</Label>
+          <Input id="abb-rws-tool" value={tool} onChange={(e) => setTool(e.target.value)} disabled={busy} spellCheck={false} />
+        </div>
+        <div>
+          <Label htmlFor="abb-rws-interval">采样间隔（秒）</Label>
+          <Input
+            id="abb-rws-interval"
+            type="number"
+            min={0.08}
+            max={2}
+            step={0.05}
+            value={interval}
+            onChange={(e) => setIntervalSec(e.target.value)}
+            disabled={busy}
+          />
+        </div>
+        <div className="operation-abb-actions">
+          <Button type="submit" tone="accent" disabled={busy}>保存并采集</Button>
+          <Button tone="soft" disabled={busy} onClick={() => void testConnection()}>测试连接</Button>
+        </div>
+      </form>
+      {feedback && <p className="operation-abb-feedback ef-field" role="status">{feedback}</p>}
+      {(problem || (collector?.enabled && !collector.connected && collector.error)) && (
+        <Notice>{problem || collector?.error}</Notice>
+      )}
+    </Panel>
+  );
+}
+
+function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
+  const plcIO = useSyncExternalStore(feed.subscribe, feed.getPlcIO);
+  const [collector, setCollector] = useState<PlcCollectorStatus | null>(null);
+  const [host, setHost] = useState("192.168.2.1");
+  const [port, setPort] = useState("102");
+  const [localTsap, setLocalTsap] = useState("0100");
+  const [remoteTsap, setRemoteTsap] = useState("0200");
+  const [interval, setIntervalSec] = useState("0.25");
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState("");
+  const [problem, setProblem] = useState("");
+  const initialized = useRef(false);
+
+  useEffect(() => {
+    let alive = true;
+    async function pollStatus() {
+      try {
+        const res = await fetch(LINE_API + "/plc/collector", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = (await res.json()) as PlcCollectorStatus;
+        if (!alive) return;
+        setCollector(data);
+        if (!initialized.current) {
+          initialized.current = true;
+          setHost(data.host);
+          setPort(String(data.port));
+          setLocalTsap(data.localTsap);
+          setRemoteTsap(data.remoteTsap);
+          setIntervalSec(String(data.interval));
+        }
+      } catch {
+        // Keep current state when offline.
+      }
+    }
+    void pollStatus();
+    const timer = window.setInterval(() => void pollStatus(), 2000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  async function save(enabledOverride?: boolean) {
+    if (busy) return;
+    setBusy(true);
+    setProblem("");
+    setFeedback("");
+    try {
+      const payload = {
+        enabled: enabledOverride ?? (collector?.enabled ?? true),
+        host: host.trim(),
+        port: Number(port) || 102,
+        localTsap: localTsap.trim().toUpperCase(),
+        remoteTsap: remoteTsap.trim().toUpperCase(),
+        interval: Number(interval) || 0.25,
+      };
+      const res = await fetch(LINE_API + "/plc/collector", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        throw new Error(typeof err?.detail === "string" ? err.detail : "保存 PLC 采集配置失败。");
+      }
+      const saved = (await res.json()) as PlcCollectorStatus;
+      setCollector(saved);
+      setFeedback(saved.enabled ? "Siemens PLC 实时采集已保存并启动。" : "Siemens PLC 实时采集已停止。");
+    } catch (cause) {
+      setProblem(cause instanceof Error ? cause.message : "保存 PLC 采集配置失败。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function testConnection() {
+    if (busy) return;
+    setBusy(true);
+    setProblem("");
+    setFeedback("");
+    try {
+      const payload = {
+        host: host.trim(),
+        port: Number(port) || 102,
+        localTsap: localTsap.trim().toUpperCase(),
+        remoteTsap: remoteTsap.trim().toUpperCase(),
+      };
+      const res = await fetch(LINE_API + "/plc/collector/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        throw new Error(typeof err?.detail === "string" ? err.detail : "连接 Siemens PLC 失败。");
+      }
+      const result = (await res.json()) as {
+        latencyMs: number;
+        pduSize: number;
+        mode: string;
+        running: boolean;
+        pointCount: number;
+        activeCounts: Record<"I" | "Q" | "M" | "V", number>;
+      };
+      const modeLabel = result.mode === "auto" ? "自动模式" : result.mode === "manual" ? "手动模式" : "待机";
+      setFeedback(
+        `连接成功（${result.latencyMs} ms │ PDU ${result.pduSize}）│ ${modeLabel} │ ${result.running ? "运行中" : "已停止"} │ ` +
+        `点位 ${result.pointCount}（I:${result.activeCounts.I} Q:${result.activeCounts.Q} M:${result.activeCounts.M} V:${result.activeCounts.V}）`,
+      );
+    } catch (cause) {
+      setProblem(cause instanceof Error ? cause.message : "连接 Siemens PLC 失败。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const summary = collector?.summary;
+  const modeLabel = summary?.mode === "auto" ? "自动模式" : summary?.mode === "manual" ? "手动模式" : "待机";
+  const highCount = plcIO ? Object.values(plcIO).filter(Boolean).length : 0;
+
+  return (
+    <Panel
+      className="operation-panel operation-abb"
+      data-connected={collector?.connected || undefined}
+      aria-labelledby="plc-collector-heading"
+    >
+      <header className="operation-abb-header">
+        <div>
+          <span className="ef-eyebrow slash" lang="en">SIEMENS S7-200 SMART</span>
+          <h2 id="plc-collector-heading">PLC 实时接入</h2>
+          <p className="operation-note">
+            通过只读 S7comm（ISO-on-TCP 102）实时采集西门子 S7-200 SMART 的 I / Q / M / V 存储区点位与轴控状态。
+          </p>
+        </div>
+        <div className="operation-abb-status-col">
+          <span className="operation-state" data-ready={Boolean(collector?.connected)} role="status">
+            {collector?.connected
+              ? `已连接 │ ${collector.latencyMs ?? 0} ms │ 采样 ${collector.sampleCount}`
+              : collector?.enabled
+                ? "自动重连中"
+                : "已停止采集"}
+          </span>
+          <IoSwitch
+            label="PLC 实时采集"
+            enabled={collector?.enabled ?? true}
+            disabled={busy || !collector}
+            onChange={(enabled) => void save(enabled)}
+          />
+        </div>
+      </header>
+
+      {collector?.connected && summary && (
+        <div className="operation-abb-livebar ef-field">
+          <span>模式：{modeLabel}</span>
+          <span>运行：{summary.running ? "运行中" : "已停止"}</span>
+          <span>有效高电平：{highCount} / {summary.pointCount}</span>
+          <span>I:{summary.activeCounts.I} Q:{summary.activeCounts.Q} M:{summary.activeCounts.M} V:{summary.activeCounts.V}</span>
+          <span>龙门回零：Y{summary.yHomed ? "1" : "0"} / Z{summary.zHomed ? "1" : "0"}</span>
+        </div>
+      )}
+
+      <form
+        className="operation-abb-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save(true);
+        }}
+      >
+        <div>
+          <Label htmlFor="plc-s7-host">PLC 地址（IP）</Label>
+          <Input id="plc-s7-host" value={host} onChange={(e) => setHost(e.target.value)} disabled={busy} spellCheck={false} />
+        </div>
+        <div>
+          <Label htmlFor="plc-s7-port">S7 端口</Label>
+          <Input id="plc-s7-port" type="number" min={1} max={65535} value={port} onChange={(e) => setPort(e.target.value)} disabled={busy} />
+        </div>
+        <div>
+          <Label htmlFor="plc-s7-local-tsap">本地 TSAP</Label>
+          <Input id="plc-s7-local-tsap" value={localTsap} onChange={(e) => setLocalTsap(e.target.value)} disabled={busy} spellCheck={false} />
+        </div>
+        <div>
+          <Label htmlFor="plc-s7-remote-tsap">远端 TSAP</Label>
+          <Input id="plc-s7-remote-tsap" value={remoteTsap} onChange={(e) => setRemoteTsap(e.target.value)} disabled={busy} spellCheck={false} />
+        </div>
+        <div>
+          <Label htmlFor="plc-s7-interval">采样间隔（秒）</Label>
+          <Input
+            id="plc-s7-interval"
+            type="number"
+            min={0.05}
+            max={5}
+            step={0.05}
+            value={interval}
+            onChange={(e) => setIntervalSec(e.target.value)}
+            disabled={busy}
+          />
+        </div>
+        <div className="operation-abb-actions">
+          <Button type="submit" tone="accent" disabled={busy}>保存并采集</Button>
+          <Button tone="soft" disabled={busy} onClick={() => void testConnection()}>测试连接</Button>
+        </div>
+      </form>
+      {feedback && <p className="operation-abb-feedback ef-field" role="status">{feedback}</p>}
+      {(problem || (collector?.enabled && !collector.connected && collector.error)) && (
+        <Notice>{problem || collector?.error}</Notice>
+      )}
+    </Panel>
+  );
+}
 
 export function OperationWorkbench({
   feed,
@@ -233,6 +683,8 @@ export function OperationWorkbench({
         </header>
         {ioProblem?.area === "debug" && <Notice>{ioProblem.message}</Notice>}
       </Panel>
+      <AbbCollectorPanel feed={feed} />
+      <PlcCollectorPanel feed={feed} />
       <QualityHandoff />
       <Panel
         className="operation-panel operation-conveyor"
