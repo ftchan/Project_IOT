@@ -1,0 +1,1016 @@
+.scene-editor .blueprint-workbench {
+  --bp-title: 1.15rem;
+  --bp-heading: 1.02rem;
+  --bp-body: 0.95rem;
+  --bp-caption: 0.875rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 416px;
+  gap: var(--pane-gap, 14px);
+  height: calc(100dvh - var(--header) - var(--edge) - 62px - var(--pane-gap, 14px));
+  min-height: 520px;
+  max-height: calc(100dvh - var(--header) - var(--edge) - 62px - var(--pane-gap, 14px));
+  min-width: 0;
+  font-size: var(--bp-body);
+  line-height: 1.5;
+  color: var(--ef-ink);
+}
+
+.scene-editor .blueprint-workbench[data-sidebar-collapsed="true"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.scene-editor .blueprint-workbench :is(.button, [data-slot="tabs-trigger"], [data-slot="label"], [data-slot="input"], [data-slot="select-trigger"]) {
+  font-size: var(--bp-body);
+}
+
+.blueprint-canvas-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  padding: 0;
+  border-top: 3px solid var(--ef-ink);
+  overflow: hidden;
+}
+
+.blueprint-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--ef-rule);
+  background: var(--ef-panel);
+  flex: none;
+}
+
+.blueprint-toolbar-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.blueprint-toolbar-title h2 {
+  margin: 0;
+  font-size: var(--bp-title);
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.blueprint-meta-pill,
+.blueprint-count-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--ef-rule);
+  border-radius: 0;
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wide);
+  font-size: var(--bp-caption);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--ef-ink-2);
+  background: var(--ef-paper);
+  white-space: nowrap;
+}
+
+.blueprint-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.blueprint-action-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 0;
+  background: var(--ef-paper);
+  border: 1px solid var(--ef-rule);
+}
+
+.blueprint-action-group .button {
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 0;
+  font-weight: 600;
+  color: var(--ef-ink);
+}
+
+.blueprint-primary-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.blueprint-primary-group .button {
+  min-height: 36px;
+  padding: 5px calc(12px + var(--ef-cut-btn)) 5px 12px;
+  border-radius: 0;
+  font-weight: 700;
+}
+
+.blueprint-toolbar-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--ef-rule);
+  flex: none;
+}
+
+.blueprint-sidebar-toggle {
+  min-height: 36px;
+  width: 36px;
+  padding: 0;
+  border-radius: 0;
+  border: 1px solid var(--ef-rule);
+  background: var(--ef-panel);
+}
+
+.blueprint-sidebar-toggle:hover {
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.blueprint-canvas-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  overflow: hidden;
+}
+
+.blueprint-blockly-host {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  background: var(--ef-paper);
+  overflow: hidden;
+}
+
+.blueprint-canvas-dock {
+  position: absolute;
+  right: 16px;
+  bottom: 14px;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 0;
+  background: var(--ef-panel);
+  border: 1px solid var(--ef-ink);
+  box-shadow: none;
+}
+
+.blueprint-dock-btn,
+.blueprint-dock-scale {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ef-ink);
+  cursor: pointer;
+  transition: background-color 140ms var(--ef-ease), color 140ms var(--ef-ease);
+}
+
+.blueprint-dock-btn {
+  width: 34px;
+  padding: 0;
+}
+
+.blueprint-dock-scale {
+  min-width: 50px;
+  padding: 0 7px;
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wide);
+  font-size: var(--bp-caption);
+  font-weight: 700;
+  color: var(--ef-ink-2);
+}
+
+.blueprint-dock-btn:hover:not(:disabled),
+.blueprint-dock-scale:hover {
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+
+.blueprint-dock-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+/* Red reserved exclusively for delete/trash */
+.blueprint-dock-trash:hover:not(:disabled),
+.blueprint-dock-trash[data-drop-active="true"] {
+  background: var(--ef-danger);
+  color: #ffffff;
+  opacity: 1;
+}
+
+.blueprint-dock-divider {
+  width: 1px;
+  height: 18px;
+  margin: 0 3px;
+  background: var(--ef-rule);
+}
+
+.blueprint-blockly-host .injectionDiv {
+  border-radius: 0;
+}
+
+.blueprint-blockly-host .blocklyToolboxDiv {
+  border-right: 1px solid var(--ef-rule);
+  padding: 8px 5px;
+  width: auto !important;
+}
+
+.blueprint-blockly-host .blocklyTreeRow {
+  height: 38px;
+  line-height: 38px;
+  margin-bottom: 4px;
+  border-radius: 0;
+  padding-inline: 10px 14px;
+}
+
+.blueprint-blockly-host .blocklyTreeLabel {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.blueprint-blockly-host .blocklyFlyout {
+  filter: none;
+}
+
+.blueprint-footer-status {
+  font-size: var(--bp-caption);
+  color: var(--ef-ink-2);
+  margin: 0;
+  padding: 8px 14px;
+  border-top: 1px solid var(--ef-rule);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--ef-panel);
+  flex: none;
+}
+
+/* Right sidebar */
+.blueprint-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  padding: 12px;
+  border-top: 3px solid var(--ef-ink);
+  overflow: hidden;
+}
+
+.blueprint-sidebar-tabs {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+  gap: 10px;
+}
+
+.blueprint-sidebar-tabs-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+  flex: none;
+}
+
+.scene-editor .blueprint-sidebar-tabs-list [role="tab"] {
+  min-height: 36px;
+  padding: 5px 8px;
+  font-size: var(--bp-body);
+  font-weight: 700;
+}
+
+.blueprint-sidebar-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.blueprint-sidebar-scroll[data-state="inactive"],
+.blueprint-sidebar-memory[data-state="inactive"] {
+  display: none;
+}
+
+.blueprint-section {
+  border: 1px solid var(--ef-rule);
+  border-radius: 0;
+  padding: 12px;
+  background: var(--ef-paper);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  flex: none;
+}
+
+.blueprint-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.blueprint-section-head h3 {
+  margin: 0;
+  font-size: var(--bp-heading);
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.scene-editor .blueprint-section-head .button {
+  min-height: 30px;
+  padding: 3px 10px;
+  font-size: var(--bp-caption);
+  font-weight: 700;
+}
+
+.blueprint-section-note {
+  margin: 0;
+  font-family: var(--ef-font-text);
+  font-size: var(--bp-caption);
+  color: var(--ef-ink-2);
+  line-height: 1.5;
+}
+
+.blueprint-monitor-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px calc(12px + var(--ef-cut)) 8px 12px;
+  border-radius: 0;
+  font-size: var(--bp-body);
+  font-weight: 700;
+  color: var(--ef-on-signal);
+  background: linear-gradient(
+    -45deg,
+    transparent var(--ef-cut),
+    var(--ef-signal) calc(var(--ef-cut) + 0.5px)
+  );
+  border: 0;
+  text-decoration: none;
+}
+
+.blueprint-monitor-link:hover {
+  background: linear-gradient(
+    -45deg,
+    transparent var(--ef-cut),
+    var(--ef-ink) calc(var(--ef-cut) + 0.5px)
+  );
+  color: var(--ef-panel);
+}
+
+.blueprint-collapse-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--ef-ink);
+  font-size: var(--bp-heading);
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.blueprint-collapse-trigger svg {
+  color: var(--ef-ink-2);
+  transition: transform 150ms var(--ef-mech);
+}
+
+.blueprint-collapse-trigger[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+/* Conveyor directions */
+.blueprint-direction-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.blueprint-direction-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 0;
+  background: var(--ef-panel);
+  border: 1px solid var(--ef-rule);
+}
+
+.blueprint-direction-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.blueprint-direction-meta strong {
+  font-size: var(--bp-body);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.blueprint-direction-meta small {
+  font-size: var(--bp-caption);
+  color: var(--ef-ink-2);
+  font-family: var(--ef-font-mono);
+  white-space: nowrap;
+}
+
+.blueprint-direction-segment {
+  display: inline-flex;
+  padding: 0;
+  gap: 0;
+  border-radius: 0;
+  background: var(--ef-panel);
+  border: 1px solid var(--ef-ink);
+  flex: none;
+}
+
+.blueprint-seg-btn {
+  border: 0;
+  border-radius: 0;
+  min-height: 28px;
+  padding: 3px 12px;
+  font-size: var(--bp-caption);
+  font-weight: 700;
+  color: var(--ef-ink);
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 140ms var(--ef-ease), color 140ms var(--ef-ease);
+}
+
+.blueprint-seg-btn:hover:not(:disabled) {
+  background: var(--ef-chip);
+}
+
+.blueprint-seg-btn[aria-pressed="true"] {
+  background: var(--ef-ink);
+  color: var(--ef-panel);
+  cursor: default;
+}
+
+.blueprint-seg-btn:disabled:not([aria-pressed="true"]) {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* I/O points */
+.blueprint-io-compact-form {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.scene-editor .blueprint-io-compact-form [data-slot="input"],
+.scene-editor .blueprint-io-compact-form [data-slot="select-trigger"] {
+  height: 36px;
+  min-height: 36px;
+  padding-inline: 10px;
+  font-size: var(--bp-body);
+}
+
+.blueprint-io-compact-form .button {
+  min-height: 36px;
+  width: 36px;
+  padding: 0;
+}
+
+.blueprint-io-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+
+.blueprint-io-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 0;
+  background: var(--ef-panel);
+  border: 1px solid var(--ef-rule);
+  font-size: var(--bp-body);
+}
+
+.blueprint-io-list li .button {
+  min-height: 28px;
+  width: 28px;
+  padding: 0;
+}
+
+.blueprint-io-item-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.blueprint-io-item-main code {
+  font-family: var(--ef-font-mono);
+  font-weight: 700;
+  font-size: var(--bp-caption);
+  padding: 1px 7px;
+  border-radius: 0;
+  background: var(--ef-tag-bg);
+  color: var(--ef-tag-fg);
+  flex: none;
+}
+
+.blueprint-io-item-main span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.blueprint-io-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.blueprint-io-chips code {
+  font-family: var(--ef-font-mono);
+  font-size: var(--bp-caption);
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 0;
+  background: var(--ef-panel);
+  border: 1px solid var(--ef-rule);
+  color: var(--ef-ink);
+}
+
+/* Live device connection */
+.blueprint-status-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.blueprint-status-grid div {
+  padding: 8px 10px;
+  border-radius: 0;
+  background: var(--ef-panel);
+  border: 1px solid var(--ef-rule);
+}
+
+.blueprint-status-grid dt {
+  font-size: var(--bp-caption);
+  color: var(--ef-ink-2);
+}
+
+.blueprint-status-grid dd {
+  margin: 3px 0 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--bp-body);
+  font-weight: 700;
+}
+
+.blueprint-status-grid dd i {
+  width: 7px;
+  height: 7px;
+  border-radius: 0;
+  background: var(--ef-ink-2);
+  flex: none;
+}
+
+.blueprint-status-grid dd[data-state="online"] i {
+  background: var(--ef-trace);
+}
+
+.blueprint-status-grid dd[data-state="stale"] i {
+  background: var(--ef-signal);
+  border: 1px solid var(--ef-ink);
+}
+
+/* Tab 2: PLC Memory Map */
+.blueprint-sidebar-memory {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+}
+
+.blueprint-memory-sticky {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--ef-rule);
+}
+
+.blueprint-io-domain-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0;
+  padding: 0;
+  border-radius: 0;
+  background: var(--ef-panel);
+  border: 1px solid var(--ef-ink);
+}
+
+.blueprint-domain-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ef-ink-2);
+  font-size: var(--bp-body);
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 140ms var(--ef-ease), color 140ms var(--ef-ease);
+}
+
+.blueprint-domain-btn small {
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wide);
+  font-size: 0.75rem;
+  font-weight: 700;
+  opacity: 0.78;
+}
+
+.blueprint-domain-btn:hover {
+  background: var(--ef-chip);
+  color: var(--ef-ink);
+}
+
+.blueprint-domain-btn[aria-pressed="true"],
+.blueprint-domain-btn[data-domain="robot"][aria-pressed="true"] {
+  background: var(--ef-ink);
+  color: var(--ef-panel);
+  box-shadow: none;
+}
+
+.blueprint-memory-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.scene-editor .blueprint-memory-sticky [data-slot="input"] {
+  height: 38px;
+  min-height: 38px;
+  font-size: var(--bp-body);
+}
+
+.blueprint-search-clear {
+  flex: none;
+  height: 38px;
+  padding: 0 11px;
+  border-radius: 0;
+  border: 1px solid var(--ef-rule);
+  background: var(--ef-paper);
+  color: var(--ef-ink);
+  font-size: var(--bp-caption);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.blueprint-search-clear:hover {
+  background: var(--ef-signal);
+  border-color: var(--ef-ink);
+  color: var(--ef-on-signal);
+}
+
+.blueprint-memory-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.blueprint-filter-pill {
+  border: 0;
+  background: linear-gradient(
+    -45deg,
+    transparent var(--ef-cut),
+    var(--ef-chip) calc(var(--ef-cut) + 0.5px)
+  );
+  color: var(--ef-ink);
+  border-radius: 0;
+  padding: 4px calc(10px + var(--ef-cut)) 4px 10px;
+  font-size: var(--bp-caption);
+  font-weight: 700;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.blueprint-filter-pill:hover,
+.blueprint-filter-pill[aria-pressed="true"],
+.blueprint-filter-pill[data-domain="robot"][aria-pressed="true"] {
+  background: linear-gradient(
+    -45deg,
+    transparent var(--ef-cut),
+    var(--ef-signal) calc(var(--ef-cut) + 0.5px)
+  );
+  color: var(--ef-on-signal);
+}
+
+.blueprint-memory-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--bp-caption);
+  color: var(--ef-ink-2);
+}
+
+.blueprint-memory-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 0 2px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.blueprint-memory-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px 12px;
+  background-image: var(--ef-hatch-soft);
+  text-align: center;
+}
+
+.blueprint-memory-card {
+  width: 100%;
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: 0;
+  border: 1px solid var(--ef-rule);
+  border-left: 3px solid transparent;
+  background: var(--ef-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: default;
+  transition: border-color 140ms var(--ef-ease), background-color 140ms var(--ef-ease);
+}
+
+.blueprint-memory-card[data-fillable="true"] {
+  cursor: pointer;
+}
+
+.blueprint-memory-card[data-fillable="true"]:hover,
+.blueprint-memory-card[data-domain="robot"][data-fillable="true"]:hover {
+  border-color: var(--ef-ink);
+  border-left-color: var(--ef-trace);
+  background: var(--ef-paper);
+}
+
+.blueprint-memory-card-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.blueprint-memory-card-top code,
+.blueprint-memory-card-top code[data-domain="robot"] {
+  font-family: var(--ef-font-mono);
+  font-size: var(--bp-caption);
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 0;
+  background: var(--ef-tag-bg);
+  color: var(--ef-tag-fg);
+  flex: none;
+}
+
+.blueprint-memory-card-top strong {
+  font-size: var(--bp-body);
+  font-weight: 700;
+  color: var(--ef-ink);
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.blueprint-memory-group {
+  font-size: var(--bp-caption);
+  color: var(--ef-ink-2);
+  background: var(--ef-paper);
+  border: 1px solid var(--ef-rule);
+  padding: 1px 6px;
+  border-radius: 0;
+  flex: none;
+  white-space: nowrap;
+}
+
+.blueprint-memory-card-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.blueprint-link-tag,
+.blueprint-link-tag[data-domain="robot"] {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 0;
+  border: 1px solid var(--ef-rule);
+  font-family: var(--ef-font-mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  background: var(--ef-paper);
+  color: var(--ef-ink);
+  flex: none;
+}
+
+.blueprint-memory-note {
+  margin: 0;
+  font-family: var(--ef-font-text);
+  font-size: var(--bp-caption);
+  color: var(--ef-ink-2);
+  line-height: 1.45;
+}
+
+/* Tab 3: Steps & stage mapping */
+.blueprint-step-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.blueprint-step-item {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 9px;
+  padding: 9px 11px;
+  border-radius: 0;
+  border: 1px solid var(--ef-rule);
+  background: var(--ef-panel);
+}
+
+.blueprint-step-index {
+  width: 28px;
+  height: 24px;
+  border-radius: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wide);
+  font-size: var(--bp-caption);
+  font-weight: 800;
+  background: var(--ef-tag-bg);
+  color: var(--ef-tag-fg);
+}
+
+.blueprint-step-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.blueprint-step-copy strong {
+  font-size: var(--bp-body);
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.blueprint-step-signals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.blueprint-step-signals code,
+.blueprint-step-signals code[data-domain="robot"] {
+  font-family: var(--ef-font-mono);
+  font-size: var(--bp-caption);
+  padding: 1px 7px;
+  border-radius: 0;
+  border: 1px solid var(--ef-rule);
+  background: var(--ef-paper);
+  color: var(--ef-ink);
+}
+
+.blueprint-step-duration {
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wide);
+  font-size: var(--bp-caption);
+  font-weight: 700;
+  color: var(--ef-ink-2);
+  padding-top: 2px;
+}
+
+.blueprint-stage-map-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.blueprint-stage-map-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 0;
+  background: var(--ef-panel);
+  border: 1px solid var(--ef-rule);
+  font-size: var(--bp-body);
+}
+
+.blueprint-stage-map-row > span {
+  font-weight: 700;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.blueprint-stage-map-codes {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  color: var(--ef-ink-2);
+  font-size: var(--bp-caption);
+}
+
+.blueprint-stage-map-codes code {
+  font-family: var(--ef-font-mono);
+  font-weight: 700;
+  font-size: var(--bp-caption);
+  padding: 1px 7px;
+  border-radius: 0;
+  background: var(--ef-tag-bg);
+  color: var(--ef-tag-fg);
+}
+
+@media (max-width: 1080px) {
+  .scene-editor .blueprint-workbench {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+    max-height: none;
+  }
+
+  .blueprint-canvas-panel {
+    height: 62dvh;
+    min-height: 440px;
+  }
+
+  .blueprint-sidebar {
+    height: 500px;
+  }
+}

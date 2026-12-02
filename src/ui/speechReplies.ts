@@ -1,0 +1,132 @@
+import { LINE_API } from "../sim/types";
+
+export const replyApi = "/api/v1/speech/replies";
+export type ReplyMode = "fixed" | "ai";
+export type RuleMatch = { id: string; revision: string; mode: ReplyMode };
+export type SpeechMatch = {
+  commandId?: string | null;
+  replyRule?: RuleMatch | null;
+  correctedText?: string;
+  rawText?: string;
+};
+export type RuleDraft = {
+  keyword: string;
+  match: "exact" | "contains";
+  mode: ReplyMode;
+  text: string;
+  voice: string;
+  enabled: boolean;
+};
+export type ReplyRule = RuleDraft & RuleMatch & { audioReady: boolean };
+export type AISettings = { apiUrl: string; model: string; hasApiKey: boolean };
+export type SpeechEngine = "backend" | "system";
+export type PlaybackSettings = { speed: number; autoPlay: boolean | null; engine: SpeechEngine };
+export const defaultPlayback: PlaybackSettings = { speed: 1, autoPlay: null, engine: "backend" };
+export type ReplyConfig = { ai: AISettings; rules: ReplyRule[]; playback: PlaybackSettings };
+export type OperationSource = { label: string; rowCount: number; truncated: boolean };
+export type TokenUsage = { promptTokens: number; completionTokens: number; totalTokens: number; contextWindowTokens?: number };
+export type ConversationTurn = { question: string; answer: string; structured: boolean };
+export type OperationAnswer = {
+  title: string;
+  text: string;
+  facts: { label: string; value: string }[];
+  notes: string[];
+};
+export type ReplyAudioResult = { audio?: string; audioError?: string };
+type ReplyOptions = { engine: SpeechEngine; onDelta?(text: string): void };
+type StreamMessage<T> =
+  | { type: "delta"; text: string }
+  | { type: "complete"; result: T }
+  | { type: "error"; message: string };
+
+export async function replyError(response: Response, fallback: string) {
+  const body = await response.json().catch(() => null);
+  return new Error(typeof body?.detail === "string" ? body.detail : fallback);
+}
+
+export function ruleUrl(rule: RuleMatch) {
+  return replyApi + "/rules/" + encodeURIComponent(rule.id);
+}
+
+export async function loadContextWindow(signal: AbortSignal) {
+  const response = await fetch(replyApi + "/context-window", { signal });
+  if (!response.ok) return undefined;
+  const data: { contextWindowTokens: number | null } = await response.json();
+  return data.contextWindowTokens ?? undefined;
+}
+
+export async function loadPlaybackSettings(signal: AbortSignal) {
+  const response = await fetch(replyApi + "/playback", { signal });
+  if (!response.ok) throw await replyError(response, "无法读取语音播报设置。");
+  return response.json() as Promise<PlaybackSettings>;
+}
+
+async function requestReply<T>(url: string, body: object, signal: AbortSignal, fallback: string, onDelta?: (text: string) => void) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!response.ok) throw await replyError(response, fallback);
+  if (!response.headers.get("Content-Type")?.includes("text/event-stream")) {
+    return response.json() as Promise<T>;
+  }
+  if (!response.body) throw new Error(fallback);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let pending = "";
+  let scanned = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) throw new Error("AI 流式回复未完整结束，请重试。");
+      pending += decoder.decode(value, { stream: true });
+      let boundary = pending.indexOf("\n\n", scanned);
+      while (boundary >= 0) {
+        const event = pending.slice(0, boundary);
+        pending = pending.slice(boundary + 2);
+        boundary = pending.indexOf("\n\n");
+        if (!event.startsWith("data:")) continue;
+        const message = JSON.parse(event.slice(5)) as StreamMessage<T>;
+        if (message.type === "complete") return message.result;
+        if (message.type === "error") throw new Error(message.message);
+        if (message.type === "delta") onDelta?.(message.text);
+      }
+      scanned = Math.max(0, pending.length - 1);
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+export function matchSpeechText(text: string, signal: AbortSignal) {
+  return requestReply<SpeechMatch>(replyApi + "/match", { text }, signal, "无法匹配产线指令，请重试。");
+}
+
+export function loadRuleAnswer(rule: RuleMatch, text: string, signal: AbortSignal,
+  { engine, onDelta, preview = false }: ReplyOptions & { preview?: boolean }) {
+  const query = new URLSearchParams({ stream: "true", audio: String(engine === "backend" && rule.mode === "ai") });
+  if (preview) query.set("preview", "true");
+  return requestReply<{ text: string; voice: string; usage?: TokenUsage } & ReplyAudioResult>(
+    ruleUrl(rule) + "/answer?" + query,
+    { text, revision: rule.revision }, signal, "无法取得助手回复，请重试。", onDelta,
+  );
+}
+
+export function askOperationData(question: string,
+  context: { contextCycleId?: string; contextStage?: string; history: ConversationTurn[] },
+  signal: AbortSignal, { engine, onDelta, voice = "3", localOnly = false }: ReplyOptions & { voice?: string; localOnly?: boolean }) {
+  const query = new URLSearchParams({ stream: "true", audio: String(engine === "backend"), voice });
+  if (localOnly) query.set("localOnly", "true");
+  return requestReply<({
+    answer: OperationAnswer | Pick<OperationAnswer, "text">;
+    sources: OperationSource[]; voice: string | null; usage?: TokenUsage; local?: boolean;
+  } & ReplyAudioResult) | { answer: null }>(
+    LINE_API + "/operations/ask?" + query,
+    { question, ...context },
+    signal,
+    "无法取得产线助手回复，请重试。", onDelta,
+  );
+}

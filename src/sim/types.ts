@@ -1,0 +1,238 @@
+import process from "../../shared/process.json";
+import type { BlueprintProgram, BlueprintRunStatus } from "../blueprint/types";
+import type { VisionCapture, QualityCheck } from "../vision/api";
+
+export const PROCESS = process;
+export const STEPS = process.steps;
+export const DURATION = process.duration;
+export const IO_ACTIONS = process.ioActions;
+export const IO_DEBUG_URL = "#developer?tool=operation&section=io";
+export const LINE_API = "/api/v1/lines/" + process.line;
+export type Vec3 = [number, number, number];
+export type JointAngles = [number, number, number, number, number, number];
+export type Result = "ok" | "ng" | "review";
+
+export interface Capture {
+  cycleId: string;
+  captureSeq: 1 | 2;
+  at: number | null;
+  result: Result;
+  image: string | null;
+  reason: string;
+  sessionId?: string;
+  source?: "camera" | "files";
+  bindingSource?: "plc" | "manual";
+  capturedAt?: string;
+  overlay?: string;
+  recipe?: { name: string; revision: number; digest?: string | null };
+  checks?: QualityCheck[];
+  glue?: VisionCapture["glue"];
+  measurements: {
+    xMm?: number;
+    yMm?: number;
+    angleDeg?: number;
+    widthMm?: number;
+    widthMinMm?: number;
+    widthMaxMm?: number;
+    gapMm?: number;
+  };
+}
+
+export type PlcBits = Readonly<Record<string, boolean | 0 | 1>>;
+
+interface FrameBase {
+  cycleId: string;
+  sequence: number;
+  elapsed: number;
+  stage: string;
+  stageIndex: number;
+  stageProgress: number;
+  captures: Capture[];
+}
+
+interface PlcFrame {
+  io?: PlcBits;
+  step: number;
+  captureSeq: number;
+}
+
+interface AbbFrame {
+  program: string;
+  joints: JointAngles;
+  tcpM: Vec3;
+  io?: PlcBits;
+  loads?: JointAngles;
+  line?: number;
+  statement?: string;
+}
+
+export interface SimulationFrame extends FrameBase {
+  source: "simulation";
+  plc: PlcFrame & {
+    infrared?: boolean;
+    infeedTravel?: number;
+    dispensing?: boolean;
+    uvLampOn: boolean;
+    beltTravel: number;
+    gantryX: number;
+    gantryY: number;
+    gantryOpening: number;
+    glueProgress: number;
+    glueGap?: boolean;
+  };
+  abb: AbbFrame & { opening: number };
+}
+
+export interface LiveFrame extends FrameBase {
+  source: "live";
+  plc: PlcFrame & { io: PlcBits };
+  abb: AbbFrame & { opening?: number };
+  validUntil?: number;
+}
+
+export type Frame = SimulationFrame | LiveFrame;
+
+export interface Statistics {
+  total: number;
+  ok: number;
+  ng: number;
+  review: number;
+  yield: number | null;
+  takt: number;
+}
+
+export type DeviceStatus = "waiting" | "online" | "stale";
+export type ConveyorDirection = "forward" | "reverse";
+
+export interface ConveyorDirections {
+  infeed: ConveyorDirection;
+  uv: ConveyorDirection;
+}
+
+export interface IoPointStatus {
+  address: string;
+  action: string;
+  plcValue: boolean | null;
+  override: boolean | null;
+  active: boolean;
+}
+
+export interface WorkcellStatus {
+  interruptions?: Partial<Record<"plc" | "abb", {
+    lastPacketAtMs: number; detectedAtMs: number | null; delayMs: number | null; recoveredAtMs: number | null;
+  }>>;
+  mode: "live";
+  plc: DeviceStatus;
+  abb: DeviceStatus;
+  planValid: boolean | null;
+  plan: { stage: string; input: string; output: string }[];
+  pointCount: number;
+  missingPoints: string[];
+  unlinkedStage: string | null;
+  liveReady: boolean;
+  liveRunning: boolean;
+  ioDebugEnabled: boolean;
+  ioPoints: IoPointStatus[];
+  conveyorDirections?: ConveyorDirections;
+  blueprint?: BlueprintProgram | null;
+  blueprintRun?: BlueprintRunStatus;
+}
+
+export interface Snapshot {
+  type: "snapshot";
+  lineId: string;
+  source: "live";
+  operation?: "running" | "idle";
+  sentAt: number;
+  frame: Frame | null;
+  statistics: Statistics | null;
+  workcell?: WorkcellStatus;
+  plcIO?: PlcBits | null;
+  abbTcp?: { tcpM: Vec3; observedAtMs: number } | null;
+  robotIO?: PlcBits | null;
+}
+
+export interface CycleSummary {
+  cycleId: string;
+  duration: number;
+  result: Result | null;
+  captureCount: number;
+  decisionInspectionId?: string | null;
+  destination?: "finished" | "reject" | null;
+  routingConflict?: boolean;
+}
+
+export interface RoutingEvent {
+  eventId: string;
+  source: "plc" | "abb";
+  inspectionId: string;
+  verdict: Result;
+  phase: "accepted" | "completed";
+  destination: "uv" | "finished" | "reject";
+  observedAt: string;
+  receivedAt: string;
+}
+
+export interface Cycle extends CycleSummary {
+  tracePoints?: Array<{ stage: string; at: number; tcpM: Vec3; program?: string | null; line?: number | null }>;
+  traceTruncated?: boolean;
+  stageTimings?: Array<{ stage: string; visit: number; startElapsed: number | null; endElapsed: number | null }>;
+  captures: Capture[];
+  frames: Frame[];
+  events: Array<{ at: number; label: string; type: "stage" | "capture"; stage?: string; captureSeq?: 1 | 2; result?: Result }>;
+  routingEvents?: RoutingEvent[];
+}
+
+export const clamp = (value: number, low = 0, high = 1) => Math.min(high, Math.max(low, value));
+export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+export function smooth(t: number) {
+  const x = clamp(t);
+  return x * x * (3 - 2 * x);
+}
+
+export function fmtTime(seconds: number, decimal = true) {
+  const tenths = Math.round(Math.max(0, seconds) * 10);
+  const minute = Math.floor(tenths / 600).toString().padStart(2, "0");
+  const second = Math.floor((tenths % 600) / 10).toString().padStart(2, "0");
+  return minute + ":" + second + (decimal ? "." + (tenths % 10) : "");
+}
+
+export function interpolate(first: Frame, next: Frame, t: number): Frame {
+  if (first.source !== "simulation" || next.source !== "simulation" || first.cycleId !== next.cycleId || t >= 1) return next;
+  const f = clamp(t);
+  return {
+    ...first, elapsed: lerp(first.elapsed, next.elapsed, f),
+    stageProgress: first.stage === next.stage ? lerp(first.stageProgress, next.stageProgress, f) : first.stageProgress,
+    abb: {
+      ...first.abb,
+      joints: first.abb.joints.map((a, i) => lerp(a, next.abb.joints[i], f)) as JointAngles,
+      tcpM: first.abb.tcpM.map((a, i) => lerp(a, next.abb.tcpM[i], f)) as Vec3,
+      opening: lerp(first.abb.opening, next.abb.opening, f),
+    },
+    plc: {
+      ...first.plc,
+      infeedTravel: first.plc.infeedTravel === undefined || next.plc.infeedTravel === undefined
+        ? first.plc.infeedTravel : lerp(first.plc.infeedTravel, next.plc.infeedTravel, f),
+      beltTravel: lerp(first.plc.beltTravel, next.plc.beltTravel, f),
+      gantryX: lerp(first.plc.gantryX, next.plc.gantryX, f),
+      gantryY: lerp(first.plc.gantryY, next.plc.gantryY, f),
+      gantryOpening: lerp(first.plc.gantryOpening, next.plc.gantryOpening, f),
+      glueProgress: lerp(first.plc.glueProgress, next.plc.glueProgress, f),
+    },
+  };
+}
+
+export function frameFromHistory(cycle: Cycle, seconds: number) {
+  const frames = cycle.frames;
+  if (!frames.length || seconds < frames[0].elapsed) return null;
+  let low = 0, high = frames.length;
+  while (low + 1 < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (frames[mid].elapsed <= seconds) low = mid;
+    else high = mid;
+  }
+  const first = frames[low], next = frames[low + 1];
+  if (first.source === "live") return seconds > (first.validUntil ?? first.elapsed) ? null : first;
+  if (!next || next.elapsed <= first.elapsed) return first;
+  return interpolate(first, next, (seconds - first.elapsed) / (next.elapsed - first.elapsed));
+}

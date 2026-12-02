@@ -1,0 +1,267 @@
+"""Replay actual archived observations and associate each board with its inspection and routing receipts."""
+
+from collections import defaultdict
+from datetime import datetime, timezone
+import json
+import time
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+from .local_access import require_local
+from .operation import PROCESS, sample_timeout, stages
+from .operation_archive import utc_stamp
+from .vision_api import BASE as VISION_BASE, database as vision_database
+from .vision_profiles import recipe_digest
+
+
+class RoutingFeedback(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    eventId: str = Field(min_length=1, max_length=100)
+    cycleId: str = Field(min_length=1, max_length=80)
+    inspectionId: str = Field(min_length=1, max_length=80)
+    source: Literal["plc", "abb"]
+    phase: Literal["accepted", "completed"]
+    destination: Literal["uv", "finished", "reject"]
+    observedAt: AwareDatetime
+
+
+def record_feedback(archive, event):
+    observed = event.observedAt.astimezone(timezone.utc).isoformat(timespec="milliseconds")
+    values = (event.source, event.eventId, event.cycleId, event.inspectionId, event.phase, event.destination, observed)
+    with archive.database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        prior = db.execute("""
+            SELECT source, event_id, cycle_id, inspection_id, phase, destination, observed_at
+            FROM routing_events WHERE source = ? AND event_id = ?
+        """, values[:2]).fetchone()
+        if prior:
+            if tuple(prior) != values:
+                raise HTTPException(409, "反馈事件编号已用于不同内容")
+            return
+        with vision_database() as vision:
+            shot = vision.execute("""
+                SELECT c.result FROM sessions s JOIN captures c ON c.session_id = s.id
+                WHERE s.id = ? AND s.workpiece = ? AND s.source = 'camera' AND c.sequence = 2
+            """, (event.inspectionId, event.cycleId)).fetchone()
+        result = json.loads(shot["result"]) if shot else {}
+        if result.get("bindingSource") != "plc":
+            raise HTTPException(409, "反馈须对应本工件已绑定 PLC 的相机质检记录")
+        db.execute("""
+            INSERT INTO routing_events(source, event_id, cycle_id, inspection_id, phase,
+                                      destination, observed_at, verdict, received_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (*values, result["status"], round(time.time() * 1000)))
+
+
+def inspections(ids):
+    """Read metadata only; evidence images remain separately addressable."""
+    grouped = defaultdict(list)
+    with vision_database() as db:
+        rows = db.execute(f"""
+            SELECT s.id, s.workpiece, s.source, s.recipe, c.recorded, c.sequence, c.result
+            FROM sessions s JOIN captures c ON c.session_id = s.id
+            WHERE s.workpiece IN ({','.join('?' for _ in ids)}) AND s.source IN ('camera','files')
+            ORDER BY c.recorded, c.rowid
+        """, ids)
+        for row in rows:
+            result = json.loads(row["result"])
+            if result.get("bindingSource") == "standalone" or (
+                row["workpiece"] == row["id"] and result.get("bindingSource") != "plc"
+            ):
+                continue
+            prefix = f"{VISION_BASE}/sessions/{row['id']}/evidence/{row['sequence']}"
+            config = json.loads(row["recipe"])
+            grouped[row["workpiece"]].append({
+                "cycleId": row["workpiece"], "sessionId": row["id"], "captureSeq": row["sequence"],
+                "at": result.get("cycleElapsed"), "capturedAt": row["recorded"], "source": row["source"],
+                "bindingSource": result.get("bindingSource", "manual"),
+                "result": result.get("status") if result.get("status") in ("ok", "ng") else "review",
+                "image": prefix + "/image", "overlay": prefix + "/overlay?combined=true",
+                "reason": result.get("reason", ""), "checks": result.get("checks", []),
+                "glue": result.get("glue"), "measurements": {},
+                "recipe": {**{key: config.get(key) for key in ("name", "id", "revision")},
+                           "digest": recipe_digest(config)
+                           if config.get("id") and config.get("revision") and "minCoveragePct" in config else None},
+            })
+    return grouped
+
+
+def routing_rows(db, ids):
+    grouped = defaultdict(list)
+    for row in db.execute(f"""
+        SELECT * FROM routing_events WHERE cycle_id IN ({','.join('?' for _ in ids)})
+        ORDER BY observed_at, received_ms, rowid
+    """, ids):
+        grouped[row["cycle_id"]].append({
+            "eventId": row["event_id"], "source": row["source"], "inspectionId": row["inspection_id"],
+            "verdict": row["verdict"], "phase": row["phase"], "destination": row["destination"],
+            "observedAt": row["observed_at"], "receivedAt": utc_stamp(row["received_ms"]),
+        })
+    return grouped
+
+
+def cycle_summary(cycle_id, duration, shots, receipts):
+    arrivals = [event for event in receipts if event["phase"] == "completed"]
+    terminals = [event for event in arrivals if event["destination"] in ("finished", "reject")]
+    relevant = terminals or arrivals or receipts
+    last = relevant[-1] if relevant else None
+    coating = [shot for shot in shots if shot["captureSeq"] == 2]
+    bound = [shot for shot in coating if shot["bindingSource"] == "plc"]
+    chosen = next(iter(reversed(bound or coating)), None)
+    destinations = {event["destination"] for event in arrivals}
+    conflict = any(event["verdict"] != ("ng" if event["destination"] == "reject" else "ok") for event in receipts)
+    contradictory_arrivals = "reject" in destinations and bool(destinations - {"reject"})
+    conflict |= contradictory_arrivals
+    verdict = last["verdict"] if last else (chosen["result"] if chosen else None)
+    decision_id = last["inspectionId"] if last else (chosen["sessionId"] if chosen else None)
+    return {
+        "cycleId": cycle_id, "duration": duration, "captureCount": len(shots),
+        "result": verdict, "decisionInspectionId": decision_id,
+        "destination": terminals[-1]["destination"] if terminals and not contradictory_arrivals else None,
+        "routingConflict": conflict,
+    }
+
+
+def cycle_list(archive, limit, cycle_id=None):
+    condition = "WHERE cycle_id = ?" if cycle_id is not None else ""
+    args = [cycle_id] if cycle_id is not None else []
+    with archive.database() as db:
+        rows = db.execute(f"""
+            SELECT cycle_id, MAX(duration) AS duration, MAX(stamp) AS stamp FROM (
+                SELECT cycle_id, MAX(elapsed) AS duration, MAX(observed_ms) AS stamp
+                FROM operation_samples {condition} GROUP BY cycle_id
+                UNION ALL
+                SELECT cycle_id, 0 AS duration, MAX(received_ms) AS stamp FROM routing_events
+                {condition} GROUP BY cycle_id
+                UNION ALL
+                SELECT cycle_id, MAX(elapsed), MAX(observed_ms) FROM stage_edges {condition} GROUP BY cycle_id
+            ) GROUP BY cycle_id ORDER BY stamp DESC, cycle_id LIMIT ?
+        """, (*args, *args, *args, limit)).fetchall()
+        recent = {row["cycle_id"]: (row["stamp"], row["duration"]) for row in rows}
+        with vision_database() as vision:
+            photo_rows = vision.execute(f"""
+                SELECT s.workpiece, MAX(c.recorded) AS last_shot,
+                       MAX(json_extract(c.result, '$.cycleElapsed')) AS elapsed
+                FROM sessions s JOIN captures c ON c.session_id = s.id
+                WHERE s.source IN ('camera','files') AND s.workpiece != s.id
+                AND COALESCE(json_extract(c.result,'$.bindingSource'),'manual') != 'standalone'
+                {'AND s.workpiece = ?' if cycle_id is not None else ''}
+                GROUP BY s.workpiece ORDER BY last_shot DESC, s.workpiece LIMIT ?
+            """, (*args, limit))
+            for row in photo_rows:
+                prior_stamp, duration = recent.get(row["workpiece"], (0, 0))
+                stamp = round(datetime.fromisoformat(row["last_shot"].replace("Z", "+00:00")).timestamp() * 1000)
+                recent[row["workpiece"]] = max(stamp, prior_stamp), max(duration, row["elapsed"] or 0)
+        ids = sorted(recent, key=lambda key: (-recent[key][0], key))[:limit]
+        if not ids:
+            return []
+        routes = routing_rows(db, ids)
+    shots = inspections(ids)
+    return [cycle_summary(i, recent[i][1], shots[i], routes[i]) for i in ids]
+
+
+def replay_observations(rows, include_frames):
+    frames, events = [], []
+    plc = abb = None
+    last_stage = None
+    for row in rows:
+        stage = row["stage"]
+        if stage not in stages:
+            continue
+        if row["device"] == "plc":
+            if stage != last_stage:
+                if frames:
+                    frames[-1]["validUntil"] = min(frames[-1]["validUntil"], row["elapsed"])
+                events.append({"type": "stage", "stage": stage, "label": PROCESS["steps"][stages[stage]]["label"],
+                               "at": row["elapsed"], "observedAt": utc_stamp(row["observed_ms"])})
+                last_stage = stage
+            if not include_frames:
+                continue
+            plc = row, json.loads(row["payload"])
+        else:
+            abb = row, json.loads(row["payload"])
+        if not plc or not abb or plc[0]["stage"] != stage or abb[0]["stage"] != stage:
+            continue
+        age = abs(plc[0]["observed_ms"] - abb[0]["observed_ms"]) / 1000
+        if age > sample_timeout:
+            continue
+        index = stages[stage]
+        frames.append({
+            "source": "live", "cycleId": row["cycle_id"], "sequence": row["id"], "elapsed": row["elapsed"],
+            "stage": stage, "stageIndex": index, "stageProgress": 0, "captures": [],
+            "observedAt": utc_stamp(row["observed_ms"]), "validUntil": row["elapsed"] + sample_timeout - age,
+            "plc": {"io": plc[1]["io"], "step": index + 1, "captureSeq": 0},
+            "abb": {key: value for key, value in abb[1].items() if key != "running"},
+        })
+    frames.sort(key=lambda frame: (frame["elapsed"], frame["sequence"]))
+    return frames, events
+
+
+def read_cycle(archive, cycle_id, include_frames=True, include_trace=False):
+    with archive.database() as db:
+        db.execute("BEGIN")
+        rows = db.execute(f"""
+            SELECT { '*' if include_frames else 'id, device, stage, elapsed, observed_ms' }
+            FROM operation_samples WHERE cycle_id = ? { '' if include_frames else "AND device = 'plc'" } ORDER BY observed_ms, id
+        """, (cycle_id,)).fetchall()
+        receipts = routing_rows(db, [cycle_id])[cycle_id]
+        if include_trace:
+            trace_rows = db.execute("""
+                SELECT stage, elapsed, payload FROM operation_samples WHERE cycle_id=? AND device='abb'
+                ORDER BY observed_ms DESC, id DESC LIMIT 501
+            """, (cycle_id,)).fetchall()
+        timings = [dict(row) for row in db.execute("""
+            SELECT stage, visit, MAX(CASE WHEN phase='start' THEN elapsed END) AS startElapsed,
+                MAX(CASE WHEN phase='end' THEN elapsed END) AS endElapsed FROM stage_edges
+            WHERE cycle_id=? GROUP BY stage, visit ORDER BY MIN(elapsed), visit
+        """, (cycle_id,))]
+    shots = inspections([cycle_id])[cycle_id]
+    if not rows and not receipts and not shots and not timings:
+        raise HTTPException(404, "工件记录不存在")
+    frames, events = replay_observations(rows, include_frames)
+    for shot in shots:
+        if shot["at"] is not None:
+            events.append({"type": "capture", "at": shot["at"], "label": "固化前质检", "captureSeq": shot["captureSeq"],
+                           "result": shot["result"], "observedAt": shot["capturedAt"]})
+    duration = max([row["elapsed"] for row in rows] + [event["at"] for event in events] +
+                   [item[key] for item in timings for key in ("startElapsed", "endElapsed") if item[key] is not None], default=0)
+    summary = cycle_summary(cycle_id, duration, shots, receipts)
+    result = {**summary, "captures": shots, "frames": frames, "events": sorted(events, key=lambda e: e["at"]),
+              "routingEvents": receipts, "stageTimings": timings}
+    if include_trace:
+        points = []
+        for row in reversed(trace_rows[:500]):
+            abb = json.loads(row["payload"])
+            points.append({"stage": row["stage"], "at": row["elapsed"], "tcpM": abb["tcpM"],
+                           "program": abb.get("program"), "line": abb.get("line")})
+        result.update(tracePoints=points, traceTruncated=len(trace_rows) > 500)
+    return result
+
+
+def history_router(archive):
+    router = APIRouter(prefix=f"/api/v1/lines/{PROCESS['line']}", tags=["cycle-history"])
+
+    @router.post("/live/routing", status_code=204, dependencies=[Depends(require_local)])
+    def feedback(body: RoutingFeedback):
+        record_feedback(archive, body)
+
+    @router.get("/routing/{cycle_id:path}")
+    def routing(cycle_id: str, inspectionId: str | None = None):
+        with archive.database() as db:
+            events = routing_rows(db, [cycle_id])[cycle_id]
+        if inspectionId:
+            events = [event for event in events if event["inspectionId"] == inspectionId]
+        state = cycle_summary(cycle_id, 0, [], events)
+        return {"destination": state["destination"], "routingConflict": state["routingConflict"], "routingEvents": events}
+
+    @router.get("/cycles")
+    def cycles(limit: int = Query(100, ge=1, le=200), cycleId: str | None = None):
+        return {"cycles": cycle_list(archive, limit, cycleId)}
+
+    @router.get("/cycles/{cycle_id:path}")
+    def cycle(cycle_id: str, includeFrames: bool = True, includeTrace: bool = False):
+        return read_cycle(archive, cycle_id, includeFrames, includeTrace)
+
+    return router

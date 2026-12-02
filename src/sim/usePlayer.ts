@@ -1,0 +1,86 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { clamp, frameFromHistory, LINE_API, type Cycle, type CycleSummary } from "./types";
+
+export async function getCycle(id: string, signal?: AbortSignal, includeFrames = true, includeTrace = false): Promise<Cycle> {
+  const params = new URLSearchParams();
+  if (!includeFrames) params.set("includeFrames", "false");
+  if (includeTrace) params.set("includeTrace", "true");
+  const response = await fetch(LINE_API + "/cycles/" + encodeURIComponent(id) + (params.size ? "?" + params : ""),
+    { signal, cache: "no-store" });
+  if (!response.ok) throw new Error(response.status === 404 ? "未找到工件 " + id : "工件历史暂不可用");
+  return response.json();
+}
+
+export async function getCycles(signal?: AbortSignal): Promise<CycleSummary[]> {
+  const response = await fetch(LINE_API + "/cycles", { signal, cache: "no-store" });
+  if (!response.ok) throw new Error("无法读取工件列表");
+  return (await response.json()).cycles;
+}
+
+type Playback = { cycle: Cycle; at: number; epoch: number; speed: number; playing: boolean };
+
+const readElapsed = (p: Playback, now = performance.now()) =>
+  clamp(p.at + (p.playing ? (now - p.epoch) / 1000 * p.speed : 0), 0, p.cycle.duration);
+
+export function usePlayer(refreshUi = true) {
+  const [playback, setPlayback] = useState<Playback | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const generation = useRef(0);
+
+  const elapsed = playback ? readElapsed(playback) : 0;
+  const playing = Boolean(playback?.playing && elapsed < playback.cycle.duration);
+
+  useEffect(() => {
+    if (!refreshUi || !playing) return;
+    const timer = window.setInterval(() => setRefresh(n => n + 1), 85);
+    return () => window.clearInterval(timer);
+  }, [playing, refreshUi]);
+
+  const pin = useCallback(async (id: string, at: number, play = false, speed = 1) => {
+    const request = ++generation.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const cycle = await getCycle(id);
+      if (request === generation.current) {
+        setPlayback({ cycle, at: clamp(at, 0, cycle.duration), playing: play, epoch: performance.now(), speed });
+      }
+    } catch (cause) {
+      if (request === generation.current) setError(cause instanceof Error ? cause.message : "无法读取工件");
+    } finally {
+      if (request === generation.current) setLoading(false);
+    }
+  }, []);
+
+  function seek(seconds: number) {
+    setPlayback(p => p ? { ...p, at: clamp(seconds, 0, p.cycle.duration), epoch: performance.now(), playing: false } : p);
+  }
+
+  function toggle() {
+    setPlayback(p => {
+      if (!p) return p;
+      const t = readElapsed(p);
+      const ended = t >= p.cycle.duration;
+      return { ...p, at: ended ? 0 : t, epoch: performance.now(), playing: ended || !p.playing };
+    });
+  }
+
+  function changeSpeed(speed: number) {
+    setPlayback(p => p ? { ...p, at: readElapsed(p), epoch: performance.now(), speed } : p);
+  }
+
+  const follow = useCallback(() => {
+    generation.current++;
+    setPlayback(null);
+    setLoading(false);
+    setError(null);
+  }, []);
+
+  const readFrame = useCallback(() => playback ? frameFromHistory(playback.cycle, readElapsed(playback)) : null, [playback]);
+
+  // A lightweight UI tick re-renders the timeline, while Three.js interpolates independently.
+  void refresh;
+  return { playback, elapsed, playing, loading, error, pin, seek, toggle, changeSpeed, follow, readFrame };
+}

@@ -1,0 +1,107 @@
+{
+  "line": "cell-01",
+  "sampleHz": 10,
+  "ioActions": [
+    { "id": "infeed-belt", "label": "进料传送带运转" },
+    { "id": "infeed-sensor", "label": "进料红外指示灯" },
+    { "id": "robot-gripper", "label": "ABB 夹爪闭合" },
+    { "id": "dispense-needle", "label": "点胶针伸出" },
+    { "id": "camera-light", "label": "质检相机补光" },
+    { "id": "uv-belt", "label": "UV 传送带运转" },
+    { "id": "uv-lamp", "label": "UV 固化灯点亮" },
+    { "id": "uv-sensor", "label": "UV 红外指示灯" },
+    { "id": "gantry-x", "label": "龙门滑台 X 轴移出" },
+    { "id": "gantry-y", "label": "龙门滑台 Y 轴下降" },
+    { "id": "gantry-gripper", "label": "龙门夹爪闭合" }
+  ],
+  "steps": [
+    { "id": "infeed", "label": "普通传送带进料", "at": 0 },
+    { "id": "dispense", "label": "ABB 抓取与涂胶", "at": 3.6 },
+    { "id": "inspect", "label": "固化前拍照质检", "at": 15.2 },
+    { "id": "cure", "label": "UV 光固化与输送", "at": 22 },
+    { "id": "gantry", "label": "滑台取料与放置", "at": 34.4 }
+  ],
+  "duration": 43,
+  "timeline": {
+    "infrared": 3.6,
+    "robotAtPick": 5.0,
+    "robotGrasp": 5.2,
+    "dispenseAligned": 7.8,
+    "dispenseDwellEnd": 8.6,
+    "dispenseStart": 9.2,
+    "dispenseEnd": 15.2,
+    "dispenseRetracted": 15.5,
+    "dispenseClear": 16.15,
+    "inspectionApproach": 17.05,
+    "inspectionArrive": 18.15,
+    "inspection": 18.4,
+    "inspectionLeave": 18.75,
+    "inspectionExit": 19.8,
+    "robotRelease": 22,
+    "robotOpen": 22.35,
+    "robotUvClear": 22.68,
+    "robotParked": 23.8,
+    "uvMove": 22.75,
+    "uvStop": 24.2,
+    "uvResume": 28.2,
+    "uvEnd": 34.4,
+    "gantryGrasp": 36.2,
+    "gantryLift": 37.2,
+    "gantryTraverse": 39.3,
+    "gantryRelease": 41,
+    "gantryClear": 42.6
+  },
+  "robotBase": { "position": [0.18, 0.718, -0.105], "yaw": 0.27, "scale": 1.08 },
+  "robotGripOffset": 0.078,
+  "robotGripDrop": 0.060,
+  "robotClosedOpening": 0.12,
+  "camera": {
+    "workingDistance": 0.20103,
+    "minimumWorkingDistance": 0.11,
+    "closeReach": 0.33,
+    "clearReach": 0.45,
+    "closeReachHeight": 0.43
+  },
+  "workpieceSize": [0.16, 0.006, 0.11],
+  "supportSurfaces": { "infeed": 0.83658, "uv": 0.83658, "outfeed": 0.71810 },
+  "workpiece": {
+    "fixture": [0.764, 0.839575, -0.267],
+    "infeed": [0.80763, 0.83958, -0.51],
+    "infrared": [0.80763, 0.83958, -0.114],
+    "inspection": [0.76354, 1.06, -0.26639],
+    "uvIn": [0.283, 0.83958, 0.48242],
+    "uvDwell": [0.11956, 0.83958, 0.48242],
+    "gantryIn": [-0.782176, 0.83958, 0.48242],
+    "outfeed": [-0.782176, 0.72110, -0.07858]
+  },
+  "legacyWorkpiece": {
+    "fixture": [-1.247, 0.762, 0.223],
+    "infeed": [-1.64, 0.762, 0.223],
+    "infrared": [-1.247, 0.762, 0.223],
+    "uvIn": [0.39, 0.818, 0.144],
+    "uvDwell": [0.64, 0.818, 0.144],
+    "gantryIn": [2.286, 0.841, 0.166],
+    "outfeed": [2.582, 0.721, 0.166]
+  },
+  "glue": {
+    "nozzle": [0.78687, 1.00544, 0.49990],
+    "boardHeight": 0.9974,
+    "centerHeight": 0.9898,
+    "needleStroke": 0.025,
+    "retractedHeight": 1.01994,
+    "beadHeight": 0.005,
+    "gapSegment": 2,
+    "segmentTicks": [2, 7, 2, 7, 2, 10, 2, 16, 2, 10],
+    "path": [
+      [-0.065, -0.036], [-0.056, -0.043], [-0.008, -0.043], [0.008, -0.043],
+      [0.057, -0.043], [0.065, -0.035], [0.065, 0.032], [0.057, 0.040],
+      [-0.057, 0.040], [-0.065, 0.032], [-0.065, -0.036]
+    ]
+  },
+  "gantry": {
+    "pickX": -0.12, "dropX": 0.22, "raisedY": 0.096,
+    "pickY": 0.02474, "dropY": -0.11631,
+    "gripperDrop": 0.025, "railScaleY": 0.55, "railOffsetY": 0.168,
+    "jawScaleY": 0.54, "jawPivotY": 0.1615
+  }
+}

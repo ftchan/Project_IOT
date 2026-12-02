@@ -1,0 +1,52 @@
+.io-switch.button {
+  --btn-cut: 0px;
+  -webkit-mask: none;
+  mask: none;
+  min-height: 36px;
+  gap: 8px;
+  padding-inline: 8px;
+  color: var(--ef-ink-2);
+  background: transparent;
+}
+.io-switch.button::before {
+  display: none;
+}
+
+.io-switch-track {
+  display: flex;
+  align-items: center;
+  width: 38px;
+  height: 20px;
+  padding-inline: 2px;
+  border: 1px solid var(--ef-ink);
+  border-radius: 0;
+  background: var(--ef-chip);
+  transition: background-color 180ms var(--ef-mech);
+}
+
+.io-switch-track > span {
+  width: 14px;
+  height: 14px;
+  border-radius: 0;
+  background: var(--ef-panel);
+  border: 1px solid var(--ef-ink);
+}
+
+.io-switch[aria-checked="true"] {
+  color: var(--ef-ink);
+}
+.io-switch[aria-checked="true"] .io-switch-track {
+  justify-content: end;
+  background: var(--ef-signal);
+}
+.io-switch[aria-checked="true"] .io-switch-track > span {
+  background: var(--ef-on-signal);
+  border-color: var(--ef-on-signal);
+}
+.io-switch-state {
+  min-width: 1.5em;
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wide);
+  font-weight: 700;
+  text-align: center;
+}

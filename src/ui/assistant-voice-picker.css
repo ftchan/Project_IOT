@@ -1,0 +1,204 @@
+.assistant-settings .assistant-voice-trigger {
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 42px;
+  padding-inline: 12px;
+}
+
+.assistant-voice-value {
+  margin-inline-start: auto;
+  color: var(--ef-ink-2);
+  font-weight: 500;
+}
+
+.assistant-settings .assistant-voice-trigger svg {
+  color: var(--ef-ink-2);
+}
+
+.voice-picker-dialog {
+  --voice-picker-gutter: 20px;
+  width: min(576px, calc(100% - 24px));
+  height: min(568px, calc(100dvh - 24px));
+  max-width: none;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--ef-ink);
+  border-top: 5px solid var(--ef-ink);
+  border-radius: 0;
+  background: var(--ef-panel);
+  color: var(--ef-ink);
+}
+
+.voice-picker-overlay {
+  background: var(--ef-scrim);
+}
+
+.voice-picker-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px var(--voice-picker-gutter) 10px;
+}
+
+.voice-picker-heading h2 {
+  font-size: 1.0625rem;
+  line-height: 1.4;
+  font-weight: 800;
+}
+
+.voice-picker-heading .voice-picker-close {
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0;
+  color: var(--ef-ink);
+}
+
+.voice-picker-tabs {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 0;
+  min-height: 0;
+}
+
+.voice-picker-tablist[data-slot="tabs-list"] {
+  width: auto;
+  min-height: 40px;
+  margin: 0 var(--voice-picker-gutter) 12px;
+}
+
+.voice-picker-tablist [data-slot="tabs-trigger"] {
+  min-height: 34px;
+}
+
+.voice-picker-count {
+  margin-inline-start: 3px;
+  color: currentColor;
+  opacity: 0.72;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.voice-picker-options {
+  min-height: 0;
+  padding: 2px var(--voice-picker-gutter) 16px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.voice-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.voice-picker-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 9px calc(10px + var(--ef-cut)) 9px 12px;
+  border: 1px solid var(--ef-rule);
+  border-radius: 0;
+  color: var(--ef-ink);
+  background: var(--ef-panel);
+  cursor: pointer;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.voice-picker-option:hover {
+  border-color: var(--ef-ink);
+  background: var(--ef-paper);
+}
+
+.voice-picker-option input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.voice-picker-option:has(input:focus-visible) {
+  outline: 2px solid var(--ef-trace);
+  outline-offset: -2px;
+}
+
+.voice-picker-option:has(input:checked) {
+  border-color: var(--ef-ink);
+  background: linear-gradient(
+    -45deg,
+    transparent var(--ef-cut),
+    var(--ef-signal) calc(var(--ef-cut) + 0.5px)
+  );
+  color: var(--ef-on-signal);
+  font-weight: 800;
+}
+
+.voice-picker-check {
+  visibility: hidden;
+}
+
+.voice-picker-option:has(input:checked) .voice-picker-check {
+  visibility: visible;
+  color: var(--ef-on-signal);
+}
+
+.voice-picker-footer {
+  display: grid;
+  gap: 6px;
+  padding: 12px var(--voice-picker-gutter);
+  border-top: 1px solid var(--ef-rule);
+  background: var(--ef-panel);
+}
+
+.voice-picker-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.voice-picker-actions .button {
+  min-height: 40px;
+}
+
+.voice-picker-chosen {
+  display: grid;
+  gap: 2px;
+  margin-inline-end: auto;
+}
+
+.voice-picker-chosen small,
+.voice-picker-preview,
+.voice-picker-error {
+  font-size: 0.8125rem;
+  color: var(--ef-ink-2);
+}
+
+.voice-picker-chosen strong {
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+
+.voice-picker-error {
+  padding: 4px 8px;
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+  font-weight: 700;
+}
+
+@media (max-width: 480px) {
+  .voice-picker-dialog { --voice-picker-gutter: 14px; }
+  .voice-picker-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-picker-dialog[data-state],
+  .voice-picker-overlay[data-state] { animation: none; }
+}

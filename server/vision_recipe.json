@@ -1,0 +1,26 @@
+{
+  "id": "pcb-u6-test",
+  "revision": 2,
+  "name": "U6 方形胶路 · 测试配方",
+  "referenceCorners": [[0.193, 0.930], [0.158, 0.024], [0.844, 0.021], [0.848, 0.925]],
+  "outline": [[0.366, 0.343], [0.462, 0.343], [0.462, 0.520], [0.366, 0.520]],
+  "boardSizePx": [1200, 670],
+  "hueLowMax": 12,
+  "hueHighMin": 164,
+  "minSaturation": 65,
+  "minRedDifference": 24,
+  "minComponentPixels": 25,
+  "pathTolerancePx": 11,
+  "allowedRadiusPx": 16,
+  "minCoveragePct": 92,
+  "maxGapPx": 12,
+  "minWidthPx": 6,
+  "maxWidthPx": 26,
+  "maxWidthSpreadPx": 14,
+  "maxOutsidePixels": 100,
+  "imageQuality": {
+    "maxGlarePct": 4,
+    "maxDarkPct": 25,
+    "minSharpness": 12
+  }
+}

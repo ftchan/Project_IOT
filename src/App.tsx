@@ -1,0 +1,630 @@
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
+import { publishRevision, readWorkspace, saveWorkPlan } from "./scene/workspace";
+import { ASSETS, DEFAULT_BUNDLE, DEFAULT_WORK_PLAN, newInstance, validateDocument, validateWorkPlan, type Instance, type Operation, type SceneBundle } from "./scene/document";
+import type { Runtime, Tool, Transform } from "./scene/Runtime";
+import { controlBlueprintRun } from "./sim/ioDebug";
+import { useTelemetry } from "./sim/useTelemetry";
+import { getCycles, usePlayer } from "./sim/usePlayer";
+import { clamp, STEPS, type CycleSummary, type Frame, type Vec3 } from "./sim/types";
+import { developerTools, Header, Notice, workspaceTabs, type DeveloperTool, type Mode, type Route, type Workspace } from "./ui/common";
+import { LoadBoundary, LoadingPanel, MonitorLoading, StartSceneAfterPaint } from "./ui/Loading";
+import { applyTheme, toggleTheme } from "./ui/theme";
+import { answerTraceQuestion } from "./ui/TraceDiagnosis";
+import type { BlueprintLiveTelemetry } from "./blueprint/types";
+import type { SceneEditorProps } from "./ui/Editor";
+import type { MonitorEntry, MonitorTab } from "./ui/Monitor";
+import type { InspectionSelection } from "./ui/InspectionPanel";
+
+const Monitor = lazy(() => import("./ui/Monitor").then(module => ({ default: module.Monitor })));
+const MonitorAssistant = lazy(() => import("./ui/MonitorAssistant").then(module => ({ default: module.MonitorAssistant })));
+const TraceWorkbench = lazy(() => import("./ui/TraceWorkbench").then(module => ({ default: module.TraceWorkbench })));
+const SceneEditor = lazy(() => import("./ui/Editor").then(module => ({ default: module.SceneEditor })));
+const Communication = lazy(() => import("./ui/Communication").then(module => ({ default: module.Communication })));
+const Exchange = lazy(() => import("./ui/Exchange").then(module => ({ default: module.Exchange })));
+const DeveloperWorkbench = lazy(() => import("./vision/VisionWorkbench").then(module => ({ default: module.DeveloperWorkbench })));
+const SceneCanvas = lazy(() => import("./scene/SceneCanvas").then(module => ({ default: module.SceneCanvas })));
+
+type Draft = { present: SceneBundle; past: SceneBundle[]; future: SceneBundle[] };
+const draftAt = (present: SceneBundle): Draft => ({ present, past: [], future: [] });
+const noFrames: Frame[] = [];
+const noSelection: string[] = [];
+const noSnapshot = () => null;
+const ignoreUpdates = () => () => {};
+
+function browserRoute(fragment: string): Route {
+  const [name] = fragment.split("?");
+  if (name === "developer" || name === "exchange" || name === "vision") return name;
+  return workspaceTabs.find(tab => tab.id === name)?.id ?? "monitor";
+}
+
+export function App() {
+  const [fragment, setFragment] = useState(() => location.hash.slice(1));
+  const route = browserRoute(fragment);
+  const query = new URLSearchParams(fragment.split("?")[1]);
+  const [monitorTab, setMonitorTab] = useState<MonitorTab>("production");
+  const [monitorRail, setMonitorRail] = useState<HTMLElement | null>(null);
+  const [traceRail, setTraceRail] = useState<HTMLElement | null>(null);
+  const [monitorEntry, setMonitorEntry] = useState<MonitorEntry>("waiting");
+  const [monitorProgress, setMonitorProgress] = useState({ loaded: 0, total: 0 });
+  const [monitorPanelOpen, setMonitorPanelOpen] = useState(true);
+  const [hasMonitorVoice, setHasMonitorVoice] = useState(false);
+  const monitorLoading = route === "monitor" && (monitorEntry === "waiting" || monitorEntry === "revealing");
+  const [headerShown, setHeaderShown] = useState(!monitorLoading);
+  const finishMonitorEntry = useCallback((ready: boolean) => {
+    setMonitorEntry(current => {
+      if (current === "waiting") return ready ? "revealing" : "static";
+      if (current === "revealing" && !ready) return "static";
+      return current;
+    });
+    if (!ready) setHasMonitorVoice(true);
+  }, []);
+  const reportMonitorProgress = useCallback((loaded: number, total: number) => {
+    setMonitorProgress({ loaded, total });
+  }, []);
+  const resetMonitorEntry = useCallback(() => {
+    setMonitorEntry("waiting");
+    setMonitorProgress({ loaded: 0, total: 0 });
+  }, []);
+  const recoverMonitorEntry = useCallback(() => finishMonitorEntry(false), [finishMonitorEntry]);
+  const [inspectionSelection, setInspectionSelection] = useState<InspectionSelection>({ kind: "latest" });
+  const [trace, setTrace] = useState(true);
+  const [traceRecord, setTraceRecord] = useState<string | null>(null);
+  const [traceStage, setTraceStage] = useState<number | null>(null);
+  const [cycles, setCycles] = useState<CycleSummary[]>([]);
+  const [historyResult, setHistoryResult] = useState<"loading" | "ready" | "error">("loading");
+  const [historyAttempt, retryHistory] = useState(0);
+  const [sceneReady, setSceneReady] = useState(false);
+  const [sceneRequested, setSceneRequested] = useState(false);
+  const [active, setActive] = useState(DEFAULT_BUNDLE);
+  const [previous, setPrevious] = useState<SceneBundle>();
+  const [draft, setDraft] = useState(() => draftAt(DEFAULT_BUNDLE));
+  const [selectedIds, setSelected] = useState<string[]>(["cam-01"]);
+  const [editorView, setEditorView] = useState<"scene" | "blueprint">("scene");
+  const [savedPlan, setSavedPlan] = useState<Operation[] | null>(null);
+  const [tool, setTool] = useState<Tool>("translate");
+  const [snap, setSnap] = useState(true);
+  const [exchange, setExchange] = useState<"import" | "export">("import");
+  const [publishing, setPublishing] = useState(false);
+  const [savingPlan, setSavingPlan] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [blueprintTelemetry, setBlueprintTelemetry] = useState<BlueprintLiveTelemetry | null>(null);
+  const runtime = useRef<Runtime | null>(null);
+  const dismissMonitorLoading = useCallback(() => {
+    runtime.current?.startMonitorIntro();
+    setMonitorEntry("enter");
+    setHasMonitorVoice(true);
+  }, []);
+  const edited = useRef(false);
+  const saving = useRef(false);
+  const feed = useTelemetry();
+  const { subscribe, getConnection, getSnapshot, getWorkcell, readFrame: liveRead, samples } = feed;
+  const usesFrameUi = route === "monitor" || route === "replay";
+  const connection = useSyncExternalStore(subscribe, getConnection);
+  const workcell = useSyncExternalStore(subscribe, getWorkcell);
+  const ioDebugEnabled = workcell?.ioDebugEnabled ?? false;
+  const openIoDebug = route === "monitor" && query.get("panel") === "io-debug";
+  const telemetry = useSyncExternalStore(usesFrameUi ? subscribe : ignoreUpdates, usesFrameUi ? getSnapshot : noSnapshot);
+  const player = usePlayer(usesFrameUi);
+  const pin = player.pin;
+  const followLive = player.follow;
+  const liveFrame = telemetry?.frame ?? null;
+  const liveId = liveFrame?.cycleId;
+  const playback = player.playback;
+  const showScene = route === "monitor" || route === "replay" || (route === "editor" && editorView === "scene");
+  const startScene = useCallback(() => setSceneRequested(true), []);
+  const latestIsHistory = cycles.length > 0 && traceRecord === null &&
+    (telemetry?.operation === "idle" || connection === "offline");
+  const latestReplayId = latestIsHistory ? cycles[0]?.cycleId : undefined;
+  const showHistory = traceRecord !== null || latestIsHistory;
+  const instances = draft.present.document.instances;
+  const selected = useMemo(() => selectedIds.filter(id => instances.some(instance => instance.id === id)), [instances, selectedIds]);
+
+  const navigate = useCallback((destination: Route, query?: URLSearchParams) => {
+    const next = destination + (query ? "?" + query.toString() : "");
+    setFragment(next);
+    if (location.hash.slice(1) !== next) location.hash = next;
+  }, []);
+
+  useEffect(() => {
+    const listener = () => setFragment(location.hash.slice(1));
+    window.addEventListener("hashchange", listener);
+    return () => window.removeEventListener("hashchange", listener);
+  }, []);
+
+  useEffect(() => {
+    if (!monitorLoading) setHeaderShown(true);
+  }, [monitorLoading]);
+
+  useEffect(() => {
+    if (openIoDebug && ioDebugEnabled) {
+      setMonitorTab("io-debug");
+      setMonitorPanelOpen(true);
+    } else if (!ioDebugEnabled) {
+      setMonitorTab(current => current === "io-debug" ? "production" : current);
+    }
+  }, [ioDebugEnabled, openIoDebug]);
+
+  useEffect(() => {
+    if (route === "monitor") return;
+    resetMonitorEntry();
+    setMonitorPanelOpen(true);
+  }, [route, resetMonitorEntry]);
+
+  useEffect(() => {
+    let current = true;
+    readWorkspace().then(({ revisions, workPlan }) => {
+      if (!current) return;
+      const published = revisions?.active ?? DEFAULT_BUNDLE;
+      const plan = workPlan === undefined ? published.document.workPlan ?? DEFAULT_WORK_PLAN : validateWorkPlan(workPlan);
+      setActive(published);
+      setPrevious(revisions?.previous);
+      if (!edited.current) {
+        if (workPlan !== undefined || revisions?.active.document.workPlan) setSavedPlan(plan);
+        setDraft(draftAt({ ...published, document: { ...published.document, workPlan: plan } }));
+      }
+    }).catch(() => {
+      if (current) setProblem("无法读取浏览器保存的发布场景，已载入默认工作台");
+    }).finally(() => {
+      if (current) setSceneReady(true);
+    });
+    return () => { current = false; };
+  }, []);
+
+  useEffect(() => {
+    if (route !== "replay") return;
+    const controller = new AbortController();
+    getCycles(controller.signal).then(list => {
+      if (controller.signal.aborted) return;
+      setCycles(list);
+      setHistoryResult("ready");
+    }).catch(() => {
+      if (!controller.signal.aborted) setHistoryResult("error");
+    });
+    return () => controller.abort();
+  }, [route, liveId, connection, historyAttempt]);
+
+  useEffect(() => {
+    if (route !== "replay" || traceRecord !== null) return;
+    if (latestReplayId) void pin(latestReplayId, 0);
+    else followLive();
+  }, [route, traceRecord, latestReplayId, pin, followLive]);
+
+  const readPlayback = player.readFrame;
+  const frame = playback ? readPlayback() : liveFrame;
+  const history = playback?.cycle ?? null;
+  const editing = route === "editor";
+  const mode: Mode = route === "replay" && showHistory ? "replay" : route === "monitor" && playback ? "paused" : "following";
+  const traceCycle = showHistory && playback?.cycle.cycleId === (traceRecord ?? latestReplayId)
+    ? playback?.cycle : undefined;
+  const traceFrame = showHistory ? traceCycle ? readPlayback() : null : liveFrame;
+  const historicalStage = traceCycle?.events.filter(event => event.type === "stage" && event.at <= player.elapsed).at(-1)?.stage;
+  const stageIndex = showHistory ? STEPS.findIndex(step => step.id === historicalStage) : traceStage ?? traceFrame?.stageIndex ?? 0;
+  const stageSamples = route !== "replay" ? noFrames : (showHistory ? traceCycle?.frames ?? noFrames : samples.current)
+    .filter(sample => sample.stageIndex === stageIndex && (showHistory || sample.cycleId === liveId && sample.elapsed <= (liveFrame?.elapsed ?? -1)));
+  const sectionFrame = traceFrame?.stageIndex === stageIndex ? traceFrame : showHistory ? null : stageSamples.at(-1) ?? null;
+  const pinnedSection = route === "replay" && !showHistory && traceStage !== null && liveFrame?.stageIndex !== stageIndex ? sectionFrame : undefined;
+  const read = useCallback(() => route === "replay"
+    ? showHistory ? traceCycle ? readPlayback() : null : pinnedSection === undefined ? liveRead() : pinnedSection
+    : playback ? readPlayback() : liveRead(),
+    [route, showHistory, traceCycle, pinnedSection, playback, readPlayback, liveRead]);
+
+  const resume = useCallback(() => {
+    followLive();
+    setInspectionSelection(selection => selection.kind === "operation" ? { kind: "latest" } : selection);
+    setProblem(null);
+    navigate("monitor");
+  }, [followLive, navigate]);
+
+  function openMonitorTab(tab: MonitorTab) {
+    if (route !== "monitor") navigate("monitor");
+    setMonitorTab(tab);
+    setMonitorPanelOpen(true);
+  }
+
+  async function handleVoiceCommand(commandId: string) {
+    switch (commandId) {
+      case "show_overview":
+        resume();
+        openMonitorTab("production");
+        runtime.current?.resetView(true);
+        return "已切换到全景监控";
+      case "show_replay":
+        nav("replay");
+        return "已切换到轨迹点云";
+      case "show_editor":
+        setEditorView("scene");
+        navigate("editor");
+        return "已切换到场景编辑";
+      case "show_blueprint":
+        setEditorView("blueprint");
+        navigate("editor");
+        return "已打开作业蓝图";
+      case "show_communication":
+        navigate("communication");
+        return "已切换到后端通信";
+      case "show_developer":
+        openDeveloper("camera");
+        return "已打开开发者模式";
+      case "show_dev_operation":
+        openDeveloper("operation");
+        return "已打开真实作业配置";
+      case "show_dev_camera":
+        openDeveloper("camera");
+        return "已打开 USB 相机";
+      case "show_dev_samples":
+        openDeveloper("samples");
+        return "已打开测试样本";
+      case "show_dev_comparison":
+        openDeveloper("comparison");
+        return "已打开同图调参";
+      case "show_dev_files":
+        openDeveloper("files");
+        return "已打开上传照片检测";
+      case "show_dev_history":
+        openDeveloper("history");
+        return "已打开质检历史";
+      case "show_dev_speech":
+        openDeveloper("speech");
+        return "已打开语音回复配置";
+      case "show_exchange":
+        setExchange("import");
+        navigate("exchange");
+        return "已打开场景导入导出";
+      case "show_production":
+        openMonitorTab("production");
+        return "已打开产品监控";
+      case "show_inspection":
+        openMonitorTab("inspection");
+        return "已打开视觉质检";
+      case "show_program_monitor":
+        openMonitorTab("program");
+        return "已打开程序监控";
+      case "show_statistics":
+        openMonitorTab("statistics");
+        return "已打开生产数据";
+      case "show_io_debug":
+        if (ioDebugEnabled) {
+          openMonitorTab("io-debug");
+          return "已打开 I/O 调试";
+        }
+        openDeveloper("operation");
+        return "当前未开启 I/O 调试，已为你打开真实作业配置。";
+      case "focus_robot":
+        if (route !== "monitor" && route !== "replay") navigate("monitor");
+        if (!runtime.current?.focusRobot()) return "已切换到监控视图，正在等待场景就绪。";
+        return "视角已聚焦到机器人";
+      case "reset_view":
+        runtime.current?.resetView(true);
+        return "已复位三维视角";
+      case "show_trace":
+        setTrace(true);
+        return "已开启 TCP 轨迹显示";
+      case "hide_trace":
+        setTrace(false);
+        return "已关闭 TCP 轨迹显示";
+      case "toggle_trace":
+        setTrace(current => !current);
+        return "已切换 TCP 轨迹显示";
+      case "collapse_panel":
+        setMonitorPanelOpen(false);
+        return "已收起监控面板";
+      case "expand_panel":
+        if (route !== "monitor") navigate("monitor");
+        setMonitorPanelOpen(true);
+        return "已展开监控面板";
+      case "blueprint_start":
+        await controlBlueprintRun("start");
+        return "已启动作业蓝图运行";
+      case "blueprint_pause":
+        await controlBlueprintRun("pause");
+        return "已暂停作业蓝图运行";
+      case "blueprint_stop":
+        await controlBlueprintRun("stop");
+        return "已停止作业蓝图并复位";
+      case "theme_dark":
+        applyTheme("dark");
+        return "已切换到深色主题";
+      case "theme_light":
+        applyTheme("light");
+        return "已切换到浅色主题";
+      case "toggle_theme": {
+        const next = toggleTheme();
+        return next === "dark" ? "已切换到深色主题" : "已切换到浅色主题";
+      }
+      case "end_session":
+        return "好的，有需要请再说「你好小智」。";
+      default:
+        return "工作站未绑定此指令";
+    }
+  }
+
+  function nav(destination: Workspace) {
+    if (destination === "monitor") resume();
+    else if (destination === "replay") {
+      followLive();
+      setTraceRecord(null);
+      setTraceStage(null);
+      setProblem(null);
+      navigate("replay");
+    } else navigate(destination);
+  }
+
+  function replay(cycleId: string) {
+    setTraceRecord(cycleId);
+    navigate("replay");
+    void pin(cycleId, frame?.cycleId === cycleId ? frame.elapsed : 0);
+  }
+
+  function changeTraceRecord(cycleId: string | null) {
+    setTraceRecord(cycleId);
+    setTraceStage(null);
+    followLive();
+    if (cycleId !== null) void pin(cycleId, 0);
+  }
+
+  function showCapture(seq: 1 | 2, cycleId?: string) {
+    setMonitorPanelOpen(true);
+    setMonitorTab("inspection");
+    const id = cycleId ?? frame?.cycleId;
+    setInspectionSelection({ kind: "operation", cycleId: cycleId ?? (route === "replay" ? id : undefined), shot: seq });
+    if (id) {
+      const cycle = player.playback?.cycle;
+      const captures = cycle?.cycleId === id ? cycle.captures : frame?.cycleId === id ? frame.captures : [];
+      const at = captures.find(shot => shot.captureSeq === seq && (!cycle?.decisionInspectionId || shot.sessionId === cycle.decisionInspectionId))?.at;
+      if (cycle?.cycleId === id) {
+        if (at != null) player.seek(at);
+      } else if (cycles.some(record => record.cycleId === id)) void pin(id, at ?? 0);
+    }
+    if (route === "replay") navigate("monitor");
+  }
+
+  function openDeveloper(tool: DeveloperTool) {
+    navigate("developer", new URLSearchParams({ tool }));
+  }
+
+  const commit = useCallback((update: SceneBundle | ((current: SceneBundle) => SceneBundle)) => {
+    if (saving.current) return;
+    edited.current = true;
+    setDraft(state => {
+      const present = typeof update === "function" ? update(state.present) : update;
+      if (present === state.present) return state;
+      return {
+        past: [...state.past.slice(-19), state.present], present, future: [],
+      };
+    });
+  }, []);
+
+  const undo = useCallback(() => setDraft(state => {
+    const prior = state.past.at(-1);
+    return prior ? { past: state.past.slice(0, -1), present: prior, future: [state.present, ...state.future] } : state;
+  }), []);
+
+  const redo = useCallback(() => setDraft(state => {
+    const future = state.future[0];
+    return future ? { past: [...state.past, state.present], present: future, future: state.future.slice(1) } : state;
+  }), []);
+
+  const patch = useCallback((id: string, value: Partial<Instance>) => {
+    commit(bundle => ({
+      ...bundle, document: {
+        ...bundle.document, instances: bundle.document.instances.map(item => item.id === id ? { ...item, ...value } : item),
+      },
+    }));
+  }, [commit]);
+
+  function select(id: string | null, multiple = false) {
+    if (!id) setSelected([]);
+    else if (!multiple) setSelected([id]);
+    else setSelected(ids => ids.includes(id) ? ids.filter(item => item !== id) : [...ids, id]);
+  }
+
+  function patchSelection(update: (item: Instance) => Partial<Instance>) {
+    const ids = new Set(selected);
+    commit(bundle => ({ ...bundle, document: { ...bundle.document,
+      instances: bundle.document.instances.map(item => ids.has(item.id) ? { ...item, ...update(item) } : item),
+    } }));
+  }
+
+  const editSelection: SceneEditorProps["editSelection"] = update => {
+    if (!selected.length || saving.current) return;
+    setProblem(null);
+    try {
+      const next = update(draft.present.document, new Set(selected));
+      commit({ ...draft.present, document: next.document });
+      setSelected(next.selection);
+    } catch (cause) {
+      setProblem(cause instanceof Error ? cause.message : "无法修改所选模型");
+    }
+  };
+
+  function addAsset(id: string, spot?: Vec3) {
+    if (saving.current) return;
+    if (instances.length >= 128) { setProblem("模型数量已达 128 项上限"); return; }
+    const asset = draft.present.document.assets.find(a => a.id === id) ?? ASSETS.find(a => a.id === id);
+    if (!asset) return;
+    const anchor = draft.present.document.anchors.find(a => a.id === "table.top");
+    const attach = anchor && asset.kind !== "table";
+    const grid = (n: number) => Math.round(n * 100) / 100;
+    const offset = (draft.present.document.instances.filter(i => i.assetId === asset.id).length % 8) * 0.17;
+    const target: Vec3 = spot ? [...spot] : [offset - 0.32, attach ? anchor.position[1] : 0, -0.12];
+    if (snap && attach) {
+      target[0] = grid(clamp(target[0], -2.42, 3.36));
+      target[1] = anchor.position[1];
+      target[2] = grid(clamp(target[2], -0.39, 0.39));
+    }
+    const item = newInstance(asset, target, attach ? anchor.ownerId : null, snap && attach ? anchor.id : null);
+    commit(bundle => ({
+      ...bundle,
+      document: {
+        ...bundle.document,
+        assets: bundle.document.assets.some(a => a.id === id) ? bundle.document.assets : [...bundle.document.assets, asset],
+        instances: [...bundle.document.instances, item],
+      },
+    }));
+    setSelected([item.id]);
+  }
+
+  async function publish() {
+    if (saving.current || !sceneReady) return;
+    saving.current = true;
+    setProblem(null);
+    setPublishing(true);
+    try {
+      validateDocument(draft.present.document);
+      const saved = await publishRevision(draft.present, active);
+      setActive(saved.active);
+      setPrevious(saved.previous);
+      setSavedPlan(saved.active.document.workPlan ?? DEFAULT_WORK_PLAN);
+      setDraft(draftAt(saved.active));
+      resume();
+    } catch (cause) {
+      setProblem(cause instanceof Error ? cause.message : "无法发布场景");
+    } finally {
+      saving.current = false;
+      setPublishing(false);
+    }
+  }
+
+  const workPlan = draft.present.document.workPlan ?? DEFAULT_WORK_PLAN;
+
+  function updatePlan(workPlan: Operation[]) {
+    commit(bundle => ({ ...bundle, document: { ...bundle.document, workPlan: validateWorkPlan(workPlan) } }));
+  }
+
+  async function persistPlan() {
+    if (saving.current || !sceneReady) return;
+    saving.current = true;
+    setSavingPlan(true);
+    setProblem(null);
+    try {
+      await saveWorkPlan(workPlan);
+      setSavedPlan(workPlan);
+    } catch (cause) {
+      setProblem(cause instanceof Error ? cause.message : "无法保存作业蓝图");
+    } finally {
+      saving.current = false;
+      setSavingPlan(false);
+    }
+  }
+
+  async function rollback() {
+    if (!previous) return;
+    const saved = await publishRevision(previous, active);
+    setActive(saved.active);
+    setPrevious(saved.previous);
+    setSavedPlan(saved.active.document.workPlan ?? DEFAULT_WORK_PLAN);
+    setDraft(draftAt(saved.active));
+  }
+
+  function swapScene(bundle: SceneBundle) {
+    commit(bundle);
+    const first = bundle.document.instances.find(i => i.id === "cam-01") ?? bundle.document.instances[0];
+    setSelected(first ? [first.id] : []);
+    setProblem(null);
+    navigate("editor");
+  }
+
+  const inspectionPage = route === "vision" || route === "developer";
+  const visionView = route === "vision" ? "camera" : developerTools.find(tool => tool.id === query.get("tool"))?.id ?? "camera";
+  const workspace = route === "vision" ? "developer" : route === "exchange" ? "editor" : route;
+
+  const monitorLoadError = route === "monitor" ? recoverMonitorEntry : undefined;
+  const scene = showScene && sceneRequested && (sceneReady ? <LoadBoundary scene onError={monitorLoadError}>
+    <Suspense fallback={monitorLoading ? null : <LoadingPanel message="正在加载三维场景…" scene />}>
+      <SceneCanvas bundle={editing ? draft.present : active} runtime={runtime} editing={editing}
+        onReferencePoint={(id, point) => {
+          patch(id, { referenceCheck: { point } });
+          select(id, false);
+        }}
+        framing={route === "monitor" ? "monitor" : route === "replay" ? "trace" : "editor"}
+        framingRail={route === "monitor" ? monitorRail : route === "replay" ? traceRail : null} monitorLoading={monitorLoading}
+        selected={editing ? selected : noSelection} tool={tool} snap={snap} trace={trace}
+        readFrame={read} readIo={playback ? noSnapshot : getWorkcell}
+        onBlueprintTelemetry={setBlueprintTelemetry}
+        history={history} stageSamples={stageSamples} onSelect={select}
+        onTransform={(id: string, value: Transform) => patch(id, value)} onAsset={addAsset}
+        onMonitorEntry={finishMonitorEntry} onMonitorProgress={reportMonitorProgress}
+        onMonitorRetry={resetMonitorEntry} />
+    </Suspense>
+  </LoadBoundary> : !monitorLoading && <LoadingPanel message="正在读取场景版本…" scene />);
+
+  const content = inspectionPage ? <DeveloperWorkbench view={visionView} query={query} onToolChange={openDeveloper}
+      feed={feed} plan={savedPlan} onBlueprint={() => { setEditorView("blueprint"); navigate("editor"); }} /> :
+      route === "communication" ? <Communication connection={connection} feed={feed}
+        plan={workcell?.plan ?? null} /> :
+      route === "editor" ? <SceneEditor feed={feed} scene={draft.present} viewport={scene} selected={selected} tool={tool} snap={snap}
+      view={editorView} setView={setEditorView} workPlan={workPlan} setWorkPlan={updatePlan} savePlan={() => void persistPlan()}
+      onSyncAndRun={() => { setMonitorTab("production"); setMonitorPanelOpen(true); navigate("monitor"); }}
+      planSaved={savedPlan === workPlan} savingPlan={savingPlan} loading={publishing} ready={sceneReady}
+      canUndo={Boolean(draft.past.length)} canRedo={Boolean(draft.future.length)}
+      select={select} selectAll={() => setSelected(instances.map(item => item.id))} editSelection={editSelection}
+      setTool={setTool} toggleSnap={() => setSnap(s => !s)} patch={patch} patchSelection={patchSelection}
+      add={addAsset} undo={undo} redo={redo} reset={() => runtime.current?.resetView()}
+      preview={() => runtime.current?.previewSelected()} exchange={action => { setExchange(action); navigate("exchange"); }}
+      publish={() => void publish()} /> :
+      route === "exchange" ? <Exchange bundle={draft.present} focus={exchange} onApply={swapScene} back={() => navigate("editor")}
+        canRollback={Boolean(previous)} rollback={rollback} /> :
+      route === "replay" ? <TraceWorkbench registerRail={setTraceRail} frame={sectionFrame} stage={stageIndex} samples={stageSamples}
+        reviewing={showHistory} following={traceStage === null} recordId={traceRecord}
+        historyResult={historyResult} cycles={cycles} cycle={traceCycle}
+        elapsed={player.elapsed} playing={player.playing} loading={player.loading} speed={player.playback?.speed ?? 1} trace={trace}
+        onRecord={changeTraceRecord}
+        onRetry={() => { setHistoryResult("loading"); retryHistory(attempt => attempt + 1); }}
+        onStage={index => {
+          if (!showHistory) { setTraceStage(index); return; }
+          const event = traceCycle?.events.find(item => item.stage === STEPS[index].id);
+          if (event) player.seek(event.at);
+        }} onFollow={() => setTraceStage(null)}
+        onTrace={() => setTrace(value => !value)} onReset={() => runtime.current?.resetView()}
+        onToggle={player.toggle} onStep={() => player.seek(player.elapsed + 0.1)} onSpeed={player.changeSpeed} onSeek={player.seek}
+        onEvidence={showCapture} /> :
+      <Monitor mode={mode} frame={frame} entry={monitorEntry}
+        panelOpen={monitorPanelOpen} setPanelOpen={setMonitorPanelOpen}
+        tab={monitorTab} setTab={setMonitorTab} registerRail={setMonitorRail}
+        inspectionSelection={inspectionSelection} setInspectionSelection={setInspectionSelection}
+        playbackCycle={player.playback?.cycle} showCapture={showCapture}
+        trace={trace}
+        statistics={telemetry?.statistics ?? undefined} workcell={workcell}
+        blueprintTelemetry={blueprintTelemetry}
+        onTrace={() => setTrace(s => !s)} onReset={() => runtime.current?.resetView(true)}
+        onStageHover={index => runtime.current?.highlightStage(index)} onStageFocus={index => runtime.current?.focusStage(index)}
+        onResume={resume} onReplay={replay}
+        onOpenBlueprint={() => { setEditorView("blueprint"); navigate("editor"); }} />;
+
+  const page = <LoadBoundary key={route} onError={monitorLoadError}>
+    <Suspense fallback={monitorLoading ? null : <LoadingPanel message="正在加载页面…" />}>
+      {content}
+      {showScene && !sceneRequested && <StartSceneAfterPaint start={startScene} />}
+    </Suspense>
+  </LoadBoundary>;
+
+  return <Tabs asChild activationMode="manual" className={"app route-" + route} value={workspace} onValueChange={value => {
+    const destination = workspaceTabs.find(tab => tab.id === value);
+    if (destination) nav(destination.id);
+  }}>
+    <main data-monitor-entry={route === "monitor" ? monitorEntry : undefined}>
+      {!editing && scene}
+      <div className="world-gradient" />
+      <Header workspace={workspace} connection={connection} workcell={workcell} inert={monitorLoading && !headerShown} />
+      {workspace === "developer"
+        ? <section className="workspace-panel" aria-label="开发者模式">{page}</section>
+        : <TabsContent value={workspace} className="workspace-panel">{page}</TabsContent>}
+      <LoadBoundary fallback={null}>
+        <Suspense fallback={null}>
+          <MonitorAssistant
+            active={!monitorLoading || hasMonitorVoice}
+            visible={!monitorLoading}
+            frame={route === "replay" ? sectionFrame : frame}
+            onEvidence={showCapture}
+            onCommand={handleVoiceCommand}
+            answerQuestion={route === "replay" ? text => answerTraceQuestion(text, sectionFrame, stageSamples, traceCycle) : undefined}
+          />
+        </Suspense>
+      </LoadBoundary>
+      {monitorLoading && <MonitorLoading {...monitorProgress} revealing={monitorEntry === "revealing"}
+        onDismissed={dismissMonitorLoading} />}
+      {(problem || player.error) && <div className="app-notice"><Notice>{problem || player.error}</Notice></div>}
+    </main>
+  </Tabs>;
+}

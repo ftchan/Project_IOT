@@ -1,0 +1,35 @@
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+@import "tw-animate-css";
+
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
+
+@theme inline {
+  --color-background: var(--ef-paper);
+  --color-foreground: var(--ef-ink);
+  --color-card: var(--ef-panel);
+  --color-card-foreground: var(--ef-ink);
+  --color-popover: var(--ef-panel);
+  --color-popover-foreground: var(--ef-ink);
+  --color-muted: var(--ef-chip);
+  --color-muted-foreground: var(--ef-ink-2);
+  --color-primary: var(--ef-ink);
+  --color-primary-foreground: var(--ef-panel);
+  --color-secondary: var(--ef-chip);
+  --color-secondary-foreground: var(--ef-ink);
+  --color-accent: var(--ef-signal);
+  --color-accent-foreground: var(--ef-on-signal);
+  --color-destructive: var(--ef-danger);
+  --color-border: var(--ef-rule);
+  --color-input: var(--ef-rule);
+  --color-ring: var(--ef-trace);
+
+  --radius-xs: 0px;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+  --radius-lg: 0px;
+  --radius-xl: 0px;
+  --radius-2xl: 0px;
+  --radius-3xl: 0px;
+}

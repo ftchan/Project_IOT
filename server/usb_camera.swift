@@ -1,0 +1,129 @@
+import AVFoundation
+import CoreImage
+import Foundation
+import IOKit.audio
+
+struct Mode {
+    let format: AVCaptureDevice.Format
+    let dimensions: CMVideoDimensions
+    let duration: CMTime
+
+    var fps: Double { 1 / duration.seconds }
+    var area: Int { Int(dimensions.width) * Int(dimensions.height) }
+}
+
+func mode(for device: AVCaptureDevice) -> Mode? {
+    let modes = device.formats.flatMap { format in
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+        return format.videoSupportedFrameRateRanges.map { range in
+            let duration = range.minFrameRate <= 30 && range.maxFrameRate > 30.05
+                ? CMTime(value: 1, timescale: 30) : range.minFrameDuration
+            return Mode(format: format, dimensions: dimensions, duration: duration)
+        }
+    }
+    let standard = modes.filter { $0.dimensions.width <= 1920 && $0.dimensions.height <= 1200 }
+    return (standard.isEmpty ? modes : standard).max {
+        let lhs = min(Int($0.fps.rounded()), 30)
+        let rhs = min(Int($1.fps.rounded()), 30)
+        return lhs == rhs ? $0.area < $1.area : lhs < rhs
+    }
+}
+
+func externalUSBDevices() -> [AVCaptureDevice] {
+    let type: AVCaptureDevice.DeviceType
+    if #available(macOS 14, *) { type = .external } else { type = .externalUnknown }
+    return AVCaptureDevice.DiscoverySession(deviceTypes: [type], mediaType: .video, position: .unspecified)
+        .devices.filter { $0.transportType == kIOAudioDeviceTransportTypeUSB }
+}
+
+struct CameraInfo: Encodable {
+    let uid: String
+    let label: String
+    let width: Int32
+    let height: Int32
+}
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+    exit(1)
+}
+
+final class JPEGOutput: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+    let context = CIContext(options: [.cacheIntermediates: false])
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    let destination = FileHandle.standardOutput
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard let pixels = sampleBuffer.imageBuffer else { return }
+        let options = [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.88]
+        guard let jpeg = context.jpegRepresentation(of: CIImage(cvPixelBuffer: pixels), colorSpace: colorSpace, options: options) else { return }
+        // A big-endian length precedes each JPEG on stdout.
+        var length = UInt32(jpeg.count).bigEndian
+        do {
+            try destination.write(contentsOf: withUnsafeBytes(of: &length) { Data($0) })
+            try destination.write(contentsOf: jpeg)
+        } catch {
+            exit(0)
+        }
+    }
+}
+
+let args = CommandLine.arguments
+let devices = externalUSBDevices()
+if args.count == 2 && args[1] == "--list" {
+    let rows = devices.compactMap { device -> CameraInfo? in
+        guard let selected = mode(for: device) else { return nil }
+        return CameraInfo(uid: device.uniqueID, label: device.localizedName,
+                          width: selected.dimensions.width, height: selected.dimensions.height)
+    }
+    FileHandle.standardOutput.write(try JSONEncoder().encode(rows))
+    exit(0)
+}
+
+guard args.count == 3 && args[1] == "--capture",
+      let device = devices.first(where: { $0.uniqueID == args[2] }),
+      let selected = mode(for: device) else { fail("所选 USB 相机已断开或不支持采集") }
+
+let session = AVCaptureSession()
+let delegate = JPEGOutput()
+let output = AVCaptureVideoDataOutput()
+let queue = DispatchQueue(label: "vision.usb.camera")
+
+let notifications = NotificationCenter.default
+let deviceID = device.uniqueID
+let disconnectObserver = notifications.addObserver(
+    forName: AVCaptureDevice.wasDisconnectedNotification, object: nil, queue: nil
+) { notice in
+    guard let disconnected = notice.object as? AVCaptureDevice, disconnected.uniqueID == deviceID else { return }
+    fail("macOS 报告 USB 相机已断开")
+}
+let runtimeErrorObserver = notifications.addObserver(
+    forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil
+) { notice in
+    let error = notice.userInfo?[AVCaptureSessionErrorKey] as? NSError
+    fail(error.map { "AVFoundation 采集异常（\($0.domain) \($0.code)）" } ?? "AVFoundation 采集异常")
+}
+
+do {
+    let input = try AVCaptureDeviceInput(device: device)
+    session.beginConfiguration()
+    guard session.canAddInput(input), session.canAddOutput(output) else { fail("无法配置所选的 USB 相机") }
+    session.addInput(input)
+    session.addOutput(output)
+    if output.availableVideoPixelFormatTypes.contains(kCVPixelFormatType_32BGRA) {
+        output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+    }
+    output.alwaysDiscardsLateVideoFrames = true
+    output.setSampleBufferDelegate(delegate, queue: queue)
+    session.commitConfiguration()
+    try device.lockForConfiguration()
+    device.activeFormat = selected.format
+    device.activeVideoMinFrameDuration = selected.duration
+    device.activeVideoMaxFrameDuration = selected.duration
+    device.unlockForConfiguration()
+    session.startRunning()
+    guard session.isRunning else { fail("USB 相机未能启动，请检查系统相机权限") }
+    dispatchMain()
+} catch {
+    fail("无法打开所选的 USB 相机，请检查系统权限和相机占用")
+}

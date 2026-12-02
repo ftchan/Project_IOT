@@ -1,0 +1,2 @@
+sherpa-onnx==2.0.3
+sounddevice==0.5.6

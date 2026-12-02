@@ -1,0 +1,559 @@
+import { useEffect, useRef, useState } from "react";
+import { replyError, ruleUrl, type RuleMatch } from "./speechReplies";
+
+export type KokoroVoice = { id: string; name: string; group: "female" | "male" };
+type ResumeMode = "standby" | "listening";
+type Playback = {
+  controller: AbortController;
+  pauseRequested?: boolean;
+  resumeDelayMs?: number;
+  afterMode?: ResumeMode;
+  silentOnError?: boolean;
+  stop?: () => void;
+};
+type SystemRequest = {
+  phrases: ReadableStream<string>;
+  rate: number;
+  signal: AbortSignal;
+  afterMode?: ResumeMode;
+  silentOnError?: boolean;
+  cancel(): void;
+};
+type AudioRequest =
+  | {
+    url: string;
+    body: object;
+    afterMode?: ResumeMode;
+    cacheKey?: string;
+    fallbackText?: string;
+    fallbackRate?: number;
+    silentOnError?: boolean;
+  }
+  | {
+    wavBytes: ArrayBuffer;
+    afterMode?: ResumeMode;
+    fallbackText?: string;
+    fallbackRate?: number;
+    silentOnError?: boolean;
+  }
+  | { audio: string; afterMode?: ResumeMode; silentOnError?: boolean }
+  | SystemRequest;
+const storageKey = "iot.speech.voice";
+const volumeStorageKey = "iot.speech.volume";
+const defaultVolume = 1.8;
+const minVolume = 0;
+const maxVolume = 3;
+const speechApi = "/api/v1/speech";
+const sentenceBreak = /[。！？!?；;\n]+/gu;
+const initialism = /(?<![A-Za-z0-9])(?:ABB|PLC|TCP|UV|PCB|I\/O)(?![A-Za-z0-9])/gi;
+
+function storedVoice() {
+  try { return localStorage.getItem(storageKey) ?? ""; }
+  catch { return ""; }
+}
+
+function clampVolume(value: number) {
+  return Number.isFinite(value) ? Math.min(maxVolume, Math.max(minVolume, Math.round(value * 100) / 100)) : defaultVolume;
+}
+
+function storedVolume() {
+  try {
+    const raw = localStorage.getItem(volumeStorageKey);
+    if (raw === null) return defaultVolume;
+    return clampVolume(Number(raw));
+  } catch {
+    return defaultVolume;
+  }
+}
+
+function decodeWavBytes(audio: string) {
+  const binary = atob(audio);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  return bytes.buffer;
+}
+
+function chineseSystemVoice(voices: SpeechSynthesisVoice[]) {
+  const chinese = voices.filter(voice => voice.localService && /^zh(?:[-_]|$)/i.test(voice.lang));
+  const simplified = chinese.filter(voice => /^zh[-_](?:CN|Hans)(?:[-_]|$)/i.test(voice.lang));
+  return simplified.find(voice => voice.default) ?? simplified[0] ?? chinese.find(voice => voice.default) ?? chinese[0];
+}
+
+export function useSpeechPlayback(
+  suspend: (options?: { allowBargeIn?: boolean }) => Promise<boolean>,
+  resume: () => void,
+  enabled = true,
+  resumeListening?: () => void,
+) {
+  const [catalog, setCatalog] = useState<KokoroVoice[] | null>(null);
+  const [catalogProblem, setCatalogProblem] = useState("");
+  const [selected, setSelected] = useState(storedVoice);
+  const [volume, setVolumeState] = useState(storedVolume);
+  const [status, setStatus] = useState<"preparing" | "playing" | null>(null);
+  const [wakeSpeaking, setWakeSpeaking] = useState(false);
+  const [message, setMessage] = useState("");
+  const active = useRef<Playback | null>(null);
+  const queue = useRef<AudioRequest[]>([]);
+  const pendingSystem = useRef(new Set<() => void>());
+  const wakeCache = useRef(new Map<string, ArrayBuffer>());
+  const output = useRef<AudioContext>(null);
+  const gainNode = useRef<GainNode | null>(null);
+  const compressorNode = useRef<DynamicsCompressorNode | null>(null);
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
+  const resumeTimer = useRef<number>(undefined);
+
+  useEffect(() => {
+    if (!enabled) return;
+    window.speechSynthesis?.getVoices();
+    const controller = new AbortController();
+    fetch(speechApi + "/voices", { signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw await replyError(response, "无法读取 Kokoro 人声。");
+        return response.json() as Promise<{ voices: KokoroVoice[] }>;
+      })
+      .then(result => {
+        if (controller.signal.aborted) return;
+        setCatalog(result.voices);
+        setCatalogProblem("");
+      })
+      .catch((error: Error) => {
+        if (controller.signal.aborted) return;
+        setCatalog([]);
+        setCatalogProblem(error.message || "无法读取 Kokoro 人声。");
+      });
+    return () => {
+      controller.abort();
+      const job = active.current;
+      active.current = null;
+      queue.current = [];
+      for (const cancel of pendingSystem.current) cancel();
+      job?.controller.abort();
+      job?.stop?.();
+      window.clearTimeout(resumeTimer.current);
+      gainNode.current?.disconnect();
+      compressorNode.current?.disconnect();
+      gainNode.current = null;
+      compressorNode.current = null;
+      void output.current?.close().catch(() => {});
+      output.current = null;
+    };
+  }, [enabled]);
+
+  const voices = catalog ?? [];
+  const voice = voices.find(item => item.id === selected) ?? voices[0];
+  const loading = catalog === null;
+
+  function select(id: string) {
+    setSelected(id);
+    setMessage("");
+    try { localStorage.setItem(storageKey, id); } catch { /* Private browsing may disable storage. */ }
+  }
+
+  function ensureAudioChain(context: AudioContext) {
+    if (!gainNode.current || !compressorNode.current || gainNode.current.context !== context) {
+      const gain = context.createGain();
+      const compressor = context.createDynamicsCompressor();
+      gain.gain.value = volumeRef.current;
+      compressor.threshold.value = -8;
+      compressor.knee.value = 10;
+      compressor.ratio.value = 6;
+      compressor.attack.value = 0.003;
+      compressor.release.value = 0.12;
+      gain.connect(compressor);
+      compressor.connect(context.destination);
+      gainNode.current = gain;
+      compressorNode.current = compressor;
+    }
+    return gainNode.current;
+  }
+
+  function setVolume(next: number) {
+    const clamped = clampVolume(next);
+    volumeRef.current = clamped;
+    setVolumeState(clamped);
+    try { localStorage.setItem(volumeStorageKey, String(clamped)); } catch { /* Ignore disabled storage. */ }
+    const context = output.current;
+    const gain = gainNode.current;
+    if (context && gain && context.state !== "closed") {
+      gain.gain.setTargetAtTime(clamped, context.currentTime, 0.015);
+    }
+  }
+
+  function prepareOutput() {
+    try {
+      const context = output.current ??= new AudioContext();
+      ensureAudioChain(context);
+      if (context.state !== "running") void context.resume().catch(() => {});
+    } catch {
+      // Report the playback failure through play().
+    }
+  }
+
+  function finishPlayback(suppressResume = false) {
+    const job = active.current;
+    if (!job) return;
+    active.current = null;
+    job.controller.abort();
+    job.stop?.();
+    setStatus(null);
+    setWakeSpeaking(false);
+    if (suppressResume || !job.pauseRequested) return;
+    const finishResume = job.afterMode === "listening" && resumeListening ? resumeListening : resume;
+    window.clearTimeout(resumeTimer.current);
+    if (job.resumeDelayMs === undefined) finishResume();
+    else resumeTimer.current = window.setTimeout(finishResume, job.resumeDelayMs);
+  }
+
+  function stop() {
+    queue.current = [];
+    finishPlayback();
+    for (const cancel of pendingSystem.current) cancel();
+  }
+
+  function warmWakeReply(text: string, voiceId = voice?.id) {
+    const phrase = text.trim();
+    if (!phrase || !voiceId) return;
+    const key = `${voiceId}:${phrase}`;
+    if (wakeCache.current.has(key)) return;
+    void fetch(speechApi + "/synthesis", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ voice: voiceId, text: phrase }),
+    })
+      .then(response => (response.ok ? response.arrayBuffer() : null))
+      .then(bytes => {
+        if (bytes && bytes.byteLength > 0) wakeCache.current.set(key, bytes);
+      })
+      .catch(() => {});
+  }
+
+  function speakWakeReply(
+    text: string,
+    options: { engine: "backend" | "system"; speed: number; voiceId?: string },
+  ) {
+    const phrase = text.trim() || "我在，请说";
+    queue.current = [];
+    finishPlayback(true);
+    for (const cancel of pendingSystem.current) cancel();
+
+    if (options.engine === "system") {
+      const stream = streamSystem(options.speed, { afterMode: "listening", silentOnError: true });
+      stream.finish(phrase);
+      return;
+    }
+    prepareOutput();
+    const voiceId = options.voiceId ?? voice?.id ?? "3";
+    const cacheKey = `${voiceId}:${phrase}`;
+    const cached = wakeCache.current.get(cacheKey);
+    if (cached) {
+      queue.current.push({
+        wavBytes: cached,
+        afterMode: "listening",
+        fallbackText: phrase,
+        fallbackRate: options.speed,
+        silentOnError: true,
+      });
+    } else {
+      queue.current.push({
+        url: speechApi + "/synthesis",
+        body: { voice: voiceId, text: phrase },
+        cacheKey,
+        afterMode: "listening",
+        fallbackText: phrase,
+        fallbackRate: options.speed,
+        silentOnError: true,
+      });
+    }
+    playNext();
+  }
+
+  async function play(text: string, voiceId = voice?.id) {
+    if (!voiceId) {
+      setMessage(loading ? "正在读取 Kokoro 人声，请稍候。" : "Kokoro 人声暂不可用。");
+      return false;
+    }
+    return playRequest({ url: speechApi + "/synthesis", body: { voice: voiceId, text } });
+  }
+
+  function playRule(rule: RuleMatch, text: string, preview = false) {
+    return playRequest({ url: ruleUrl(rule) + "/render", body: { text, revision: rule.revision, preview } });
+  }
+
+  function playAudio(audio: string) {
+    return playRequest({ audio });
+  }
+
+  function playNext() {
+    if (active.current) return;
+    const next = queue.current.shift();
+    if (next) void playRequest(next);
+  }
+
+  function enqueue(text: string, voiceId = voice?.id ?? "3") {
+    const chunks = text.trim().match(/[\s\S]{1,600}/gu) ?? [];
+    for (const chunk of chunks) {
+      if (chunk.trim()) queue.current.push({ url: speechApi + "/synthesis", body: { voice: voiceId, text: chunk } });
+    }
+    playNext();
+  }
+
+  function enqueueRule(rule: RuleMatch, text: string) {
+    queue.current.push({ url: ruleUrl(rule) + "/render", body: { revision: rule.revision, text } });
+    playNext();
+  }
+
+  function enqueueAudio(audio: string) {
+    queue.current.push({ audio });
+    playNext();
+  }
+
+  function streamSystem(rate: number, options?: { afterMode?: ResumeMode; silentOnError?: boolean }) {
+    let pending = "";
+    let queued = false;
+    let closed = false;
+    let writer!: ReadableStreamDefaultController<string>;
+    const controller = new AbortController();
+    const request: SystemRequest = {
+      phrases: new ReadableStream({ start(value) { writer = value; } }),
+      rate,
+      signal: controller.signal,
+      afterMode: options?.afterMode,
+      silentOnError: options?.silentOnError,
+      cancel: () => controller.abort(),
+    };
+    pendingSystem.current.add(request.cancel);
+
+    function close() {
+      if (closed) return;
+      closed = true;
+      pending = "";
+      writer.close();
+      pendingSystem.current.delete(request.cancel);
+    }
+
+    request.signal.addEventListener("abort", () => {
+      queue.current = queue.current.filter(item => item !== request);
+      close();
+    }, { once: true });
+
+    function send(text: string) {
+      const phrase = text.trim();
+      if (!phrase || !/[\p{L}\p{N}]/u.test(phrase)) return;
+      writer.enqueue(phrase);
+      if (!queued) {
+        queued = true;
+        queue.current.push(request);
+        playNext();
+      }
+    }
+
+    function append(text: string) {
+      if (closed) return;
+      pending += text;
+      let start = 0;
+      for (const match of pending.matchAll(sentenceBreak)) {
+        const end = match.index + match[0].length;
+        send(pending.slice(start, end));
+        start = end;
+      }
+      pending = pending.slice(start);
+    }
+
+    function finish(text = "") {
+      if (closed) return;
+      append(text);
+      send(pending);
+      close();
+    }
+
+    return { append, finish, cancel: request.cancel };
+  }
+
+  function enqueueSystem(text: string, rate: number) {
+    streamSystem(rate).finish(text);
+  }
+
+  function speakPhrase(synthesis: SpeechSynthesis, text: string, voice: SpeechSynthesisVoice, rate: number, job: Playback) {
+    return new Promise<void>((resolve, reject) => {
+      const pronounced = text.replace(initialism, value => " " + Array.from(value.toUpperCase().replace("/", "")).join(" ") + " ");
+      const utterance = new SpeechSynthesisUtterance(pronounced.trim());
+      utterance.voice = voice;
+      utterance.lang = voice.lang;
+      utterance.rate = rate;
+      utterance.volume = Math.min(1, Math.max(0, volumeRef.current));
+      let startTimer: number | undefined;
+      const reset = () => {
+        if (startTimer !== undefined) window.clearTimeout(startTimer);
+        utterance.onstart = utterance.onend = utterance.onerror = null;
+        job.stop = undefined;
+      };
+      utterance.onstart = () => { if (active.current === job) setStatus("playing"); };
+      utterance.onend = () => { reset(); resolve(); };
+      utterance.onerror = () => { reset(); reject(new Error("系统语音播放失败，请点击「播报回复」重试。")); };
+      job.stop = () => { reset(); synthesis.cancel(); resolve(); };
+      const start = () => {
+        if (active.current !== job) {
+          reset();
+          resolve();
+          return;
+        }
+        synthesis.speak(utterance);
+      };
+      if (synthesis.speaking || synthesis.pending) {
+        synthesis.cancel();
+        startTimer = window.setTimeout(start, 40);
+      } else {
+        start();
+      }
+    });
+  }
+
+  async function playSystemText(text: string, rate: number, job: Playback) {
+    const synthesis = window.speechSynthesis;
+    const systemVoice = synthesis && chineseSystemVoice(synthesis.getVoices());
+    if (!systemVoice) throw new Error("当前浏览器未提供系统中文语音。");
+    window.clearTimeout(resumeTimer.current);
+    job.pauseRequested = true;
+    job.resumeDelayMs = job.afterMode === "listening" ? 160 : 120;
+    if (!await suspend({ allowBargeIn: job.afterMode !== "listening" })) throw new Error("暂时无法暂停监听，请重试播报。");
+    if (active.current !== job) return;
+    await speakPhrase(synthesis, text, systemVoice, rate, job);
+  }
+
+  async function playSystem(request: SystemRequest, job: Playback) {
+    const synthesis = window.speechSynthesis;
+    const voice = synthesis && chineseSystemVoice(synthesis.getVoices());
+    if (!voice) throw new Error("当前浏览器未提供系统中文语音。");
+    window.clearTimeout(resumeTimer.current);
+    job.pauseRequested = true;
+    job.resumeDelayMs = job.afterMode === "listening" ? 160 : 120;
+    if (!await suspend({ allowBargeIn: job.afterMode !== "listening" })) throw new Error("暂时无法暂停监听，请重试播报。");
+    if (active.current !== job) return;
+
+    const reader = request.phrases.getReader();
+    job.controller.signal.addEventListener("abort", request.cancel, { once: true });
+    try {
+      while (!job.controller.signal.aborted) {
+        const { done, value } = await reader.read();
+        if (done || job.controller.signal.aborted) break;
+        await speakPhrase(synthesis, value, voice, request.rate, job);
+      }
+    } finally {
+      job.controller.signal.removeEventListener("abort", request.cancel);
+      reader.releaseLock();
+    }
+  }
+
+  async function fetchWav(request: Extract<AudioRequest, { url: string }>, signal: AbortSignal) {
+    const response = await fetch(request.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request.body),
+      signal,
+    });
+    if (!response.ok) throw await replyError(response, "无法取得回复音频，请重试。");
+    return response.arrayBuffer();
+  }
+
+  async function playRequest(request: AudioRequest) {
+    if (active.current) return false;
+    setMessage("");
+    const job: Playback = {
+      controller: new AbortController(),
+      afterMode: request.afterMode,
+      silentOnError: request.silentOnError,
+    };
+    active.current = job;
+    setStatus("preparing");
+    setWakeSpeaking(request.afterMode === "listening");
+    const complete = () => {
+      if (active.current !== job) return;
+      finishPlayback();
+      playNext();
+    };
+
+    try {
+      if ("phrases" in request) {
+        request.signal.addEventListener("abort", complete, { once: true });
+        try {
+          await playSystem(request, job);
+          complete();
+          return true;
+        } finally {
+          request.signal.removeEventListener("abort", complete);
+        }
+      }
+      const fallbackText = "fallbackText" in request ? request.fallbackText : undefined;
+      const fallbackRate = "fallbackRate" in request ? (request.fallbackRate ?? 1.05) : 1.05;
+      try {
+        const context = output.current ??= new AudioContext();
+        ensureAudioChain(context);
+        if (context.state !== "running") await context.resume().catch(() => {});
+        if (active.current !== job) return false;
+        if (context.state !== "running") throw new Error("请点击播报按钮以开启声音。");
+        let bytes: ArrayBuffer;
+        if ("wavBytes" in request) {
+          bytes = request.wavBytes.slice(0);
+        } else if ("audio" in request) {
+          bytes = decodeWavBytes(request.audio);
+        } else {
+          bytes = await fetchWav(request, job.controller.signal);
+          if (request.cacheKey && bytes.byteLength > 0) {
+            wakeCache.current.set(request.cacheKey, bytes.slice(0));
+          }
+        }
+        const buffer = await context.decodeAudioData(bytes);
+        if (active.current !== job) return false;
+        // Keep listening while the reply is generated and decoded.
+        window.clearTimeout(resumeTimer.current);
+        job.pauseRequested = true;
+        if (!await suspend({ allowBargeIn: job.afterMode !== "listening" })) {
+          throw new Error("暂时无法暂停监听，请重试播报。");
+        }
+        if (active.current !== job) return false;
+        const source = context.createBufferSource();
+        source.buffer = buffer;
+        source.connect(ensureAudioChain(context));
+        source.onended = () => {
+          source.disconnect();
+          job.stop = undefined;
+          complete();
+        };
+        job.stop = () => {
+          source.onended = null;
+          source.stop();
+          source.disconnect();
+        };
+        source.start();
+        // Give the device buffer and the acoustic tail time to clear before reopening the mic.
+        const outputLatency = (context.baseLatency || 0) + (context.outputLatency || 0.05);
+        job.resumeDelayMs = Math.ceil(outputLatency * 1000) + (job.afterMode === "listening" ? 120 : 60);
+        setStatus("playing");
+        return true;
+      } catch (audioError) {
+        if (fallbackText && active.current === job && !job.controller.signal.aborted) {
+          await playSystemText(fallbackText, fallbackRate, job);
+          complete();
+          return true;
+        }
+        throw audioError;
+      }
+    } catch (error) {
+      if (active.current === job) {
+        if (!job.silentOnError) {
+          setMessage(error instanceof Error ? error.message : "语音播报未完成，请重试。");
+        }
+        complete();
+      }
+      if ("phrases" in request) request.cancel();
+      return false;
+    }
+  }
+
+  return {
+    voices, voice, loading, catalogProblem, select, volume, setVolume, status, wakeSpeaking, message,
+    play, playRule, playAudio, enqueue, enqueueRule, enqueueAudio, enqueueSystem, streamSystem,
+    warmWakeReply, speakWakeReply, stop, prepareOutput,
+  };
+}
