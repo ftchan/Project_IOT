@@ -1,10 +1,13 @@
 import * as Blockly from "blockly";
 import * as ZhHans from "blockly/msg/zh-hans";
+import { CONVEYOR_ARRIVAL } from "../sim/conveyorFeedback";
 import { STEPS } from "../sim/types";
 import {
+  describePlcAddress,
   PLC_I_ONLY_OPTIONS,
   PLC_INPUT_OPTIONS,
   PLC_OUTPUT_OPTIONS,
+  PLC_PLAN_INPUT_OPTIONS,
   PLC_Q_ONLY_OPTIONS,
   ROBOT_DI_OPTIONS,
   ROBOT_DO_OPTIONS,
@@ -13,6 +16,10 @@ import {
 let registered = false;
 
 const STAGE_OPTIONS: [string, string][] = STEPS.map(step => [step.label, step.id]);
+
+function conveyorInputOptions(address: string): [string, string][] {
+  return [[describePlcAddress(address), address], ...PLC_PLAN_INPUT_OPTIONS.filter(([, value]) => value !== address)];
+}
 
 const ON_OFF: [string, string][] = [
   ["开启 / 1", "ON"],
@@ -23,6 +30,8 @@ const RUN_STOP: [string, string][] = [
   ["运转", "ON"],
   ["停止", "OFF"],
 ];
+
+const ARRIVAL_STATE: [string, string][] = [["到达 / 1", "ON"], ["未到达 / 0", "OFF"]];
 
 const LIT_OFF: [string, string][] = [
   ["点亮", "ON"],
@@ -194,12 +203,12 @@ export function registerWorkcellBlocks() {
       message1: "驱动 %1 检测 %2",
       args1: [
         { type: "field_dropdown", name: "OUT", options: PLC_Q_ONLY_OPTIONS },
-        { type: "field_dropdown", name: "IN", options: PLC_I_ONLY_OPTIONS },
+        { type: "field_dropdown", name: "IN", options: conveyorInputOptions(CONVEYOR_ARRIVAL.infeed) },
       ],
       previousStatement: null,
       nextStatement: null,
       style: "process_blocks",
-      tooltip: "启动普通传送带输送 PCB，触发黄色红外传感器后亮灯并自动停位。",
+      tooltip: `普通传送带输送 PCB。${CONVEYOR_ARRIVAL.infeed} 或 ${CONVEYOR_ARRIVAL.uv} 为 1 时停带。`,
     },
     {
       type: "step_abb_pick_and_dispense",
@@ -258,12 +267,12 @@ export function registerWorkcellBlocks() {
       message1: "驱动 %1 检测 %2",
       args1: [
         { type: "field_dropdown", name: "OUT", options: PLC_Q_ONLY_OPTIONS },
-        { type: "field_dropdown", name: "IN", options: PLC_I_ONLY_OPTIONS },
+        { type: "field_dropdown", name: "IN", options: conveyorInputOptions(CONVEYOR_ARRIVAL.uv) },
       ],
       previousStatement: null,
       nextStatement: null,
       style: "process_blocks",
-      tooltip: "光固化完成后 UV 传送带继续输送 PCB 至末端，触发黄色红外亮灯并停在龙门取料位。",
+      tooltip: `UV 传送带送板至龙门取料位。${CONVEYOR_ARRIVAL.uv} 为 1 时也使普通传送带停止。`,
     },
     {
       type: "step_gantry_pick_pcb",
@@ -301,8 +310,8 @@ export function registerWorkcellBlocks() {
     },
     {
       type: "io_infeed_sensor",
-      message0: "普通带黄灯 %1 (I2.2)",
-      args0: [{ type: "field_dropdown", name: "STATE", options: LIT_OFF }],
+      message0: `输送带1物料 %1 (${CONVEYOR_ARRIVAL.infeed})`,
+      args0: [{ type: "field_dropdown", name: "STATE", options: ARRIVAL_STATE }],
       previousStatement: null,
       nextStatement: null,
       style: "conveyor_blocks",
@@ -325,8 +334,8 @@ export function registerWorkcellBlocks() {
     },
     {
       type: "io_uv_sensor",
-      message0: "UV 带黄灯 %1 (I1.7)",
-      args0: [{ type: "field_dropdown", name: "STATE", options: LIT_OFF }],
+      message0: `UV 传送带物料 %1 (${CONVEYOR_ARRIVAL.uv})`,
+      args0: [{ type: "field_dropdown", name: "STATE", options: ARRIVAL_STATE }],
       previousStatement: null,
       nextStatement: null,
       style: "conveyor_blocks",
@@ -413,7 +422,7 @@ export function registerWorkcellBlocks() {
       previousStatement: null,
       nextStatement: null,
       style: "plc_blocks",
-      tooltip: "向指定 PLC 输出 (Q) / M / V 存储区写入开关状态。",
+      tooltip: "指定 PLC Q / M / V 位的目标电平。实机模式根据遥测值推进蓝图。",
     },
     {
       type: "plc_bind_stage",
@@ -421,7 +430,7 @@ export function registerWorkcellBlocks() {
       args0: [{ type: "field_dropdown", name: "STAGE", options: STAGE_OPTIONS }],
       message1: "输入 %1 输出 %2",
       args1: [
-        { type: "field_dropdown", name: "IN", options: PLC_I_ONLY_OPTIONS },
+        { type: "field_dropdown", name: "IN", options: PLC_PLAN_INPUT_OPTIONS },
         { type: "field_dropdown", name: "OUT", options: PLC_Q_ONLY_OPTIONS },
       ],
       previousStatement: null,
@@ -475,12 +484,12 @@ export const WORKCELL_TOOLBOX: Blockly.utils.toolbox.ToolboxDefinition = {
       name: "完整工艺",
       categorystyle: "process_category",
       contents: [
-        { kind: "block", type: "step_infeed_to_infrared", fields: { OUT: "Q8.6", IN: "I2.2" } },
+        { kind: "block", type: "step_infeed_to_infrared", fields: { OUT: "Q8.6", IN: CONVEYOR_ARRIVAL.infeed } },
         { kind: "block", type: "step_abb_pick_and_dispense", fields: { SECONDS: 5.5, OUT: "DO10_3" } },
         { kind: "block", type: "step_abb_inspect_camera", fields: { SECONDS: 1.8, OUT: "Q1.5" } },
         { kind: "block", type: "step_abb_place_to_uv", fields: { IN: "I3.6" } },
         { kind: "block", type: "step_uv_convey_and_cure", fields: { SECONDS: 3.5, OUT: "Q8.4" } },
-        { kind: "block", type: "step_uv_convey_to_infrared", fields: { OUT: "Q8.7", IN: "I1.7" } },
+        { kind: "block", type: "step_uv_convey_to_infrared", fields: { OUT: "Q8.7", IN: CONVEYOR_ARRIVAL.uv } },
         { kind: "block", type: "step_gantry_pick_pcb", fields: { OUT: "Q1.7" } },
         { kind: "block", type: "step_gantry_place_finished", fields: { OUT: "Q1.7" } },
       ],
@@ -523,9 +532,9 @@ export const WORKCELL_TOOLBOX: Blockly.utils.toolbox.ToolboxDefinition = {
       name: "PLC I/O",
       categorystyle: "plc_category",
       contents: [
-        { kind: "block", type: "plc_wait_input", fields: { ADDR: "I2.2", STATE: "ON" } },
+        { kind: "block", type: "plc_wait_input", fields: { ADDR: CONVEYOR_ARRIVAL.infeed, STATE: "ON" } },
         { kind: "block", type: "plc_set_output", fields: { ADDR: "Q8.6", STATE: "ON" } },
-        { kind: "block", type: "plc_bind_stage", fields: { STAGE: "infeed", IN: "I2.2", OUT: "Q8.6" } },
+        { kind: "block", type: "plc_bind_stage", fields: { STAGE: "infeed", IN: CONVEYOR_ARRIVAL.infeed, OUT: "Q8.6" } },
       ],
     },
     {

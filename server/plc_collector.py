@@ -32,20 +32,46 @@ AREA_Q = 0x82
 AREA_M = 0x83
 AREA_DB = 0x84
 
-# Default S7-200 SMART read plan aligned with src/blueprint/plcMemoryMap.ts
-# Batch 1: I0..I4 (5B), Q0..Q12 (13B), M0..M20 (21B)
-# Batch 2: V600..V610 (11B), V700..V710 (11B), V800..V810 (11B), V1600..V1601 (2B)
+# Keep the existing I/Q/M images for custom bit bindings. Read the named V
+# points and registers from the same catalog used by the point picker.
 _BATCH_IO = (
     (AREA_I, 0, 0, 5),
     (AREA_Q, 0, 0, 13),
     (AREA_M, 0, 0, 21),
 )
-_BATCH_V = (
-    (AREA_DB, 1, 600, 11),
-    (AREA_DB, 1, 700, 11),
-    (AREA_DB, 1, 800, 11),
-    (AREA_DB, 1, 1600, 2),
-)
+_POINTS = json.loads((Path(__file__).resolve().parents[1] / "shared/plc-memory-map.json").read_text(encoding="utf-8"))
+_REGISTER_WIDTH = {"B": 1, "W": 2, "D": 4}
+_REGISTERS = {}
+for point in _POINTS:
+    address = point["address"]
+    match = re.fullmatch(r"([MV])([BWD])(\d+)", address)
+    if match:
+        area, size, start = match.groups()
+        _REGISTERS[address] = area, int(start), _REGISTER_WIDTH[size]
+_V_BIT_BYTES = sorted({int(address[1:].split(".")[0]) for point in _POINTS
+                       if (address := point["address"]).startswith("V") and "." in address})
+_GANTRY_FEEDBACK = PROCESS["gantry"]["plcFeedback"]
+_AXIS_REAL_REGISTERS = {
+    axis[field]
+    for axis in (_GANTRY_FEEDBACK["y"], _GANTRY_FEEDBACK["z"])
+    for field in ("position", "speed")
+}
+
+
+def _v_read_ranges():
+    spans = [(start, start + width) for area, start, width in _REGISTERS.values() if area == "V"]
+    spans.extend((byte, byte + 1) for byte in _V_BIT_BYTES)
+    ranges = []
+    for start, end in sorted(spans):
+        if ranges and start <= ranges[-1][1] + 1:
+            first, previous_end = ranges[-1]
+            ranges[-1] = first, max(end, previous_end)
+        else:
+            ranges.append((start, end))
+    return tuple((AREA_DB, 1, start, end - start) for start, end in ranges)
+
+
+_V_READ_RANGES = _v_read_ranges()
 
 
 class S7ProtocolError(RuntimeError):
@@ -262,7 +288,11 @@ class S7Client:
         req = build_s7_read_request(self._pdu_ref, items)
         self._sock.sendall(req)
         resp = _recv_tpkt(self._sock)
-        return parse_s7_read_response(resp, len(items))
+        values = parse_s7_read_response(resp, len(items))
+        for item, value in zip(items, values, strict=True):
+            if len(value) != item[3]:
+                raise S7ProtocolError(f"PLC 返回 {len(value)} 字节，预期 {item[3]} 字节")
+        return values
 
     def __enter__(self) -> S7Client:
         self.connect()
@@ -281,11 +311,41 @@ def unpack_bits(prefix: str, start_byte: int, raw: bytes) -> dict[str, int]:
     return bits
 
 
-def _unpack_real(raw: bytes, offset: int) -> float | None:
-    if len(raw) < offset + 4:
-        return None
-    val = struct.unpack(">f", raw[offset : offset + 4])[0]
-    return round(val, 3) if math.isfinite(val) else None
+def _read_v_memory(client: S7Client) -> dict[int, int]:
+    memory = {}
+    batch = []
+    # S7 headers + Read Var parameters, excluding the TPKT/COTP framing.
+    request_bytes, response_bytes = 12, 14
+    for item in _V_READ_RANGES:
+        count = item[3]
+        item_response = 4 + count + count % 2
+        if batch and max(request_bytes + 12, response_bytes + item_response) > client.pdu_size:
+            for (_, _, start, _), raw in zip(batch, client.read_areas(batch), strict=True):
+                memory.update((start + offset, value) for offset, value in enumerate(raw))
+            batch = []
+            request_bytes, response_bytes = 12, 14
+        if max(request_bytes + 12, response_bytes + item_response) > client.pdu_size:
+            raise S7ProtocolError("PLC 协商的 PDU 小于存储区读取长度")
+        batch.append(item)
+        request_bytes += 12
+        response_bytes += item_response
+    if batch:
+        for (_, _, start, _), raw in zip(batch, client.read_areas(batch), strict=True):
+            memory.update((start + offset, value) for offset, value in enumerate(raw))
+    return memory
+
+
+def _read_registers(m_raw: bytes, v_memory: dict[int, int]) -> dict[str, int | float]:
+    registers = {}
+    for address, (area, start, width) in _REGISTERS.items():
+        raw = bytes(v_memory[start + offset] for offset in range(width)) if area == "V" else m_raw[start : start + width]
+        if address in _AXIS_REAL_REGISTERS:
+            value = struct.unpack(">f", raw)[0]
+            if math.isfinite(value):
+                registers[address] = value
+        else:
+            registers[address] = int.from_bytes(raw, "big")
+    return registers
 
 
 def infer_plc_stage(io: dict[str, int]) -> str:
@@ -304,21 +364,16 @@ def infer_plc_stage(io: dict[str, int]) -> str:
 
 def poll_plc_once(client: S7Client, cycle_state: dict[str, Any] | None = None) -> tuple[PlcObservation, dict[str, Any]]:
     i_raw, q_raw, m_raw = client.read_areas(_BATCH_IO)
-    v600_raw, v700_raw, v800_raw, v1600_raw = client.read_areas(_BATCH_V)
+    v_memory = _read_v_memory(client)
 
     io: dict[str, int] = {}
     io.update(unpack_bits("I", 0, i_raw))           # I0.0..I4.7 (40)
     io.update(unpack_bits("Q", 0, q_raw))           # Q0.0..Q12.7 (104)
     io.update(unpack_bits("M", 0, m_raw[:15]))      # M0.0..M14.7 (120)
     io.update(unpack_bits("M", 20, m_raw[20:21]))   # M20.0..M20.7 (8)
-    # Named V control/status bytes (64 bits) -> total 336 bits (under PlcObservation 512 limit)
-    io.update(unpack_bits("V", 600, v600_raw[0:1]))
-    io.update(unpack_bits("V", 610, v600_raw[10:11]))
-    io.update(unpack_bits("V", 700, v700_raw[0:1]))
-    io.update(unpack_bits("V", 710, v700_raw[10:11]))
-    io.update(unpack_bits("V", 800, v800_raw[0:1]))
-    io.update(unpack_bits("V", 810, v800_raw[10:11]))
-    io.update(unpack_bits("V", 1600, v1600_raw))
+    for byte in _V_BIT_BYTES:
+        io.update(unpack_bits("V", byte, bytes([v_memory[byte]])))
+    registers = _read_registers(m_raw, v_memory)
 
     running = bool(io.get("M0.2"))
     now = time.monotonic()
@@ -342,6 +397,7 @@ def poll_plc_once(client: S7Client, cycle_state: dict[str, Any] | None = None) -
         stage=stage,
         elapsed=elapsed,
         io=io,
+        registers=registers,
     )
 
     mode = "auto" if io.get("M0.1") else ("manual" if io.get("M0.0") else "unknown")
@@ -355,9 +411,12 @@ def poll_plc_once(client: S7Client, cycle_state: dict[str, Any] | None = None) -
         "running": running,
         "stopped": bool(io.get("M0.3")),
         "pointCount": len(io),
+        "registerCount": len(registers),
         "activeCounts": counts,
-        "yAxisPos": _unpack_real(v700_raw, 2),
-        "zAxisPos": _unpack_real(v800_raw, 2),
+        "yAxisPos": registers.get(_GANTRY_FEEDBACK["y"]["position"]),
+        "yAxisSpeed": registers.get(_GANTRY_FEEDBACK["y"]["speed"]),
+        "zAxisPos": registers.get(_GANTRY_FEEDBACK["z"]["position"]),
+        "zAxisSpeed": registers.get(_GANTRY_FEEDBACK["z"]["speed"]),
         "yHomed": bool(io.get("V710.1")),
         "zHomed": bool(io.get("V810.1")),
         "rawHex": {

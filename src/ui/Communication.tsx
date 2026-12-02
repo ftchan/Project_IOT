@@ -360,7 +360,7 @@ export function Communication({
       layer: "现场设备",
       icon: Cpu,
       title: "西门子 PLC",
-      tech: "S7-200 SMART · WebServer",
+      tech: "S7-200 SMART · S7comm",
       status: deviceLabels[workcell?.plc ?? "waiting"],
       tone: workcell?.plc === "online" ? "ok" : workcell?.plc === "stale" ? "review" : "neutral",
     },

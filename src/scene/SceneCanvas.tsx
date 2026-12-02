@@ -1,7 +1,7 @@
 import { AlertTriangle, LoaderCircle } from "lucide-react";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { BlueprintLiveTelemetry } from "../blueprint/types";
-import type { AbbLiveData, Cycle, Frame, Vec3, WorkcellStatus } from "../sim/types";
+import type { AbbLiveData, Cycle, Frame, PlcBits, PlcRegisters, Vec3, WorkcellStatus } from "../sim/types";
 import type { SceneBundle } from "./document";
 import { Runtime, type Framing, type Tool, type Transform } from "./Runtime";
 import { Button, Panel } from "../ui/common";
@@ -20,6 +20,8 @@ interface Props {
   readFrame: () => Frame | null;
   readIo: () => WorkcellStatus | null;
   readAbbLive?: () => AbbLiveData | null;
+  readPlcRegisters?: () => PlcRegisters | null;
+  readPlcIo?: () => PlcBits | null;
   onBlueprintTelemetry?(telemetry: BlueprintLiveTelemetry | null): void;
   history: Cycle | null;
   stageSamples: readonly Frame[];
@@ -52,6 +54,8 @@ export function SceneCanvas(props: Props) {
         readIo: () => latest.current.readIo()?.ioPoints,
         readConveyorDirections: () => latest.current.readIo()?.conveyorDirections,
         readAbbLive: () => latest.current.readAbbLive?.() ?? null,
+        readPlcRegisters: () => latest.current.readPlcRegisters?.() ?? null,
+        readPlcIo: () => latest.current.readPlcIo?.() ?? null,
         readBlueprint: () => {
           const workcell = latest.current.readIo();
           return workcell

@@ -17,6 +17,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { REAL_IO_POINT_PRESETS } from "../blueprint/plcMemoryMap";
+import { formatPlcNumber, gantryAxes, gantryReading } from "../sim/gantryFeedback";
 import { PLC_INPUT, PLC_OUTPUT, type Operation } from "../scene/document";
 import { ioActionLabels, writeIoSetting } from "../sim/ioDebug";
 import {
@@ -296,6 +297,7 @@ function AbbCollectorPanel({ feed }: { feed: TelemetryFeed }) {
 
 function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
   const plcIO = useSyncExternalStore(feed.subscribe, feed.getPlcIO);
+  const plcRegisters = useSyncExternalStore(feed.subscribe, feed.getPlcRegisters);
   const [collector, setCollector] = useState<PlcCollectorStatus | null>(null);
   const [host, setHost] = useState("192.168.2.1");
   const [port, setPort] = useState("102");
@@ -396,12 +398,13 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
         mode: string;
         running: boolean;
         pointCount: number;
+        registerCount: number;
         activeCounts: Record<"I" | "Q" | "M" | "V", number>;
       };
       const modeLabel = result.mode === "auto" ? "自动模式" : result.mode === "manual" ? "手动模式" : "待机";
       setFeedback(
         `连接成功（${result.latencyMs} ms │ PDU ${result.pduSize}）│ ${modeLabel} │ ${result.running ? "运行中" : "已停止"} │ ` +
-        `点位 ${result.pointCount}（I:${result.activeCounts.I} Q:${result.activeCounts.Q} M:${result.activeCounts.M} V:${result.activeCounts.V}）`,
+        `${result.pointCount} 路位点 · ${result.registerCount} 个寄存器（高电平 I:${result.activeCounts.I} Q:${result.activeCounts.Q} M:${result.activeCounts.M} V:${result.activeCounts.V}）`,
       );
     } catch (cause) {
       setProblem(cause instanceof Error ? cause.message : "连接 Siemens PLC 失败。");
@@ -452,6 +455,13 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
           <span>有效高电平：{highCount} / {summary.pointCount}</span>
           <span>I:{summary.activeCounts.I} Q:{summary.activeCounts.Q} M:{summary.activeCounts.M} V:{summary.activeCounts.V}</span>
           <span>龙门回零：Y{summary.yHomed ? "1" : "0"} / Z{summary.zHomed ? "1" : "0"}</span>
+          {gantryAxes.map(axis => {
+            const { positionMm, speedMmS } = gantryReading(axis, plcRegisters);
+            return <span key={axis}>
+              {axis.toUpperCase()} 轴 {positionMm === undefined ? "—" : `${formatPlcNumber.format(positionMm)} mm`}
+              {" / "}{speedMmS === undefined ? "—" : `${formatPlcNumber.format(speedMmS)} mm/s`}
+            </span>;
+          })}
         </div>
       )}
 

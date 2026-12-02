@@ -10,7 +10,7 @@
 
 - **全景监控（`/#monitor`）**：
   - **ABB 实机三维孪生**：内置 RWS 1.0 采集器，60 FPS 平滑同步 IRB 120 六轴姿态与 TCP 轨迹；展示运行模式（`AUTO` / `MANR` / `MANF`）、控制柜状态、速度倍率、全部 **DI / DO 变量**（支持筛选与搜索）以及 **完整 RAPID 内存源码与当前执行行高亮**（支持自动跟随）。
-  - **Siemens PLC 实时数据**：内置只读 S7comm 采集器，实时监测西门子 S7-200 SMART 的自动/手动模式、运行状态、急停回路、龙门 Y/Z 轴回零及 `I / Q / M / V` 336 路点位状态（带中文点表映射与检索）。
+  - **Siemens PLC 实时数据**：内置只读 S7comm 采集器，按[存储区点表](shared/plc-memory-map.json)监测 `I / Q / M / V` 位点和寄存器。全景监控显示龙门 Y/Z 轴的实测位置、速度和回零状态，三维滑台随实测数据移动。
 - **轨迹点云与双工件对照（`/#replay`）**：按工件号（`cycleId`）回放归档工序、ABB TCP 轨迹与 RAPID 行号，并排比对两块板质检原图、缺陷标注与分流去向。
 - **场景编辑与作业蓝图（`/#editor` · `/#exchange`）**：可视化编辑三维工位布局（ZIP 导入导出），通过 Blockly 编排五道工序与 PLC I/O 映射，支持无硬件 I/O 调试模拟。
 - **视觉质检工作台（`/#developer`）**：OpenCV 定位与红胶覆盖/缺口检测，支持双拍样片测试、同图调参、照片上传、USB 工业相机采图与质检历史复核。
@@ -21,11 +21,13 @@
 
 | 序号 | 工序名称 | `stage` | 动作说明 | 默认输入 / 输出 |
 | --- | --- | --- | --- | --- |
-| 1 | 普通传送带进料 | `infeed` | 进料带送板至红外位并停带等待取板 | `I2.2` / `Q8.6` |
+| 1 | 普通传送带进料 | `infeed` | 进料带送板至红外位并停带等待取板 | `M4.7` / `Q8.6` |
 | 2 | ABB 抓取与涂胶 | `dispense` | 机械臂抓板至胶针下方沿预设轨迹点胶 | `I1.3` / `Q1.6` |
 | 3 | 固化前拍照质检 | `inspect` | 送至补光位双拍定位并检测胶路覆盖与缺口 | `I1.4` / `Q1.5` |
 | 4 | UV 光固化与输送 | `cure` | UV 灯停留固化并送至末端红外取料位 | `I3.6` / `Q8.4` |
-| 5 | 滑台取料与放置 | `gantry` | 龙门滑台抓取成品板横移放置至成品区 | `I1.7` / `Q1.7` |
+| 5 | 滑台取料与放置 | `gantry` | 龙门滑台抓取成品板横移放置至成品区 | `M4.4` / `Q1.7` |
+
+`M4.7` 表示输送带1物料到达，`M4.4` 表示 UV 传送带物料到达。任一到达位为 1 时，全景和 Blockly 都停止普通传送带。两位均为 0 时，普通传送带跟随运行信号。
 
 ---
 
@@ -90,10 +92,11 @@ npm start
 | 设备 | 协议与默认地址 | 采集内容 | 配置持久化文件 |
 | --- | --- | --- | --- |
 | **ABB IRB 120**（RobotWare 6.04+） | RWS 1.0 Digest 认证<br>交换机 `http://192.168.2.3` 或服务口 `http://192.168.125.1`（默认 `Default User` / `robotics`） | 六轴角度、TCP 坐标、运行模式、控制柜状态、速度倍率、全部 DI/DO 变量、实时程序指针（`/rw/rapid/tasks/{task}/execution`）及内存完整 RAPID 源码 | `var/abb-collector.json` |
-| **Siemens S7-200 SMART** | 纯 Python 只读 S7comm（ISO-on-TCP `102`）<br>`192.168.2.1:102`，TSAP `0100 → 0200` | `I0.0–I4.7`、`Q0.0–Q12.7`、`M0.0–M14.7`、`M20.0–M20.7`、`V600/610/700/710/800/810/1600–1601` 共 336 路位点与模式/回零状态 | `var/plc-collector.json` |
+| **Siemens S7-200 SMART** | 纯 Python 只读 S7comm（ISO-on-TCP `102`）<br>`192.168.2.1:102`，TSAP `0100 → 0200` | 408 路位点、58 个寄存器，覆盖现场 I/O、设备状态、运动控制及点表中单独标出的通信寄存器 | `var/plc-collector.json` |
 
 - **有线网卡建议**：通过产线交换机同时访问 `192.168.2.1`（PLC）与 `192.168.2.3`（ABB）时，将本机以太网配置为 `192.168.2.121/24`；如需直连 ABB X2 Service 口，可在 IPv4 高级设置中附加 `192.168.125.100/24`。
 - **独立 CLI 采集脚本**：仍保留 [iot_program/collect_workcell.py](iot_program/collect_workcell.py) 供外部工控机远程推送，详见 [现场联调说明](iot_program/现场联调.md)。
+- **龙门同步**：PLC 的 Y 轴位置/速度为 `VD702` / `VD706`，Z 轴为 `VD802` / `VD806`，单位为 `mm` / `mm/s`。Y 轴从最右端零点按距零点的 0–630 mm 横移，Z 轴从中间零点按 −315～+315 mm 升降，正值下降、负值上升。断线时三维视图停在最后显示的位置，I/O 调试使用本地模拟。[模型轴限和方向](shared/process.json)
 
 ---
 
@@ -139,7 +142,7 @@ npm start
 | --- | --- |
 | [src/](src/) | React 19 + TypeScript + Three.js 前端（`ui/` Endfield 风格界面与助手、`scene/` 3D 孪生、`blueprint/` Blockly、`vision/` 质检） |
 | [server/](server/) | FastAPI 后端（`abb_collector.py` ABB 采集、`plc_collector.py` S7comm 采集、`operation.py` 工位状态、OpenCV 视觉与 sherpa-onnx 语音） |
-| [shared/process.json](shared/process.json) | 前后端共享的五道工序、工位坐标与时间轴定义（修改后需重启后端） |
+| [shared/](shared/) | 前后端共享的工序与工位坐标、PLC 存储区点表、龙门映射（修改后需重启后端） |
 | [models/](models/) | 设备 GLB 模型及 `models/monitor/` 轻量版（更新后运行 `node scripts/build-monitor-models.mjs`） |
 | [scripts/](scripts/) | 前后端一键启动脚本（`serve.mjs`）、语音模型安装器（`install_speech_models.py`） |
 | [iot_program/](iot_program/) | 独立 CLI 采集脚本与现场联调文档 |
@@ -150,6 +153,7 @@ npm start
 # 前端类型检查与构建
 npm run typecheck
 node --test tests/robot-gripper.test.mjs
+node --test tests/gantry-feedback.test.mjs
 npm run build
 
 # 后端单元测试（禁用后台硬件轮询以防干扰）

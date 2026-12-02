@@ -9,7 +9,7 @@
 | 现场设备 | 网络地址与协议 | 实测状态（2026-12-02） | 后端模块与持久化 |
 | --- | --- | --- | --- |
 | **ABB IRB 120** (`120-505146`, RobotWare `6.04.01.00`) | `http://192.168.2.3` (RWS 1.0 Digest, `Default User` / `robotics`) | **在线（~62 ms）**：六轴同步 3D 模型、81 路 DI/DO、运行模式/控制柜状态、完整 `T_ROB1/Module1` 145 行内存源码与当前行号精准高亮 | [server/abb_collector.py](server/abb_collector.py)<br>`var/abb-collector.json` |
-| **Siemens S7-200 SMART PLC** | `192.168.2.1:102` (纯 Python 只读 S7comm, TSAP `0100→0200`, PDU 240) | **在线（~15 ms）**：336 路 `I / Q / M / V` 位点实时更新（手动/自动、运行/停止、急停回路、龙门 Y/Z 回零及中文点表映射） | [server/plc_collector.py](server/plc_collector.py)<br>`var/plc-collector.json` |
+| **Siemens S7-200 SMART PLC** | `192.168.2.1:102` (纯 Python 只读 S7comm, TSAP `0100→0200`, PDU 240) | 408 路 `I / Q / M / V` 位点与 58 个寄存器实时更新，含龙门 Y/Z 轴位置与速度 | [server/plc_collector.py](server/plc_collector.py)<br>`var/plc-collector.json` |
 | **Siemens HMI 触摸屏** | `192.168.2.2` | 仅作 S7 客户端，不提供 S7 服务端监听（勿作为采集目标） | — |
 
 ### 已验证的现场协议细节（维护勿回退）
@@ -19,13 +19,14 @@
   - 实时内存源码必须请求 `GET /rw/rapid/modules/{mod}?task={task}&startrow=1&startcol=1&endrow=9999&endcol=200`（未保存至磁盘的修改仅存在于控制器 RAM），且保留 `<span class="text">` 首行换行以与 `startline` 对齐。
   - RWS 1.0 Digest 认证必须携带 `HTTPCookieProcessor(CookieJar())` 且绕过系统代理（`ProxyHandler({})`），否则会超时或 401。
 - **Siemens S7-200 SMART**：
-  - 严格**只读**访问（`0x04` Read Var），不写入任何线圈或寄存器；分两批读取 `I0..4 / Q0..12 / M0..20` 与 `V600..610 / V700..710 / V800..810 / V1600..1601`，共 336 路位点（低于 `PlcObservation.io` 512 键上限）。
+  - 通过 `0x04` Read Var 读取 `I0..4 / Q0..12 / M0..20`，另按[存储区点表](shared/plc-memory-map.json)与 PDU 大小分批读取 V 区。遥测中的 `plcIO` 保存位值，`plcRegisters` 保存数值。
+  - STEP 7 运动向导的轴 0/1 均以 `mm` 为工程单位。PLC 的 Y 轴（轴 0）以 `VD702` / `VD706` 驱动模型水平 X，零点在最右端。Z 轴（轴 1）以 `VD802` / `VD806` 驱动模型竖直 Y，零点在中间，正值下降、负值上升。两轴按 630 mm 全行程换算，模型端点见 `shared/process.json` 的 `gantry.plcFeedback`。
 
 ## 2. 页面入口与核心功能
 
 | 页面 | 路由 | 核心能力 |
 | --- | --- | --- |
-| **全景监控** | `/#monitor` | 三维孪生主视图（60 FPS 限帧、切后台暂停绘制）；右侧含「产品监控」（ABB 运行态 + 六轴 + 81 路 DI/DO + PLC 336 路实时点位）、「视觉质检」、「程序监控」（完整 RAPID 源码 + 当前行居中高亮）、「生产数据」及调试模式的「I/O 调试」；左下角常驻 AI 语音助手。 |
+| **全景监控** | `/#monitor` | 三维孪生主视图（60 FPS 限帧、切后台暂停绘制）；右侧含「产品监控」（ABB 运行态、六轴、DI/DO、PLC 点位和龙门轴反馈）、「视觉质检」、「程序监控」（完整 RAPID 源码 + 当前行居中高亮）、「生产数据」及调试模式的「I/O 调试」；左下角常驻 AI 语音助手。 |
 | **轨迹点云** | `/#replay` | 按工件号回放归档工序与 ABB TCP 轨迹，「双工件对照」并排查看质检图与分流去向。 |
 | **场景编辑与交付** | `/#editor` · `/#exchange` | 三维布局、上一发布版与作业蓝图持久化至本机 SQLite，导入 GLB 原文件存于 `var/workspace-models/`。旧浏览器数据首次访问原网址时迁移，保留布局版本升级、发布回退与 ZIP 导入导出。 |
 | **后端通信** | `/#communication` | 集中查看 PLC、ABB、WebSocket 连通状态与原始点位读数。 |
@@ -37,6 +38,7 @@
 - **语音播报**：离线模型位于 `var/speech-models/`；自动播报开关由 `var/speech-replies/config.json`（`autoPlay: true`）及前端设置控制，页面首次加载需点击一次解锁浏览器音频策略。
 - **三维模型与传送带**：
   - 传送带方向持久化于 `var/workcell-mode.json`（`PUT /api/v1/lines/cell-01/conveyor-directions`），同步驱动皮带滚动、PCB 移动与防滑纹箭头方向（[devices.ts](src/scene/devices.ts) · [Runtime.ts](src/scene/Runtime.ts)）。
+  - `M4.7`（输送带1物料到达）或 `M4.4`（UV 传送带物料到达）为 1 时，普通传送带停止。全景和 Blockly 共用这一条件，两位清零后普通传送带跟随运行信号。
   - 更新 `models/` 下 GLB 后需运行 `node scripts/build-monitor-models.mjs` 重新生成监控轻量模型。
   - ABB 夹爪以 RAPID `Module1.home` 的六轴示教值为安装基准，记录于 `shared/process.json` 的 `robotHomeJointsDeg`。Home 时夹指与编辑器中的夹指方向在工具平面内对齐。实时监控、实机回放和 PLC 蓝图共用该安装角，六轴读数保持实测值。更换夹具或重新示教基准后应重新核对。
 - **测试校验**：运行后端单测前建议设置 `IOT_DISABLE_ABB_COLLECTOR=1` 与 `IOT_DISABLE_PLC_COLLECTOR=1`，避免后台采集线程访问现场硬件。

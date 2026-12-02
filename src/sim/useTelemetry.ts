@@ -63,6 +63,7 @@ function createTelemetryFeed() {
     getWorkcell: () => workcell,
     getAbbLive: () => snapshot?.abbLive ?? null,
     getPlcIO: () => snapshot?.plcIO ?? null,
+    getPlcRegisters: () => snapshot?.plcRegisters ?? null,
     samples,
     receive(message: Snapshot, fromSocket: boolean) {
       const prevSnapshot = snapshot;
@@ -106,7 +107,7 @@ function createTelemetryFeed() {
         updateWorkcell();
         if (snapshot) {
           clearFrames();
-          snapshot = { ...snapshot, frame: null, plcIO: null, abbLive: null, workcell: undefined };
+          snapshot = { ...snapshot, frame: null, plcIO: null, plcRegisters: null, abbLive: null, workcell: undefined };
         }
       }
       notifyNow();

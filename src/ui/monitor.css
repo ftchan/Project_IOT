@@ -1187,6 +1187,12 @@
   font-weight: 600;
   color: var(--ef-ink);
 }
+.plc-io-register {
+  color: var(--ef-ink);
+  font-size: 0.72rem;
+  text-align: right;
+  white-space: nowrap;
+}
 .plc-io-cell[data-high="true"] .abb-io-bit {
   border-color: var(--ef-on-signal);
   background: var(--ef-signal);

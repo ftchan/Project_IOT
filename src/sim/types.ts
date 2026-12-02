@@ -39,6 +39,7 @@ export interface Capture {
 }
 
 export type PlcBits = Readonly<Record<string, boolean | 0 | 1>>;
+export type PlcRegisters = Readonly<Record<string, number | undefined>>;
 
 interface FrameBase {
   cycleId: string;
@@ -93,9 +94,12 @@ export interface PlcCollectorSummary {
   running: boolean;
   stopped: boolean;
   pointCount: number;
+  registerCount: number;
   activeCounts: Record<"I" | "Q" | "M" | "V", number>;
   yAxisPos: number | null;
+  yAxisSpeed: number | null;
   zAxisPos: number | null;
+  zAxisSpeed: number | null;
   yHomed: boolean;
   zHomed: boolean;
   rawHex: Record<"I" | "Q" | "M", string>;
@@ -162,7 +166,7 @@ export interface SimulationFrame extends FrameBase {
 
 export interface LiveFrame extends FrameBase {
   source: "live";
-  plc: PlcFrame & { io: PlcBits };
+  plc: PlcFrame & { io: PlcBits; registers?: PlcRegisters };
   abb: AbbFrame & { opening?: number };
   validUntil?: number;
 }
@@ -225,6 +229,7 @@ export interface Snapshot {
   statistics: Statistics | null;
   workcell?: WorkcellStatus;
   plcIO?: PlcBits | null;
+  plcRegisters?: PlcRegisters | null;
   abbTcp?: { tcpM: Vec3; observedAtMs: number } | null;
   robotIO?: PlcBits | null;
   abbLive?: AbbLiveData | null;

@@ -160,6 +160,8 @@ export class Robot {
 
 export class Gantry {
   readonly grip: Object3D | undefined;
+  private x = 0;
+  private y = 0;
   private slideX: ReturnType<typeof restPosition>;
   private slideY: ReturnType<typeof restPosition>;
   private left: ReturnType<typeof restPosition>;
@@ -182,15 +184,21 @@ export class Gantry {
 
   setX(meters: number, calibrated = false) {
     const x = MathUtils.clamp(meters, calibrated ? -0.18 : -0.12, 0.22);
+    if (x === this.x) return false;
+    this.x = x;
     this.slideX(x);
     this.chainMin(MathUtils.clamp(-x / 0.12, 0, 1));
     this.chainMax(Math.max(0, x / 0.22));
+    return true;
   }
 
   setY(meters: number) {
     const y = MathUtils.clamp(meters, -0.145, 0.15);
+    if (y === this.y) return false;
+    this.y = y;
     this.slideY(0, y);
     this.hoses(Math.max(0, y / 0.15));
+    return true;
   }
 
   setOpening(ratio: number, offset = 0) {

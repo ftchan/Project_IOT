@@ -544,6 +544,8 @@ export function App() {
         selected={editing ? selected : noSelection} tool={tool} snap={snap} trace={trace}
         readFrame={read} readIo={playback ? noSnapshot : getWorkcell}
         readAbbLive={() => (playback ? null : getAbbLive())}
+        readPlcRegisters={() => (playback ? null : feed.getPlcRegisters())}
+        readPlcIo={() => (playback ? null : feed.getPlcIO())}
         onBlueprintTelemetry={setBlueprintTelemetry}
         history={history} stageSamples={stageSamples} onSelect={select}
         onTransform={(id: string, value: Transform) => patch(id, value)} onAsset={addAsset}
@@ -582,7 +584,8 @@ export function App() {
         onTrace={() => setTrace(value => !value)} onReset={() => runtime.current?.resetView()}
         onToggle={player.toggle} onStep={() => player.seek(player.elapsed + 0.1)} onSpeed={player.changeSpeed} onSeek={player.seek}
         onEvidence={showCapture} /> :
-      <Monitor mode={mode} frame={frame} abbLive={playback ? null : abbLive} plcIO={playback ? null : telemetry?.plcIO ?? null} entry={monitorEntry}
+      <Monitor mode={mode} frame={frame} abbLive={playback ? null : abbLive} plcIO={playback ? null : telemetry?.plcIO ?? null}
+        plcRegisters={playback ? null : telemetry?.plcRegisters ?? null} entry={monitorEntry}
         panelOpen={monitorPanelOpen} setPanelOpen={setMonitorPanelOpen}
         tab={monitorTab} setTab={setMonitorTab} registerRail={setMonitorRail}
         inspectionSelection={inspectionSelection} setInspectionSelection={setInspectionSelection}

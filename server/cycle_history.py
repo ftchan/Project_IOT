@@ -192,7 +192,7 @@ def replay_observations(rows, include_frames):
             "source": "live", "cycleId": row["cycle_id"], "sequence": row["id"], "elapsed": row["elapsed"],
             "stage": stage, "stageIndex": index, "stageProgress": 0, "captures": [],
             "observedAt": utc_stamp(row["observed_ms"]), "validUntil": row["elapsed"] + sample_timeout - age,
-            "plc": {"io": plc[1]["io"], "step": index + 1, "captureSeq": 0},
+            "plc": {"io": plc[1]["io"], "registers": plc[1].get("registers", {}), "step": index + 1, "captureSeq": 0},
             "abb": {key: value for key, value in abb[1].items() if key != "running"},
         })
     frames.sort(key=lambda frame: (frame["elapsed"], frame["sequence"]))

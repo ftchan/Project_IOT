@@ -1,6 +1,8 @@
 import { Object3D, Quaternion, Vector3 } from "three";
 import { clamp, lerp, PROCESS, smooth, STEPS, type ConveyorDirections, type JointAngles } from "../sim/types";
+import { CONVEYOR_ARRIVAL, INFEED_SPEED, infeedRuns, type InfeedSignals } from "../sim/conveyorFeedback";
 import type { BlueprintLiveTelemetry, BlueprintProgram, BlueprintRunStatus, BlueprintStep } from "../blueprint/types";
+import type { GantryPose } from "../sim/gantryFeedback";
 import { Conveyor, Dispenser, Gantry, Robot, VisionCamera } from "./devices";
 import type { WorkpieceMotion } from "./workpieceMotion";
 
@@ -16,7 +18,7 @@ export interface ChoreographyScene {
   uv?: { group: Object3D; action: Conveyor };
   glue?: Dispenser;
   camera?: VisionCamera;
-  gantry?: { group: Object3D; action: Gantry };
+  gantry?: { group: Object3D; action: Gantry; feedback?: GantryPose };
   pcb?: { group: Object3D; board: ChoreographyBoard; scale: readonly number[] };
   motion?: WorkpieceMotion;
   compactLayout: boolean;
@@ -50,6 +52,7 @@ interface MachineState {
 const verticalAxis = new Vector3(0, 1, 0);
 const PARK_POINT = new Vector3(0.57, 1.09, -0.03);
 const { glue: GLUE, gantry: GANTRY, workpiece: WORKPIECE } = PROCESS;
+const UV_ARRIVAL_PROGRESS = 0.72;
 
 const stageIndexById = new Map(STEPS.map((step, index) => [step.id, index]));
 
@@ -265,19 +268,19 @@ function evaluateStep(
     }
 
     case "infeed_to_infrared": {
-      const move = segment(t, 0, 0.88);
-      const distance = anchors.infeedEntry.distanceTo(anchors.infeedInfrared);
+      const moving = infeedRuns(true, prev.infeedInfrared, prev.uvInfrared);
+      const move = moving ? segment(t, 0, 0.88) : 0;
+      const start = prev.pcbCarrier === "belt" ? prev.pcbPos : anchors.infeedEntry;
+      const distance = start.distanceTo(anchors.infeedInfrared);
       s.pcbCarrier = "belt";
-      s.pcbPos.lerpVectors(anchors.infeedEntry, anchors.infeedInfrared, move);
+      s.pcbPos.lerpVectors(start, anchors.infeedInfrared, move);
       s.pcbYaw = anchors.infeedYaw;
       s.glueFraction = 0;
-      s.infeedBeltOn = t < 0.88;
       s.infeedTravel = prev.infeedTravel + distance * move * infeedSign;
-      s.infeedInfrared = t >= 0.84;
+      s.infeedInfrared = prev.infeedInfrared || (moving && t >= 0.88);
+      s.infeedBeltOn = !s.infeedInfrared;
       s.cameraFlash = false;
       s.dispensing = false;
-      if (s.infeedBeltOn) signals.push("Q8.6 输送带1运行");
-      if (s.infeedInfrared) signals.push("I2.2 输送带1红外触发");
       break;
     }
 
@@ -458,9 +461,8 @@ function evaluateStep(
       s.uvLampOn = false;
       s.uvBeltOn = t < 0.88;
       s.uvTravel = prev.uvTravel + distance * move * uvSign;
-      s.uvInfrared = t >= 0.72;
+      s.uvInfrared = prev.uvInfrared || t >= UV_ARRIVAL_PROGRESS;
       if (s.uvBeltOn) signals.push("Q8.7 UV 传送带运转");
-      if (s.uvInfrared) signals.push("I1.7 UV 黄色红外触发");
       break;
     }
 
@@ -533,19 +535,9 @@ function evaluateStep(
     }
 
     // 单点设备动作
-    case "set_infeed_belt": {
-      const on = Boolean(step.active);
-      s.infeedBeltOn = on;
-      if (on) {
-        const travel = 0.18 * step.duration * t;
-        s.infeedTravel = prev.infeedTravel + travel * infeedSign;
-        if (s.pcbCarrier === "belt") {
-          const target = s.infeedInfrared ? anchors.infeedInfrared : anchors.infeedInfrared;
-          s.pcbPos.lerpVectors(prev.pcbPos, target, smooth(t));
-        }
-      }
+    case "set_infeed_belt":
+      s.infeedBeltOn = Boolean(step.active);
       break;
-    }
     case "set_infeed_sensor":
       s.infeedInfrared = Boolean(step.active);
       break;
@@ -613,11 +605,30 @@ function evaluateStep(
     case "robot_wait_di":
     case "robot_set_do":
     case "delay":
-      if (s.infeedBeltOn) s.infeedTravel = prev.infeedTravel + 0.18 * step.duration * t * infeedSign;
+      if (step.kind === "plc_set_output") {
+        if (step.address === "Q8.6") s.infeedBeltOn = Boolean(step.active);
+        if (step.address === CONVEYOR_ARRIVAL.infeed) s.infeedInfrared = Boolean(step.active);
+        if (step.address === CONVEYOR_ARRIVAL.uv) s.uvInfrared = Boolean(step.active);
+      }
       if (s.uvBeltOn) s.uvTravel = prev.uvTravel + 0.18 * step.duration * t * uvSign;
       break;
   }
 
+  if (step.kind !== "infeed_to_infrared") {
+    const uvApproach = step.kind === "uv_convey_to_infrared";
+    const uvArrivedAtStart = uvApproach ? prev.uvInfrared : s.uvInfrared;
+    if (infeedRuns(s.infeedBeltOn, s.infeedInfrared, uvArrivedAtStart)) {
+      const progress = uvApproach ? Math.min(t, UV_ARRIVAL_PROGRESS) : t;
+      const travel = INFEED_SPEED * step.duration * progress;
+      s.infeedTravel += travel * infeedSign;
+      if (s.pcbCarrier === "belt") {
+        const remaining = s.pcbPos.distanceTo(anchors.infeedInfrared);
+        if (remaining > 0) s.pcbPos.lerp(anchors.infeedInfrared, clamp(travel / remaining));
+      }
+    }
+  }
+  if (s.infeedInfrared) signals.push(CONVEYOR_ARRIVAL.infeed);
+  if (s.uvInfrared) signals.push(CONVEYOR_ARRIVAL.uv);
   s.activeSignals = Array.from(new Set(signals));
   return s;
 }
@@ -632,6 +643,7 @@ export class BlueprintRunner {
   private localAnchorAt = 0;
   private localBaseElapsed = 0;
   private lastTelemetry: BlueprintLiveTelemetry | null = null;
+  private liveInfeedMotion?: { runId: number; at: number; travel: number; distance: number };
 
   getTelemetry(): BlueprintLiveTelemetry | null {
     return this.lastTelemetry;
@@ -640,6 +652,7 @@ export class BlueprintRunner {
   clear() {
     this.lastRunKey = "";
     this.lastTelemetry = null;
+    this.liveInfeedMotion = undefined;
   }
 
   apply(
@@ -649,6 +662,7 @@ export class BlueprintRunner {
     directions: ConveyorDirections | undefined,
     nowMs: number,
     liveRobotJoints?: JointAngles,
+    liveInfeed?: InfeedSignals,
   ): BlueprintLiveTelemetry | null {
     if (!program || !run || run.state === "idle" || !program.steps.length) {
       this.clear();
@@ -719,6 +733,11 @@ export class BlueprintRunner {
       cursor += dur;
     }
 
+    if (mode === "plc" && liveInfeed) {
+      this.applyLiveInfeed(state, anchors, activeStep, run, liveInfeed, infeedReverse, nowMs);
+    } else {
+      state.infeedBeltOn = infeedRuns(state.infeedBeltOn, state.infeedInfrared, state.uvInfrared);
+    }
     this.applyToScene(scene, state, infeedReverse, uvReverse, liveRobotJoints);
 
     const joints: JointAngles = liveRobotJoints ?? scene.robot?.action.getJointAngles() ?? [0, 0, 0, 0, 0, 0];
@@ -748,6 +767,33 @@ export class BlueprintRunner {
     return this.lastTelemetry;
   }
 
+  private applyLiveInfeed(state: MachineState, anchors: CalibratedAnchors, step: BlueprintStep, run: BlueprintRunStatus,
+    signals: InfeedSignals, reverse: boolean, nowMs: number) {
+    if (this.liveInfeedMotion?.runId !== run.runId) {
+      this.liveInfeedMotion = { runId: run.runId, at: nowMs, travel: this.liveInfeedMotion?.travel ?? 0, distance: 0 };
+    }
+    const motion = this.liveInfeedMotion;
+    const moving = run.state !== "paused" && infeedRuns(signals.requested, signals.infeedArrived, signals.uvArrived);
+    const travel = moving ? INFEED_SPEED * clamp((nowMs - motion.at) / 1000, 0, 0.05) : 0;
+    motion.at = nowMs;
+    motion.travel += reverse ? travel : -travel;
+    state.infeedBeltOn = moving;
+    state.infeedTravel = motion.travel;
+    state.infeedInfrared = signals.infeedArrived;
+
+    if (step.kind === "workcell_reset") {
+      motion.distance = 0;
+    } else if (state.pcbCarrier === "belt") {
+      const distance = anchors.infeedEntry.distanceTo(anchors.infeedInfrared);
+      motion.distance = signals.infeedArrived ? distance : Math.min(motion.distance + travel, distance);
+      if (distance > 0) state.pcbPos.lerpVectors(anchors.infeedEntry, anchors.infeedInfrared, motion.distance / distance);
+    }
+
+    state.activeSignals = state.activeSignals.filter(signal => signal !== CONVEYOR_ARRIVAL.infeed && signal !== CONVEYOR_ARRIVAL.uv);
+    if (signals.infeedArrived) state.activeSignals.push(CONVEYOR_ARRIVAL.infeed);
+    if (signals.uvArrived) state.activeSignals.push(CONVEYOR_ARRIVAL.uv);
+  }
+
   private applyToScene(
     scene: ChoreographyScene,
     state: MachineState,
@@ -771,8 +817,8 @@ export class BlueprintRunner {
 
     // 2. Gantry pose
     if (gantry) {
-      gantry.action.setX(state.gantryX, Boolean(scene.motion));
-      gantry.action.setY(state.gantryY);
+      gantry.action.setX(gantry.feedback?.x ?? state.gantryX, Boolean(scene.motion));
+      gantry.action.setY(gantry.feedback?.y ?? state.gantryY);
       gantry.action.setOpening(state.gantryOpening, compactLayout ? 0.0323 : 0);
       gantry.group.updateMatrixWorld(true);
     }

@@ -17,8 +17,10 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StrictBool, Stri
 PROCESS = json.loads((Path(__file__).resolve().parents[1] / "shared/process.json").read_text(encoding="utf-8"))
 stages = {step["id"]: index for index, step in enumerate(PROCESS["steps"])}
 io_actions = {action["id"] for action in PROCESS["ioActions"]}
+conveyor_arrival = PROCESS["conveyorArrival"]
 address_pattern = re.compile(r"[IQ]\d{1,5}\.[0-7]")
 plc_signal_pattern = re.compile(r"[IQMV]\d{1,5}\.[0-7]")
+plc_register_pattern = re.compile(r"[MV][BWD]\d{1,5}")
 robot_signal_pattern = re.compile(r"D[IO]\d{1,3}_\d{1,2}")
 sample_timeout = 2.5
 Signal = StrictBool | Annotated[StrictInt, Field(ge=0, le=1)]
@@ -36,7 +38,7 @@ class Mapping(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     stage: str
-    input: str = Field(pattern=r"^(?:I\d{1,5}\.[0-7])?$")
+    input: str = Field(pattern=r"^(?:[IM]\d{1,5}\.[0-7])?$")
     output: str = Field(pattern=r"^(?:Q\d{1,5}\.[0-7])?$")
 
     @field_validator("stage")
@@ -114,6 +116,14 @@ class BlueprintStepModel(BaseModel):
     outputAddress: str | None = Field(default=None, max_length=32)
     target: str | None = Field(default=None, max_length=64)
 
+    @model_validator(mode="after")
+    def update_conveyor_arrival(self):
+        if self.kind in ("infeed_to_infrared", "set_infeed_sensor") and self.inputAddress in (None, "I2.2"):
+            self.inputAddress = conveyor_arrival["infeed"]
+        if self.kind in ("uv_convey_to_infrared", "set_uv_sensor") and self.inputAddress in (None, "I1.7"):
+            self.inputAddress = conveyor_arrival["uv"]
+        return self
+
 
 class BlueprintProgramModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -150,6 +160,9 @@ class PlcObservation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     io: dict[str, Signal] = Field(min_length=1, max_length=512)
+    registers: dict[str, StrictInt | Annotated[float, Field(strict=True, allow_inf_nan=False)]] = Field(
+        default_factory=dict, max_length=128,
+    )
     running: StrictBool
     cycleId: str = Field(default="", max_length=80)
     stage: str | None = None
@@ -172,6 +185,13 @@ class PlcObservation(BaseModel):
                 raise ValueError("同一 PLC 地址上报了不同读数")
             result[key] = value
         return result
+
+    @field_validator("registers")
+    @classmethod
+    def valid_registers(cls, values):
+        if any(not plc_register_pattern.fullmatch(address) for address in values):
+            raise ValueError("PLC 寄存器地址需为 MB/MW/MD/VB/VW/VD")
+        return values
 
     @model_validator(mode="after")
     def validate_cycle(self):
@@ -404,8 +424,8 @@ class Workcell:
         if kind in ("plc_wait_input", "plc_set_output", "robot_wait_di", "robot_set_do") and addr:
             return ([addr], bool(step.active if step.active is not None else True), [])
         if kind == "infeed_to_infrared":
-            triggers = [a for a in (out_addr, "Q8.6", "M11.0", in_addr, "I2.2") if a]
-            completes = [a for a in (in_addr, "I2.2", "M4.7") if a]
+            triggers = [a for a in (out_addr, "Q8.6", "M11.0", in_addr, conveyor_arrival["infeed"]) if a]
+            completes = [a for a in (in_addr, conveyor_arrival["infeed"]) if a]
             return (list(dict.fromkeys(triggers)), True, list(dict.fromkeys(completes)))
         if kind == "abb_pick_and_dispense":
             triggers = [a for a in (out_addr, "DO10_3", "DO10_4", "DI10_6", "Q1.6", "Q12.4", "I1.3") if a]
@@ -420,11 +440,11 @@ class Workcell:
             triggers = [a for a in (out_addr, "Q8.4", "Q8.7", "M12.0", "M12.1") if a]
             return (list(dict.fromkeys(triggers)), True, [])
         if kind == "uv_convey_to_infrared":
-            triggers = [a for a in (out_addr, "Q8.7", "M12.1", in_addr, "I1.7") if a]
-            completes = [a for a in (in_addr, "I1.7", "M4.4") if a]
+            triggers = [a for a in (out_addr, "Q8.7", "M12.1", in_addr, conveyor_arrival["uv"]) if a]
+            completes = [a for a in (in_addr, conveyor_arrival["uv"]) if a]
             return (list(dict.fromkeys(triggers)), True, list(dict.fromkeys(completes)))
         if kind == "gantry_pick_pcb":
-            triggers = [a for a in (out_addr, "Q1.7", "M10.3", "M12.2", "Q0.0", "Q0.1", "I1.7", "I2.0") if a]
+            triggers = [a for a in (out_addr, "Q1.7", "M10.3", "M12.2", "Q0.0", "Q0.1", conveyor_arrival["uv"], "I2.0") if a]
             return (list(dict.fromkeys(triggers)), True, [])
         if kind == "gantry_place_finished":
             triggers = [a for a in (out_addr, "Q1.7", "M10.3", "Q0.0", "Q0.1", "I2.1") if a]
@@ -513,13 +533,7 @@ class Workcell:
                 elapsed_in_step = max(0.0, now - self.plc_bp_step_started_at)
                 self.plc_bp_step_elapsed = min(step_dur, elapsed_in_step)
                 _, _, completes = self._step_plc_rules(current_step)
-                # Completion sensor check: if a completion bit is reported, wait until it turns 1.
-                reported_completes = [
-                    a for a in completes if self._read_signal(a, plc_io, robot_io) is not None
-                ]
-                sensor_done = (not reported_completes) or any(
-                    bool(self._read_signal(a, plc_io, robot_io)) for a in reported_completes
-                )
+                sensor_done = not completes or any(self._read_signal(a, plc_io, robot_io) for a in completes)
                 if elapsed_in_step >= step_dur and sensor_done:
                     if self.plc_bp_step_index + 1 >= len(steps):
                         self.plc_bp_state = "completed"
@@ -531,7 +545,7 @@ class Workcell:
                         self.plc_bp_state = "waiting"
                         self.plc_bp_triggered_by = None
                 elif elapsed_in_step >= step_dur and not sensor_done:
-                    self.plc_bp_waiting_for = f"等待 {self._format_signal(reported_completes[0], True)}"
+                    self.plc_bp_waiting_for = f"等待 {self._format_signal(completes[0], True)}"
 
             # If idle or waiting on a step, check whether its PLC/Robot trigger condition is now satisfied.
             if self.plc_bp_state in ("idle", "waiting") and self.plc_bp_step_index < len(steps):
@@ -741,14 +755,16 @@ class Workcell:
         points_ready = self.io_debug_enabled or (plan_valid and not missing and unlinked is None)
         ready = bool(plc and abb and points_ready)
         io_points = []
+        infeed_blocked = plc is not None and any(plc.io.get(address) for address in conveyor_arrival.values())
         for point in self.settings.ioPoints:
             plc_value = plc.io.get(point.address) if plc and not self.io_debug_enabled else None
             override = self.overrides.get(point.address) if self.io_debug_enabled else None
+            active = override if override is not None else bool(plc_value)
             io_points.append({
                 **point.model_dump(),
                 "plcValue": None if plc_value is None else bool(plc_value),
                 "override": override,
-                "active": override if override is not None else bool(plc_value),
+                "active": active and not (point.action == "infeed-belt" and not self.io_debug_enabled and infeed_blocked),
             })
         total_duration = self._blueprint_total_duration()
         blueprint_payload = self.settings.blueprint.model_dump() if self.settings.blueprint else None
@@ -833,7 +849,7 @@ class Workcell:
                     "stage": plc.stage or "待机",
                     "stageIndex": index,
                     "stageProgress": 0,
-                    "plc": {"io": plc.io, "step": index + 1, "captureSeq": 0},
+                    "plc": {"io": plc.io, "registers": plc.registers, "step": index + 1, "captureSeq": 0},
                     "abb": _enrich_abb(abb.model_dump(exclude={"running"}, exclude_none=True)),
                     "captures": [],
                 }
@@ -849,6 +865,7 @@ class Workcell:
                 "operation": "running" if status["liveRunning"] else "idle",
                 "frame": frame, "statistics": None, "workcell": status,
                 "plcIO": self.plc[0].io if status["plc"] == "online" else None,
+                "plcRegisters": self.plc[0].registers if status["plc"] == "online" else None,
                 "abbTcp": {"tcpM": self.abb[0].tcpM, "observedAtMs": self.last_packet_ms["abb"]}
                 if status["abb"] == "online" and not status["ioDebugEnabled"] and "abb" in self.last_packet_ms else None,
                 "robotIO": (self.abb[0].io if status["abb"] == "online" and self.abb[0].io is not None else None),

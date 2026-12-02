@@ -43,6 +43,7 @@ import {
   compileWorkspace,
   createDefaultWorkspaceState,
   defaultBlueprintProgram,
+  updateConveyorBlocks,
 } from "../blueprint/compiler";
 import {
   isRobotIoAddress,
@@ -219,6 +220,7 @@ export function Blueprint({
     try {
       ws.clear();
       Blockly.serialization.workspaces.load(state, ws);
+      updateConveyorBlocks(ws);
       ws.scroll(16, 12);
     } finally {
       suppressChange.current = false;

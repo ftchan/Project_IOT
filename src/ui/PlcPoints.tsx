@@ -1,6 +1,6 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { KEY_ROBOT_IO_ROWS } from "../blueprint/plcMemoryMap";
-import { PLC_INPUT, PLC_OUTPUT, type Operation } from "../scene/document";
+import { PLC_PLAN_INPUT, PLC_OUTPUT, type Operation } from "../scene/document";
 import { STEPS, type PlcBits } from "../sim/types";
 import type { TelemetryFeed } from "../sim/useTelemetry";
 
@@ -23,7 +23,7 @@ function inspectPlan(plan: readonly Operation[]) {
   const references = new Map<string, number>();
   const rows = plan.map(({ stage, input, output }) => ({
     stage,
-    input: configuredPoint(input, PLC_INPUT),
+    input: configuredPoint(input, PLC_PLAN_INPUT),
     output: configuredPoint(output, PLC_OUTPUT),
   }));
   const points = rows.flatMap(({ input, output }) => [input, output]);
@@ -84,7 +84,7 @@ export function PlcPoints({ plan, feed, paused }: {
     {paused ? null : rows.length ? <>
       <table>
         <caption className="sr-only">作业蓝图的 PLC 输入与输出点位</caption>
-        <thead><tr><th scope="col">工序</th><th scope="col">I 输入</th><th scope="col">Q 输出</th></tr></thead>
+        <thead><tr><th scope="col">工序</th><th scope="col">I / M 输入</th><th scope="col">Q 输出</th></tr></thead>
         <tbody>{rows.map(({ stage, input, output }, index) => <tr key={stage}>
           <th scope="row">{stepById.get(stage)?.label ?? stage}</th>
           <PointCell point={input} value={values[index * 2]} />

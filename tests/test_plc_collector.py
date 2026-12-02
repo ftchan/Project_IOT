@@ -134,10 +134,16 @@ class PlcCollectorTests(unittest.TestCase):
         q_mem[12] = 0x20  # Q12.5 = 1
         m_mem = bytearray(21)
         m_mem[0] = 0x06   # M0.1=1 (auto), M0.2=1 (running)
+        m_mem[3] = 0x10   # MB3 robot external start flags
         v700 = bytearray(11)
+        struct.pack_into(">ff", v700, 2, -315.25, 63.5)
         v700[10] = 0x02   # V710.1 = 1 (Y homed)
         v800 = bytearray(11)
+        struct.pack_into(">ff", v800, 2, -125.5, 37.5)
         v800[10] = 0x02   # V810.1 = 1 (Z homed)
+        v1500 = bytes([0, 0, 2, 0, 0x01, 0x02, 0, 4])
+        v4200 = bytearray(32)
+        struct.pack_into(">I", v4200, 16, 0x12345678)
 
         memory = {
             (AREA_I, 0, 0, 5): i_mem,
@@ -146,7 +152,9 @@ class PlcCollectorTests(unittest.TestCase):
             (AREA_DB, 1, 600, 11): bytes(11),
             (AREA_DB, 1, 700, 11): bytes(v700),
             (AREA_DB, 1, 800, 11): bytes(v800),
+            (AREA_DB, 1, 1500, 8): v1500,
             (AREA_DB, 1, 1600, 2): bytes(2),
+            (AREA_DB, 1, 4200, 32): bytes(v4200),
         }
 
         with mock_s7_plc(memory) as port, TemporaryDirectory() as tmp:
@@ -161,6 +169,14 @@ class PlcCollectorTests(unittest.TestCase):
             self.assertEqual(obs.io["M0.1"], 1)
             self.assertEqual(obs.io["V710.1"], 1)
             self.assertEqual(obs.io["V810.1"], 1)
+            self.assertEqual(obs.io["V1502.1"], 1)
+            self.assertNotIn("VD702", obs.io)
+            self.assertEqual(obs.registers["MB3"], 16)
+            self.assertEqual(obs.registers["VW1504"], 258)
+            self.assertEqual(obs.registers["VB1507"], 4)
+            self.assertEqual(obs.registers["VD4216"], 0x12345678)
+            self.assertEqual({address: obs.registers[address] for address in ("VD702", "VD706", "VD802", "VD806")},
+                             {"VD702": -315.25, "VD706": 63.5, "VD802": -125.5, "VD806": 37.5})
             self.assertEqual(summary["mode"], "auto")
             self.assertTrue(summary["yHomed"])
             self.assertTrue(summary["zHomed"])
@@ -170,12 +186,26 @@ class PlcCollectorTests(unittest.TestCase):
             snap = cell.snapshot()
             self.assertEqual(snap["workcell"]["plc"], "online")
             self.assertEqual(snap["plcIO"]["Q12.5"], 1)
+            self.assertEqual(snap["plcRegisters"]["VD802"], -125.5)
+            self.assertIsNone(snap["frame"])
 
             manager = PlcCollectorManager(cell, Path(tmp) / "plc.json")
             res = manager.test(PlcCollectorUpdate(host="127.0.0.1", port=port))
             self.assertTrue(res["ok"])
             self.assertEqual(res["mode"], "auto")
-            self.assertEqual(res["pointCount"], 336)
+            self.assertEqual(res["pointCount"], 408)
+            self.assertEqual(res["registerCount"], 58)
+            self.assertEqual(res["yAxisSpeed"], 63.5)
+            self.assertEqual(res["zAxisSpeed"], 37.5)
+
+    def test_non_finite_axis_sample_keeps_other_values(self):
+        y_axis = bytes(2) + struct.pack(">ff", float("nan"), 1.5) + bytes(1)
+        with mock_s7_plc({(AREA_DB, 1, 700, 11): y_axis}) as port:
+            with S7Client("127.0.0.1", port) as client:
+                obs, summary = poll_plc_once(client)
+        self.assertNotIn("VD702", obs.registers)
+        self.assertIsNone(summary["yAxisPos"])
+        self.assertEqual(obs.registers["VD706"], 1.5)
 
 
 if __name__ == "__main__":

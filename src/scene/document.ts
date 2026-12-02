@@ -44,6 +44,7 @@ export const DEFAULT_WORK_PLAN: Operation[] = PROCESS.steps.map((step, index) =>
   stage: step.id, input: "I0." + index, output: "Q0." + index,
 }));
 export const PLC_INPUT = /^I\d{1,5}\.[0-7]$/;
+export const PLC_PLAN_INPUT = /^[IM]\d{1,5}\.[0-7]$/;
 export const PLC_OUTPUT = /^Q\d{1,5}\.[0-7]$/;
 
 export interface SceneDocument {
@@ -159,7 +160,7 @@ export function validateWorkPlan(value: unknown): Operation[] {
   for (const item of value) {
     if (!record(item) || typeof item.stage !== "string" || stages.has(item.stage) ||
         (!retiredWorkSteps.has(item.stage) && !PROCESS.steps.some(step => step.id === item.stage)) ||
-        typeof item.input !== "string" || (item.input && !PLC_INPUT.test(item.input)) ||
+        typeof item.input !== "string" || (item.input && !PLC_PLAN_INPUT.test(item.input)) ||
         typeof item.output !== "string" || (item.output && !PLC_OUTPUT.test(item.output))) {
       throw new Error("作业蓝图包含重复工序或无效的 PLC I/O 地址");
     }

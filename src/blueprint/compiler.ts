@@ -1,10 +1,26 @@
 import type * as Blockly from "blockly";
-import type { Operation } from "../scene/document";
+import { PLC_OUTPUT, PLC_PLAN_INPUT, type Operation } from "../scene/document";
+import { CONVEYOR_ARRIVAL } from "../sim/conveyorFeedback";
 import { STEPS } from "../sim/types";
 import { describePlcAddress, describeRobotIoAddress, REAL_WORK_PLAN } from "./plcMemoryMap";
 import type { BlueprintProgram, BlueprintStep } from "./types";
 
 const MAX_EXPANDED_STEPS = 200;
+
+function conveyorArrivalInput(block: Blockly.Block, conveyor: keyof typeof CONVEYOR_ARRIVAL) {
+  const arrival = CONVEYOR_ARRIVAL[conveyor];
+  const input = fieldString(block, "IN", arrival);
+  const legacy = conveyor === "infeed" ? "I2.2" : "I1.7";
+  return input === legacy ? arrival : input;
+}
+
+export function updateConveyorBlocks(workspace: Blockly.Workspace) {
+  for (const block of workspace.getAllBlocks(false)) {
+    const conveyor = block.type === "step_infeed_to_infrared" ? "infeed"
+      : block.type === "step_uv_convey_to_infrared" ? "uv" : undefined;
+    if (conveyor) block.setFieldValue(conveyorArrivalInput(block, conveyor), "IN");
+  }
+}
 
 function fieldString(block: Blockly.Block, name: string, fallback = "") {
   const value = block.getFieldValue(name);
@@ -67,8 +83,8 @@ export function compileWorkspace(
     const prev = planMap.get(stage) ?? { stage, input: "", output: "" };
     planMap.set(stage, {
       stage,
-      input: input && /^I\d{1,5}\.[0-7]$/.test(input) ? input : prev.input,
-      output: output && /^Q\d{1,5}\.[0-7]$/.test(output) ? output : prev.output,
+      input: input && PLC_PLAN_INPUT.test(input) ? input : prev.input,
+      output: output && PLC_OUTPUT.test(output) ? output : prev.output,
     });
   }
 
@@ -102,7 +118,7 @@ export function compileWorkspace(
           break;
         case "step_infeed_to_infrared": {
           const outputAddress = fieldString(block, "OUT", "Q8.6");
-          const inputAddress = fieldString(block, "IN", "I2.2");
+          const inputAddress = conveyorArrivalInput(block, "infeed");
           recordBinding("infeed", inputAddress, outputAddress);
           pushStep({
             blockId,
@@ -171,7 +187,7 @@ export function compileWorkspace(
         }
         case "step_uv_convey_to_infrared": {
           const outputAddress = fieldString(block, "OUT", "Q8.7");
-          const inputAddress = fieldString(block, "IN", "I1.7");
+          const inputAddress = conveyorArrivalInput(block, "uv");
           recordBinding("gantry", inputAddress, undefined);
           pushStep({
             blockId,
@@ -186,7 +202,7 @@ export function compileWorkspace(
         }
         case "step_gantry_pick_pcb": {
           const outputAddress = fieldString(block, "OUT", "Q1.7");
-          recordBinding("gantry", "I1.7", outputAddress);
+          recordBinding("gantry", undefined, outputAddress);
           pushStep({
             blockId,
             kind: "gantry_pick_pcb",
@@ -217,7 +233,7 @@ export function compileWorkspace(
         }
         case "io_infeed_sensor": {
           const active = fieldOn(block);
-          pushStep({ blockId, kind: "set_infeed_sensor", label: `普通带黄色红外${active ? "点亮" : "熄灭"}`, stage: "infeed", duration: 0.5, active, inputAddress: "I2.2" });
+          pushStep({ blockId, kind: "set_infeed_sensor", label: `输送带1物料${active ? "到达" : "未到达"}`, stage: "infeed", duration: 0.5, active, inputAddress: CONVEYOR_ARRIVAL.infeed });
           break;
         }
         case "io_uv_belt": {
@@ -232,7 +248,7 @@ export function compileWorkspace(
         }
         case "io_uv_sensor": {
           const active = fieldOn(block);
-          pushStep({ blockId, kind: "set_uv_sensor", label: `UV 黄色红外${active ? "点亮" : "熄灭"}`, stage: "cure", duration: 0.5, active, inputAddress: "I1.7" });
+          pushStep({ blockId, kind: "set_uv_sensor", label: `UV 传送带物料${active ? "到达" : "未到达"}`, stage: "cure", duration: 0.5, active, inputAddress: CONVEYOR_ARRIVAL.uv });
           break;
         }
         case "io_robot_move": {
@@ -271,7 +287,7 @@ export function compileWorkspace(
           break;
         }
         case "plc_wait_input": {
-          const address = fieldString(block, "ADDR", "I2.2");
+          const address = fieldString(block, "ADDR", CONVEYOR_ARRIVAL.infeed);
           const active = fieldOn(block);
           pushStep({
             blockId,
@@ -324,7 +340,7 @@ export function compileWorkspace(
         }
         case "plc_bind_stage": {
           const stage = fieldString(block, "STAGE", "infeed");
-          const input = fieldString(block, "IN", "I2.2");
+          const input = fieldString(block, "IN", CONVEYOR_ARRIVAL.infeed);
           const output = fieldString(block, "OUT", "Q8.6");
           recordBinding(stage, input, output);
           break;
@@ -385,7 +401,7 @@ export function createDefaultWorkspaceState(): Record<string, unknown> {
             block: {
               type: "step_infeed_to_infrared",
               id: "step-infeed",
-              fields: { OUT: "Q8.6", IN: "I2.2" },
+              fields: { OUT: "Q8.6", IN: CONVEYOR_ARRIVAL.infeed },
               next: {
                 block: {
                   type: "step_abb_pick_and_dispense",
@@ -410,7 +426,7 @@ export function createDefaultWorkspaceState(): Record<string, unknown> {
                                 block: {
                                   type: "step_uv_convey_to_infrared",
                                   id: "step-uv-sensor",
-                                  fields: { OUT: "Q8.7", IN: "I1.7" },
+                                  fields: { OUT: "Q8.7", IN: CONVEYOR_ARRIVAL.uv },
                                   next: {
                                     block: {
                                       type: "step_gantry_pick_pcb",
@@ -450,12 +466,12 @@ export function defaultBlueprintProgram(workspaceState: Record<string, unknown>)
     workspace: workspaceState,
     updatedAt: Date.now(),
     steps: [
-      { id: "s-1", blockId: "step-infeed", kind: "infeed_to_infrared", label: "普通传送带进料至黄色红外停位", stage: "infeed", duration: 3.2, inputAddress: "I2.2", outputAddress: "Q8.6" },
+      { id: "s-1", blockId: "step-infeed", kind: "infeed_to_infrared", label: "普通传送带进料至黄色红外停位", stage: "infeed", duration: 3.2, inputAddress: CONVEYOR_ARRIVAL.infeed, outputAddress: "Q8.6" },
       { id: "s-2", blockId: "step-dispense", kind: "abb_pick_and_dispense", label: "ABB 抓取 PCB 到 UV 胶筒涂胶", stage: "dispense", duration: 8.3, outputAddress: "DO10_3" },
       { id: "s-3", blockId: "step-inspect", kind: "abb_inspect_camera", label: "ABB 抓板到质检相机拍照补光", stage: "inspect", duration: 3.2, outputAddress: "Q1.5" },
       { id: "s-4", blockId: "step-uv-place", kind: "abb_place_to_uv", label: "ABB 将 PCB 送到 UV 传送带上料位", stage: "inspect", duration: 3.4, inputAddress: "I3.6" },
       { id: "s-5", blockId: "step-uv-cure", kind: "uv_convey_and_cure", label: "UV 传送带送至固化灯下光固化", stage: "cure", duration: 5.1, outputAddress: "Q8.4" },
-      { id: "s-6", blockId: "step-uv-sensor", kind: "uv_convey_to_infrared", label: "UV 传送带输送至黄色红外停位", stage: "cure", duration: 3.6, inputAddress: "I1.7", outputAddress: "Q8.7" },
+      { id: "s-6", blockId: "step-uv-sensor", kind: "uv_convey_to_infrared", label: "UV 传送带输送至黄色红外停位", stage: "cure", duration: 3.6, inputAddress: CONVEYOR_ARRIVAL.uv, outputAddress: "Q8.7" },
       { id: "s-7", blockId: "step-gantry-pick", kind: "gantry_pick_pcb", label: "龙门架移至 UV 红外位置抓取 PCB", stage: "gantry", duration: 3.0, outputAddress: "Q1.7" },
       { id: "s-8", blockId: "step-gantry-drop", kind: "gantry_place_finished", label: "龙门架将 PCB 放置到成品区", stage: "gantry", duration: 3.4, outputAddress: "Q1.7" },
     ],

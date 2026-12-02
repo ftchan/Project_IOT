@@ -1,6 +1,7 @@
 {
   "line": "cell-01",
   "sampleHz": 10,
+  "conveyorArrival": { "infeed": "M4.7", "uv": "M4.4" },
   "ioActions": [
     { "id": "infeed-belt", "label": "进料传送带运转" },
     { "id": "infeed-sensor", "label": "进料红外指示灯" },
@@ -10,8 +11,8 @@
     { "id": "uv-belt", "label": "UV 传送带运转" },
     { "id": "uv-lamp", "label": "UV 固化灯点亮" },
     { "id": "uv-sensor", "label": "UV 红外指示灯" },
-    { "id": "gantry-x", "label": "龙门滑台 X 轴移出" },
-    { "id": "gantry-y", "label": "龙门滑台 Y 轴下降" },
+    { "id": "gantry-x", "label": "龙门架 Y 轴横移" },
+    { "id": "gantry-y", "label": "龙门架 Z 轴下降" },
     { "id": "gantry-gripper", "label": "龙门夹爪闭合" }
   ],
   "steps": [
@@ -103,6 +104,11 @@
     "pickX": -0.12, "dropX": 0.22, "raisedY": 0.096,
     "pickY": 0.02474, "dropY": -0.11631,
     "gripperDrop": 0.025, "railScaleY": 0.55, "railOffsetY": 0.168,
-    "jawScaleY": 0.54, "jawPivotY": 0.1615
+    "jawScaleY": 0.54, "jawPivotY": 0.1615,
+    "plcFeedback": {
+      "travelMm": 630,
+      "y": { "position": "VD702", "speed": "VD706", "reference": "right-end", "modelMin": -0.12, "modelMax": 0.22 },
+      "z": { "position": "VD802", "speed": "VD806", "reference": "center", "modelMin": -0.145, "modelMax": 0.15 }
+    }
   }
 }

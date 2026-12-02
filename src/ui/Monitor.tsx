@@ -12,6 +12,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { createDefaultWorkspaceState, defaultBlueprintProgram } from "../blueprint/compiler";
 import { PLC_MEMORY_MAP, REAL_WORK_PLAN, type PlcMemoryEntry } from "../blueprint/plcMemoryMap";
 import type { BlueprintLiveTelemetry } from "../blueprint/types";
+import { formatPlcNumber, GANTRY_PLC, gantryAxes, gantryReading } from "../sim/gantryFeedback";
 import { controlBlueprintRun, saveRemoteBlueprint } from "../sim/ioDebug";
 import {
   clamp,
@@ -24,6 +25,7 @@ import {
   type Cycle,
   type Frame,
   type PlcBits,
+  type PlcRegisters,
   type Statistics,
   type WorkcellStatus,
 } from "../sim/types";
@@ -62,6 +64,7 @@ interface Props {
   frame: Frame | null;
   abbLive: AbbLiveData | null;
   plcIO: PlcBits | null;
+  plcRegisters: PlcRegisters | null;
   entry: MonitorEntry;
   panelOpen: boolean;
   setPanelOpen(open: boolean): void;
@@ -405,30 +408,49 @@ const plcEntryByAddress = new Map<string, PlcMemoryEntry>(
 const plcAddressOrder = new Map<string, number>(
   PLC_MEMORY_MAP.map((entry, idx) => [entry.address, idx]),
 );
+const gantryRegisterUnits = new Map(gantryAxes.flatMap(axis => [
+  [GANTRY_PLC[axis].position, "mm"],
+  [GANTRY_PLC[axis].speed, "mm/s"],
+]));
 
 function parsePlcSortKey(address: string): [number, number, number] {
   const areaRank = address.startsWith("I") ? 0 : address.startsWith("Q") ? 1 : address.startsWith("M") ? 2 : 3;
-  const match = /^[IQMV](\d+)\.(\d+)$/.exec(address);
-  return [areaRank, match ? Number(match[1]) : 99999, match ? Number(match[2]) : 9];
+  const match = /^[IQMV][BWD]?(\d+)(?:\.(\d+))?$/.exec(address);
+  return [areaRank, match ? Number(match[1]) : 99999, match?.[2] ? Number(match[2]) : -1];
 }
 
-function PlcLiveSection({ plcIO, workcell }: { plcIO: PlcBits | null; workcell: WorkcellStatus | null }) {
+function plcRegisterText(address: string, value: number) {
+  const unit = gantryRegisterUnits.get(address);
+  if (unit) return `${formatPlcNumber.format(value)} ${unit}`;
+  if (address.startsWith("VD")) return "0x" + value.toString(16).toUpperCase().padStart(8, "0");
+  return formatPlcNumber.format(value);
+}
+
+function PlcLiveSection({ plcIO, plcRegisters, workcell }: {
+  plcIO: PlcBits | null;
+  plcRegisters: PlcRegisters | null;
+  workcell: WorkcellStatus | null;
+}) {
   const [filter, setFilter] = useState<PlcFilter>("all");
   const [query, setQuery] = useState("");
   const online = Boolean(plcIO) && workcell?.plc === "online";
 
   const allPoints = online && plcIO
-    ? Object.entries(plcIO)
-        .map(([address, val]) => {
+    ? [
+        ...Object.entries(plcIO).map(([address, value]) => ({ address, value: Number(value), bit: true })),
+        ...Object.entries(plcRegisters ?? {}).flatMap(([address, value]) =>
+          value === undefined ? [] : [{ address, value, bit: false }]),
+      ].map(point => {
+          const { address } = point;
           const entry = plcEntryByAddress.get(address);
           const area = address[0] as "I" | "Q" | "M" | "V";
           return {
-            address,
+            ...point,
             area,
             name: entry?.name ?? `${area} 区位`,
             group: entry?.group ?? "",
             named: Boolean(entry),
-            value: val ? 1 : 0,
+            high: point.bit && point.value === 1,
           };
         })
         .sort((a, b) => {
@@ -443,10 +465,10 @@ function PlcLiveSection({ plcIO, workcell }: { plcIO: PlcBits | null; workcell: 
         })
     : [];
 
-  const iHigh = allPoints.filter(p => p.area === "I" && p.value).length;
-  const qHigh = allPoints.filter(p => p.area === "Q" && p.value).length;
-  const mHigh = allPoints.filter(p => p.area === "M" && p.value).length;
-  const vHigh = allPoints.filter(p => p.area === "V" && p.value).length;
+  const iHigh = allPoints.filter(p => p.area === "I" && p.high).length;
+  const qHigh = allPoints.filter(p => p.area === "Q" && p.high).length;
+  const mHigh = allPoints.filter(p => p.area === "M" && p.high).length;
+  const vHigh = allPoints.filter(p => p.area === "V" && p.high).length;
   const totalHigh = iHigh + qHigh + mHigh + vHigh;
 
   const isAuto = Boolean(plcIO?.["M0.1"]);
@@ -458,11 +480,11 @@ function PlcLiveSection({ plcIO, workcell }: { plcIO: PlcBits | null; workcell: 
   const needle = query.trim().toLowerCase();
   const visiblePoints = allPoints.filter(point => {
     if (filter === "high") {
-      if (!point.value) return false;
+      if (!point.high) return false;
     } else if (filter !== "all") {
       if (point.area !== filter) return false;
-      if (!needle && !point.named && !point.value) return false;
-    } else if (!needle && !point.named && !point.value) {
+      if (!needle && !point.named && !point.high) return false;
+    } else if (!needle && !point.named && !point.high) {
       return false;
     }
     if (needle) {
@@ -476,7 +498,7 @@ function PlcLiveSection({ plcIO, workcell }: { plcIO: PlcBits | null; workcell: 
   });
 
   const filters: readonly { id: PlcFilter; label: string; count: number }[] = [
-    { id: "all", label: "核心点位", count: allPoints.filter(p => p.named || p.value).length },
+    { id: "all", label: "核心点位", count: allPoints.filter(p => p.named || p.high).length },
     { id: "high", label: "高电平", count: totalHigh },
     { id: "I", label: "I 输入", count: iHigh },
     { id: "Q", label: "Q 输出", count: qHigh },
@@ -530,6 +552,18 @@ function PlcLiveSection({ plcIO, workcell }: { plcIO: PlcBits | null; workcell: 
                 <span className="ef-field" lang="en">Y{yHomed ? 1 : 0} │ Z{zHomed ? 1 : 0}</span>
               </dd>
             </div>
+            {gantryAxes.map(axis => {
+              const { positionMm, speedMmS } = gantryReading(axis, plcRegisters);
+              return (
+                <div key={axis} className="abb-state-cell">
+                  <dt>龙门架 {axis.toUpperCase()} 轴位置与速度</dt>
+                  <dd>
+                    <strong>{positionMm === undefined ? "—" : `${formatPlcNumber.format(positionMm)} mm`}</strong>
+                    <span className="ef-field">{speedMmS === undefined ? "—" : `${formatPlcNumber.format(speedMmS)} mm/s`}</span>
+                  </dd>
+                </div>
+              );
+            })}
           </dl>
           <div className="abb-io-toolbar">
             <div className="abb-io-chips" role="group" aria-label="PLC 存储区筛选">
@@ -550,7 +584,7 @@ function PlcLiveSection({ plcIO, workcell }: { plcIO: PlcBits | null; workcell: 
             <input
               type="search"
               className="abb-io-search"
-              placeholder="筛选地址或名称（如 Q12.5、夹爪、传送带）…"
+              placeholder="筛选地址或名称（如 VD702、夹爪、传送带）…"
               aria-label="筛选 PLC 点位"
               value={query}
               onChange={event => setQuery(event.target.value)}
@@ -563,16 +597,15 @@ function PlcLiveSection({ plcIO, workcell }: { plcIO: PlcBits | null; workcell: 
           ) : (
             <ul className="plc-io-list" aria-label="Siemens PLC 实时点位">
               {visiblePoints.map(point => {
-                const high = Boolean(point.value);
                 return (
-                  <li key={point.address} className="plc-io-cell" data-high={high || undefined}>
+                  <li key={point.address} className="plc-io-cell" data-high={point.high || undefined}>
                     <code className="plc-io-addr ef-field">{point.address}</code>
                     <span className="plc-io-label" title={point.group ? `${point.name}（${point.group}）` : point.name}>
                       {point.name}
                     </span>
-                    <span className="abb-io-bit ef-field" aria-label={high ? "高电平 1" : "低电平 0"}>
-                      {high ? "1" : "0"}
-                    </span>
+                    {point.bit
+                      ? <span className="abb-io-bit ef-field" aria-label={point.high ? "高电平 1" : "低电平 0"}>{point.value}</span>
+                      : <span className="plc-io-register ef-field">{plcRegisterText(point.address, point.value)}</span>}
                   </li>
                 );
               })}
@@ -588,6 +621,7 @@ function ProductPanel({
   frame,
   abbLive,
   plcIO,
+  plcRegisters,
   mode,
   workcell,
   blueprintTelemetry,
@@ -673,7 +707,7 @@ function ProductPanel({
         </dl>
       </section>
       <AbbSignalsSection abbLive={abbLive} />
-      <PlcLiveSection plcIO={plcIO} workcell={workcell} />
+      <PlcLiveSection plcIO={plcIO} plcRegisters={plcRegisters} workcell={workcell} />
       <table className="production-stages">
         <thead>
           <tr>

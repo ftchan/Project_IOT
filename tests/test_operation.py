@@ -118,6 +118,27 @@ class RealOperationTest(unittest.TestCase):
         self.assertIsNone(expired["plcValue"])
         self.assertFalse(expired["active"])
 
+    def test_live_infeed_interlock_preserves_raw_outputs_and_uv_motion(self):
+        self.cell.apply_plan(PlanRequest(plan=[{"stage": "infeed", "input": "M4.7", "output": "Q8.6"}]))
+        self.cell.add_io_point(IoPoint(address="Q8.6", action="infeed-belt"))
+        self.cell.add_io_point(IoPoint(address="Q8.7", action="uv-belt"))
+        for motor, infeed_arrived, uv_arrived, moving in (
+            (1, 0, 0, True), (1, 1, 0, False), (1, 0, 1, False), (1, 1, 1, False),
+            (1, 0, 0, True), (0, 0, 0, False),
+        ):
+            with self.subTest(motor=motor, infeed_arrived=infeed_arrived, uv_arrived=uv_arrived):
+                io = {"Q8.6": motor, "Q8.7": 1, "M4.7": infeed_arrived, "M4.4": uv_arrived}
+                self.cell.observe("plc", PlcObservation(io=io, running=False))
+                snapshot = self.cell.snapshot()
+                status = snapshot["workcell"]
+                self.assertTrue(status["planValid"])
+                self.assertEqual(status["missingPoints"], [])
+                self.assertEqual(snapshot["plcIO"], io)
+                points = {point["action"]: point for point in status["ioPoints"]}
+                self.assertEqual(points["infeed-belt"]["active"], moving)
+                self.assertEqual(points["infeed-belt"]["plcValue"], bool(motor))
+                self.assertTrue(points["uv-belt"]["active"])
+
     def test_debug_skips_live_point_validation_and_restores_it_when_disabled(self):
         self.cell.apply_plan(self.plan)
         self.cell.observe("plc", self.plc.model_copy(update={"io": {"I0.0": False}, "stage": "dispense"}))
@@ -279,6 +300,7 @@ class RealOperationTest(unittest.TestCase):
             ],
         )
         self.cell.save_blueprint(BlueprintSaveRequest(blueprint=program))
+        self.assertEqual(self.cell.status()["blueprint"]["steps"][0]["inputAddress"], "M4.7")
         # Offline PLC & ABB stays idle and never runs on its own.
         idle = self.cell.status()["blueprintRun"]
         self.assertEqual(idle["mode"], "plc")
@@ -299,16 +321,16 @@ class RealOperationTest(unittest.TestCase):
         self.assertEqual(run0["stepIndex"], 0)
         self.assertEqual(run0["triggeredBy"], "PLC Q8.6 = 1")
 
-        # After step 0 duration, still waits for PLC I2.2 = 1 completion sensor.
+        # UV arrival and the old physical input do not complete the ordinary infeed step.
         self.now.return_value = 102.2
-        self.cell.observe("plc", PlcObservation(io={"Q8.6": 1, "I2.2": 0, "I0.0": 0}, running=False))
+        self.cell.observe("plc", PlcObservation(io={"Q8.6": 1, "I2.2": 1, "M4.4": 1, "M4.7": 0, "I0.0": 0}, running=False))
         waiting_ir = self.cell.status()["blueprintRun"]
         self.assertEqual(waiting_ir["state"], "running")
         self.assertEqual(waiting_ir["stepIndex"], 0)
-        self.assertEqual(waiting_ir["waitingFor"], "等待 PLC I2.2 = 1")
+        self.assertEqual(waiting_ir["waitingFor"], "等待 PLC M4.7 = 1")
 
-        # Infrared triggers PLC I2.2=1 -> completes step 0 and waits for robot DO10_3 = 1.
-        self.cell.observe("plc", PlcObservation(io={"Q8.6": 0, "I2.2": 1, "I0.0": 0}, running=False))
+        # Ordinary infeed arrival completes step 0 and waits for robot DO10_3 = 1.
+        self.cell.observe("plc", PlcObservation(io={"Q8.6": 0, "M4.7": 1, "I0.0": 0}, running=False))
         wait1 = self.cell.status()["blueprintRun"]
         self.assertEqual(wait1["state"], "waiting")
         self.assertEqual(wait1["stepIndex"], 1)
@@ -356,3 +378,16 @@ class RealOperationTest(unittest.TestCase):
         next_cycle = self.cell.status()["blueprintRun"]
         self.assertEqual(next_cycle["state"], "running")
         self.assertEqual(next_cycle["stepIndex"], 0)
+
+    def test_uv_step_uses_m44_to_confirm_arrival(self):
+        program = BlueprintProgramModel(steps=[BlueprintStepModel(
+            id="s-1", kind="uv_convey_to_infrared", label="UV 输送", stage="cure",
+            duration=1.0, inputAddress="I1.7", outputAddress="Q8.7",
+        )])
+        self.cell.save_blueprint(BlueprintSaveRequest(blueprint=program))
+        self.cell.observe("plc", PlcObservation(io={"Q8.7": 1, "I1.7": 1}, running=False))
+        self.assertEqual(self.cell.status()["blueprintRun"]["state"], "running")
+        self.now.return_value += 1.1
+        self.assertEqual(self.cell.status()["blueprintRun"]["waitingFor"], "等待 PLC M4.4 = 1")
+        self.cell.observe("plc", PlcObservation(io={"Q8.7": 0, "M4.4": 1}, running=False))
+        self.assertEqual(self.cell.status()["blueprintRun"]["state"], "completed")

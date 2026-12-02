@@ -9,7 +9,9 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
-import { clamp, lerp, PROCESS, smooth, STEPS, type AbbLiveData, type ConveyorDirections, type Cycle, type Frame, type IoPointStatus, type JointAngles, type SimulationFrame, type Vec3 } from "../sim/types";
+import { clamp, lerp, PROCESS, smooth, STEPS, type AbbLiveData, type ConveyorDirections, type Cycle, type Frame, type IoPointStatus, type JointAngles, type PlcBits, type PlcRegisters, type SimulationFrame, type Vec3 } from "../sim/types";
+import { INFEED_SPEED, infeedRuns, readInfeedSignals, type InfeedSignals } from "../sim/conveyorFeedback";
+import { GantryFollower, type GantryPose } from "../sim/gantryFeedback";
 import type { BlueprintLiveTelemetry, BlueprintProgram, BlueprintRunStatus } from "../blueprint/types";
 import { ASSETS, DEFAULT_BUNDLE, DEFAULT_WORKBENCH_ID, getAssetFile, modelUrl, type Asset, type AssetKind, type Instance, type SceneBundle } from "./document";
 import { BlueprintRunner, type ChoreographyScene } from "./BlueprintChoreography";
@@ -41,6 +43,8 @@ type RuntimeCallbacks = {
   readIo(): readonly IoPointStatus[] | undefined;
   readConveyorDirections?(): ConveyorDirections | undefined;
   readAbbLive?(): AbbLiveData | null;
+  readPlcRegisters?(): PlcRegisters | null;
+  readPlcIo?(): PlcBits | null;
   readBlueprint?(): {
     ioDebugEnabled: boolean;
     program: BlueprintProgram | null | undefined;
@@ -437,9 +441,11 @@ export class Runtime {
   private ioActions = new Map<string, boolean>();
   private ioPoseDirty = true;
   private ioOpening = .75;
+  private ioInfeedRunning = false;
   private ioTickAt = 0;
   private readonly ioTravel = { belt: 0, uv: 0 };
   private readonly blueprintRunner = new BlueprintRunner();
+  private readonly gantryFollower = new GantryFollower();
   private blueprintActive = false;
   private lastBlueprintReportAt = 0;
   private lastBlueprintStepKey = "";
@@ -979,7 +985,10 @@ export class Runtime {
 
   setPresentation(read: () => Frame | null, history: Cycle | null, trace: boolean) {
     this.read = read;
-    if (history !== this.history) this.lastTime = -1;
+    if (history !== this.history) {
+      this.lastTime = -1;
+      this.releaseGantryFeedback();
+    }
     this.history = history;
     this.visiblePath = trace;
     this.path.visible = trace && !this.editor;
@@ -1117,6 +1126,7 @@ export class Runtime {
 
   private clearAssembly() {
     this.clearLiveAbbTracking();
+    this.gantryFollower.reset();
     this.controls.detach();
     if (this.fixture) {
       this.fixture.geometry.dispose();
@@ -1265,8 +1275,10 @@ export class Runtime {
     }
   }
 
-  private restorePose() {
+  private restorePose(preserveGantryFeedback = false) {
     this.clearLiveAbbTracking();
+    if (!preserveGantryFeedback) this.gantryFollower.reset();
+    const gantryPose = this.gantryFollower.currentPose;
     this.ioPoseDirty = true;
     this.ioTravel.belt = this.ioTravel.uv = 0;
     for (const item of this.sceneObjects.values()) {
@@ -1277,7 +1289,10 @@ export class Runtime {
         action.setJointAngles([0, 0, 0, 0, 0, 0]);
         action.setOpening(0.75);
       } else if (action instanceof Gantry) {
-        action.setX(0); action.setY(0); action.setOpening(0.5);
+        const feedback = item.instance.driven ? gantryPose : undefined;
+        action.setX(feedback?.x ?? 0);
+        action.setY(feedback?.y ?? 0);
+        action.setOpening(0.5);
       } else if (action instanceof VisionCamera) action.setFlash(false);
       else if (action instanceof Dispenser) {
         action.setDispensing(false);
@@ -1341,7 +1356,7 @@ export class Runtime {
     this.invalidate();
   }
 
-  private applyMonitorBlueprint(time: number): boolean {
+  private applyMonitorBlueprint(time: number, gantryPose?: GantryPose, infeed?: InfeedSignals): boolean {
     const data = this.handlers.readBlueprint?.();
     const program = data?.program;
     const run = data?.run;
@@ -1352,7 +1367,7 @@ export class Runtime {
         this.blueprintActive = false;
         this.lastBlueprintStepKey = "";
         this.blueprintRunner.clear();
-        this.restorePose();
+        this.restorePose(mode === "plc");
         this.updateMonitorStage(null);
         this.handlers.onBlueprintTelemetry?.(null);
       }
@@ -1375,7 +1390,9 @@ export class Runtime {
       uv: uvEntry?.action instanceof Conveyor ? { group: uvEntry.group, action: uvEntry.action } : undefined,
       glue: glueAction instanceof Dispenser ? glueAction : undefined,
       camera: cameraAction instanceof VisionCamera ? cameraAction : undefined,
-      gantry: gantryEntry?.action instanceof Gantry ? { group: gantryEntry.group, action: gantryEntry.action } : undefined,
+      gantry: gantryEntry?.action instanceof Gantry
+        ? { group: gantryEntry.group, action: gantryEntry.action, feedback: mode === "plc" ? gantryPose : undefined }
+        : undefined,
       pcb: pcb?.pcb ? { group: pcb.group, board: pcb.pcb, scale: pcb.instance.scale } : undefined,
       motion: this.workpieceMotion,
       compactLayout: this.compactLayout,
@@ -1384,6 +1401,7 @@ export class Runtime {
     const liveJoints = mode === "plc"
       ? (this.last?.source === "live" ? this.last.abb.joints : this.handlers.readAbbLive?.()?.joints)
       : undefined;
+    if (mode === "plc" && gantryPose) this.applyGantryFeedback(gantryPose, time);
     const telemetry = this.blueprintRunner.apply(
       scene,
       program,
@@ -1391,6 +1409,7 @@ export class Runtime {
       this.handlers.readConveyorDirections?.(),
       time,
       liveJoints,
+      infeed,
     );
     if (!telemetry) return false;
 
@@ -1398,7 +1417,8 @@ export class Runtime {
     this.blueprintActive = true;
 
     const stepKey = `${telemetry.mode}:${telemetry.state}:${telemetry.stepIndex}:${telemetry.waitingFor ?? ""}:${telemetry.activeSignals.join(",")}`;
-    if (!wasActive || telemetry.state === "running" || stepKey !== this.lastBlueprintStepKey) {
+    const infeedMoving = run.state !== "paused" && infeed && infeedRuns(infeed.requested, infeed.infeedArrived, infeed.uvArrived);
+    if (!wasActive || telemetry.state === "running" || infeedMoving || stepKey !== this.lastBlueprintStepKey) {
       this.invalidate();
       if (time - this.lastShadowAt >= 180) {
         this.renderer.shadowMap.needsUpdate = true;
@@ -1437,7 +1457,7 @@ export class Runtime {
     const abbLive = this.handlers.readAbbLive?.() ?? null;
     const robot = this.device("robot")?.action;
     if (!abbLive || !(robot instanceof Robot)) {
-      if (this.abbLiveActive) this.restorePose();
+      if (this.abbLiveActive) this.restorePose(true);
       return;
     }
     const target = abbLive.joints;
@@ -1485,16 +1505,40 @@ export class Runtime {
     this.abbLiveActive = true;
   }
 
-  private applyMonitorIo(time: number, opening?: number) {
-    const points = this.handlers.readIo();
+  private releaseGantryFeedback() {
+    if (!this.gantryFollower.reset()) return;
+    const gantry = this.device("gantry")?.action;
+    if (gantry instanceof Gantry) {
+      gantry.setX(0);
+      gantry.setY(0);
+      this.ioPoseDirty = true;
+      this.editorPoseChanged();
+    }
+  }
+
+  private applyGantryFeedback(pose: GantryPose, time: number) {
+    const gantry = this.device("gantry")?.action;
+    if (!(gantry instanceof Gantry)) return;
+    const movedX = pose.x !== undefined && gantry.setX(pose.x);
+    const movedY = pose.y !== undefined && gantry.setY(pose.y);
+    if (!movedX && !movedY) return;
+    if (time - this.lastShadowAt >= 180) {
+      this.renderer.shadowMap.needsUpdate = true;
+      this.lastShadowAt = time;
+    }
+    this.invalidate();
+  }
+
+  private applyMonitorIo(time: number, opening: number | undefined, debug: boolean,
+    points: readonly IoPointStatus[] | undefined, infeed: InfeedSignals) {
     const reset = this.ioPoseDirty;
     if (reset || points !== this.ioPoints) {
       const signals = new Map(points?.map(point => [point.action, point.active]));
       for (const action of this.ioActions.keys()) {
-        if (!signals.has(action)) this.setIoAction(action, undefined);
+        if (!signals.has(action)) this.setIoAction(action, undefined, debug);
       }
       for (const [action, active] of signals) {
-        if (reset || active !== this.ioActions.get(action)) this.setIoAction(action, active);
+        if (reset || active !== this.ioActions.get(action)) this.setIoAction(action, active, debug);
       }
       this.ioActions = signals;
       this.ioPoints = points;
@@ -1520,14 +1564,18 @@ export class Runtime {
     const elapsed = Math.min((time - this.ioTickAt) / 1000, .05);
     this.ioTickAt = time;
     if (!this.reducedMotion.matches) {
-      const infeedOn = Boolean(this.ioActions.get("infeed-belt"));
+      const infeedOn = infeedRuns(infeed.requested, infeed.infeedArrived, infeed.uvArrived);
       const uvOn = Boolean(this.ioActions.get("uv-belt"));
       const infeedSign = infeedNegativeAxis ? -1 : 1;
       const uvSign = uvReverse ? -1 : 1;
       const pcb = this.device("pcb");
-      if (belt instanceof Conveyor) belt.setGuideOpening(infeedOn ? .85 : 0);
+      if (belt instanceof Conveyor && (reset || this.ioInfeedRunning !== infeedOn)) {
+        this.ioInfeedRunning = infeedOn;
+        belt.setGuideOpening(infeedOn ? .85 : 0);
+        this.invalidate();
+      }
       if (infeedOn && belt instanceof Conveyor) {
-        const step = elapsed * .18 * infeedSign;
+        const step = elapsed * INFEED_SPEED * infeedSign;
         this.moveIoBelt("belt", step);
         if (pcb) {
           const stops: number[] = [];
@@ -1569,7 +1617,7 @@ export class Runtime {
     this.invalidate();
   }
 
-  private setIoAction(action: string, active: boolean | undefined) {
+  private setIoAction(action: string, active: boolean | undefined, debug: boolean) {
     switch (action) {
       case "infeed-sensor": {
         const belt = this.device("belt")?.action;
@@ -1601,6 +1649,7 @@ export class Runtime {
       case "gantry-gripper": {
         const gantry = this.device("gantry")?.action;
         if (gantry instanceof Gantry) {
+          if (action !== "gantry-gripper" && !debug) return;
           if (action === "gantry-x") gantry.setX(active ? PROCESS.gantry.dropX : 0);
           else if (action === "gantry-y") gantry.setY(active ? PROCESS.gantry.dropY : 0);
           else if (active === undefined) gantry.setOpening(.5);
@@ -1820,17 +1869,33 @@ export class Runtime {
       if (sourceChanged || frame.elapsed !== this.lastTime || frame.cycleId !== this.last?.cycleId ||
           (frame.source === "live" && frame.sequence !== this.last?.sequence)) this.apply(frame);
     } else if (this.last) {
+      const preserveGantryFeedback = monitor && !this.history && this.last.source === "live";
       this.last = null;
       this.lastTime = -1;
       this.traceKey = "";
       this.path.geometry.setDrawRange(0, 0);
-      this.restorePose();
+      this.restorePose(preserveGantryFeedback);
       this.updateMonitorStage(null);
     }
-    const monitorIo = monitor && frame?.source !== "simulation" && !this.applyMonitorBlueprint(time);
-    if (monitorIo) this.applyMonitorIo(time, frame ? frame.abb.opening : this.handlers.readAbbLive?.()?.opening);
+    const monitoring = monitor && frame?.source !== "simulation";
+    const debug = monitoring && Boolean(this.handlers.readBlueprint?.()?.ioDebugEnabled);
+    let gantryPose: GantryPose | undefined;
+    if (monitoring && !debug) {
+      const registers = this.history
+        ? (frame?.source === "live" ? frame.plc.registers : null)
+        : this.handlers.readPlcRegisters?.();
+      gantryPose = this.gantryFollower.update(registers, time, Boolean(this.history) || this.reducedMotion.matches);
+    } else this.releaseGantryFeedback();
+    let monitorIo = false;
+    if (monitoring) {
+      const points = this.handlers.readIo();
+      const infeed = readInfeedSignals(debug ? null : this.handlers.readPlcIo?.(), points, debug);
+      monitorIo = !this.applyMonitorBlueprint(time, gantryPose, debug ? undefined : infeed);
+      if (monitorIo) this.applyMonitorIo(time, frame ? frame.abb.opening : this.handlers.readAbbLive?.()?.opening, debug, points, infeed);
+    }
     if (monitorIo && !frame) this.applyLiveAbb(time);
     else if (this.abbLiveActive) this.clearLiveAbbTracking();
+    if (monitorIo && gantryPose) this.applyGantryFeedback(gantryPose, time);
     if (this.viewTransition) {
       const { start, duration } = this.viewTransition;
       this.applyViewTransition(this.reducedMotion.matches ? 1 : clamp((time - start) / duration));
