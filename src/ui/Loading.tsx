@@ -5,7 +5,7 @@ export function LoadingPanel({ message, scene = false }: { message: string; scen
   return (
     <Panel className={scene ? "world-message" : "page-loading"} role="status">
       <div className="ef-progress is-unknown loading-progress" aria-hidden="true">
-        <span className="ef-eyebrow slash">LOADING</span>
+        <span className="ef-eyebrow slash">加载中</span>
         <span className="ef-field">{message}</span>
         <i />
       </div>
@@ -33,7 +33,7 @@ export function MonitorLoading({ loaded, total, revealing, onDismissed }: {
       }}
     >
       <div className="monitor-loading-card">
-        <span className="ef-eyebrow slash">WORKCELL 3D / INITIALIZING</span>
+        <span className="ef-eyebrow slash">三维工作站初始化</span>
         <div className="monitor-loading-label">
           <span>加载 3D 模型</span>
           {total > 0 && (
@@ -50,7 +50,7 @@ export function MonitorLoading({ loaded, total, revealing, onDismissed }: {
           aria-valuenow={total > 0 ? Math.round(ratio * 100) : undefined}
           style={{ "--p": ratio } as CSSProperties}
         >
-          <span className="ef-eyebrow">ASSETS</span>
+          <span className="ef-eyebrow">模型进度</span>
           <span className="ef-field">{total > 0 ? `${percent}%` : "..."}</span>
           <i />
         </div>

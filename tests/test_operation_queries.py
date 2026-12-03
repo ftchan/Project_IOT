@@ -10,7 +10,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from server.reply_audio import ReplyAudio
-from server.operation import AbbObservation, PlcObservation, Workcell
+from server.operation import AbbObservation, PlcObservation, Workcell, start_signal
 from server.operation_archive import OperationArchive
 from server.operation_assistant import (
     OperationQuestion, ai_input, assistant_router, operation_text_prefix, requested_data, stream_operation_answer,
@@ -66,13 +66,18 @@ class OperationQueriesTest(TestCase):
     def test_workcell_records_without_a_websocket_and_requires_a_fresh_plc_context(self):
         test_path = self.archive.path.parent / "incoming.sqlite3"
         archive = OperationArchive(test_path)
+        self.addCleanup(archive.close)
         workcell = Workcell(self.archive.path.parent / "other.json", archive)
         with patch("server.operation.time.monotonic", return_value=100) as monotonic:
-            workcell.observe("abb", self.abb)
-            workcell.observe("plc", self.plc)
-            workcell.observe("abb", self.abb)
+            robot = self.abb.model_copy(update={"opMode": "AUTO"})
+            workcell.observe("abb", robot)
+            workcell.observe("plc", self.plc.model_copy(update={"io": {**self.plc.io, start_signal: 0}}))
+            workcell.observe("abb", robot)
+            self.assertEqual(read_operation(archive, workcell, "trajectory", OperationQuery())["rows"], [])
+            workcell.observe("plc", self.plc.model_copy(update={"io": {**self.plc.io, start_signal: 1}}))
+            workcell.observe("abb", robot)
             monotonic.return_value += 3
-            workcell.observe("abb", self.abb)
+            workcell.observe("abb", robot)
         self.assertEqual(len(read_operation(archive, workcell, "trajectory", OperationQuery())["rows"]), 1)
 
     def test_quality_query_projects_measured_fields_and_excludes_images_and_samples(self):

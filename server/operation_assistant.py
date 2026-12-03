@@ -526,7 +526,7 @@ def local_record_answer(data, sources, query):
             row = rows[-1]
             states = {"online": "在线", "waiting": "等待接入", "stale": "超时"}
             facts.append({"label": "最新设备状态", "value": "PLC " + states.get(row["plc"], row["plc"]) +
-                          "，ABB " + states.get(row["abb"], row["abb"])})
+                          "，机器人" + states.get(row["abb"], row["abb"])})
         else:
             latest = rows[-1]
             label = f'{latest["cycleId"]} · {labels[latest["stage"]]} · {latest["elapsedSeconds"]:g} s'

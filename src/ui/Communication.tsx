@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -49,16 +50,18 @@ const nodeCells = {
 } as const;
 type NodeId = keyof typeof nodeCells;
 
-const nodeWidth = 312;
-const nodeHeight = 176;
-const plcHeight = 418;
-const robotHeight = 376;
-const columnGap = 128;
-const rowGap = 70;
-const insetX = 32;
+const col0Width = 408;
+const nodeWidth = 304;
+const nodeHeight = 172;
+const plcHeight = 406;
+const robotHeight = 404;
+const columnGap = 160;
+const rowGap = 64;
+const insetX = 56;
 const insetY = 36;
-const boardWidth = nodeWidth * 4 + columnGap * 3 + insetX * 2;
-const boardHeight = nodeHeight + plcHeight + robotHeight + rowGap * 2 + insetY * 2;
+const insetBottom = 84;
+const boardWidth = col0Width + nodeWidth * 3 + columnGap * 3 + insetX * 2;
+const boardHeight = nodeHeight + plcHeight + robotHeight + rowGap * 2 + insetY + insetBottom;
 const defaultZoom = 0.8;
 const maxFitZoom = 0.92;
 const boardStyle = {
@@ -77,12 +80,15 @@ function computeFitZoom(viewportWidth: number, viewportHeight: number) {
   return clamp(Math.floor(Math.min(fitX, fitY, maxFitZoom) * 100) / 100, minZoom, maxFitZoom);
 }
 
-function nodePosition(id: NodeId) {
+function nodeRect(id: NodeId) {
   const [column, row] = nodeCells[id];
-  return {
-    x: insetX + column * (nodeWidth + columnGap),
-    y: insetY + row * (nodeHeight + rowGap) + (row === 2 ? plcHeight - nodeHeight : 0),
-  };
+  const width = column === 0 ? col0Width : nodeWidth;
+  const height = id === "plc" ? plcHeight : id === "robot" ? robotHeight : nodeHeight;
+  const x = column === 0
+    ? insetX
+    : insetX + col0Width + columnGap + (column - 1) * (nodeWidth + columnGap);
+  const y = insetY + row * (nodeHeight + rowGap) + (row === 2 ? plcHeight - nodeHeight : 0);
+  return { x, y, width, height };
 }
 
 const links = [
@@ -96,36 +102,40 @@ const links = [
 ] as const satisfies readonly (readonly [NodeId, NodeId, string])[];
 
 function linkGeometry(from: NodeId, to: NodeId) {
-  const source = nodePosition(from);
-  const target = nodePosition(to);
+  const source = nodeRect(from);
+  const target = nodeRect(to);
   if (source.x === target.x) {
-    const x = source.x + nodeWidth / 2;
-    const y = source.y + nodeHeight;
+    const x = source.x + source.width / 2;
+    const y = source.y + source.height;
     return {
       path: `M ${x} ${y} V ${target.y - 6}`,
-      x: x + 12,
-      y: y + rowGap / 2 + 4,
+      x: x + 10,
+      y: y + rowGap / 2,
       align: "start" as const,
+      placement: "right" as const,
     };
   }
-  const x = source.x + nodeWidth;
+  const x = source.x + source.width;
   const endX = target.x - 6;
-  const y = source.y + nodeHeight / 2 + (target.y > source.y ? 34 : 0);
+  const y = source.y + nodeHeight / 2 + (target.y > source.y ? 42 : 0);
   if (source.y === target.y) {
     return {
       path: `M ${x} ${y} H ${endX}`,
       x: x + columnGap / 2,
-      y: y - 12,
+      y: y - 8,
       align: "middle" as const,
+      placement: "above" as const,
     };
   }
-  const turnX = x + columnGap * 0.68;
-  const endY = target.y + nodeHeight / 2 + (target.y < source.y ? 34 : 0);
+  const goingUp = target.y < source.y;
+  const turnX = x + columnGap * (goingUp ? 0.78 : 0.65);
+  const endY = target.y + nodeHeight / 2 + (goingUp ? 40 : 0);
   return {
     path: `M ${x} ${y} H ${turnX} V ${endY} H ${endX}`,
     x: (x + turnX) / 2,
-    y: y - 12,
+    y: goingUp ? y - 8 : y + 8,
     align: "middle" as const,
+    placement: goingUp ? ("above" as const) : ("below" as const),
   };
 }
 
@@ -209,7 +219,7 @@ export function Communication({
     setZoom(fitted);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const canvas = viewport.current;
     if (!canvas) return;
     fitView();
@@ -225,6 +235,8 @@ export function Communication({
     if (!canvas) return;
     const wheel = (event: WheelEvent) => {
       if (!event.deltaY || event.shiftKey) return;
+      const scrollBox = (event.target as Element | null)?.closest?.(".plc-io-scroll");
+      if (scrollBox && scrollBox.scrollHeight > scrollBox.clientHeight + 1) return;
       event.preventDefault();
       const area = canvas.getBoundingClientRect();
       const unit =
@@ -273,6 +285,10 @@ export function Communication({
     // Touch panning uses the browser's native scrolling.
     if (!event.isPrimary || event.button !== 0 || event.pointerType === "touch")
       return;
+    const target = event.target as Element | null;
+    if (target?.closest?.("button, a, summary, input, select")) return;
+    const scrollBox = target?.closest?.(".plc-io-scroll");
+    if (scrollBox && scrollBox.scrollHeight > scrollBox.clientHeight + 1) return;
     event.preventDefault();
     canvas.focus({ preventScroll: true });
     canvas.setPointerCapture(event.pointerId);
@@ -368,7 +384,7 @@ export function Communication({
       id: "robot",
       layer: "现场设备",
       icon: Bot,
-      title: "ABB IRB120",
+      title: "六轴机器人",
       tech: "Robot Web Services",
       status: deviceLabels[workcell?.abb ?? "waiting"],
       tone: workcell?.abb === "online" ? "ok" : workcell?.abb === "stale" ? "review" : "neutral",
@@ -441,7 +457,7 @@ export function Communication({
             <details className="network-timing"><summary>断流实测</summary><div>
               {(["plc", "abb"] as const).map(device => {
                 const event = workcell?.interruptions?.[device];
-                return <p key={device}><strong>{device.toUpperCase()}</strong> · {event
+                return <p key={device}><strong>{device === "plc" ? "PLC" : "机器人"}</strong> · {event
                   ? <>末次上报 {new Date(event.lastPacketAtMs).toLocaleTimeString("zh-CN")} ·
                     {event.delayMs === null ? " 未观测到失效时刻" : " 首次判超时 " + (event.delayMs / 1000).toFixed(3) + " s"} ·
                     {event.recoveredAtMs === null ? " 等待恢复" : " 恢复于 " + new Date(event.recoveredAtMs).toLocaleTimeString("zh-CN")}</>
@@ -487,6 +503,7 @@ export function Communication({
                   className="network-links"
                   width={boardWidth}
                   height={boardHeight}
+                  viewBox={`0 0 ${boardWidth} ${boardHeight}`}
                   role="img"
                   aria-label="数据流向"
                 >
@@ -514,7 +531,7 @@ export function Communication({
                       />
                     </marker>
                   </defs>
-                  {links.map(([from, to, label]) => {
+                  {links.map(([from, to]) => {
                     const shape = linkGeometry(from, to);
                     return (
                       <g key={from + "-" + to}>
@@ -527,30 +544,37 @@ export function Communication({
                           d={shape.path}
                           markerEnd={`url(#${arrowId})`}
                         />
-                        <text
-                          className="network-link-label"
-                          x={shape.x}
-                          y={shape.y}
-                          textAnchor={shape.align}
-                        >
-                          {label}
-                        </text>
                       </g>
                     );
                   })}
                 </svg>
+                {links.map(([from, to, label]) => {
+                  const shape = linkGeometry(from, to);
+                  return (
+                    <span
+                      key={`label-${from}-${to}`}
+                      className="network-link-label"
+                      data-placement={shape.placement}
+                      aria-hidden="true"
+                      style={{ left: shape.x, top: shape.y }}
+                    >
+                      {label}
+                    </span>
+                  );
+                })}
                 {modules.map(({ id, layer, icon: Icon, title, tech, status, tone, check }) => {
-                  const { x, y } = nodePosition(id);
+                  const rect = nodeRect(id);
+                  const ioCard = id === "plc" || id === "robot";
                   return (
                     <Panel
-                      className={id === "plc" || id === "robot" ? "network-node network-plc" : "network-node"}
+                      className={ioCard ? "network-node network-plc" : "network-node"}
                       data-tone={tone}
                       key={id}
                       style={{
-                        left: x,
-                        top: y,
-                        width: nodeWidth,
-                        minHeight: id === "plc" ? plcHeight : id === "robot" ? robotHeight : nodeHeight,
+                        left: rect.x,
+                        top: rect.y,
+                        width: rect.width,
+                        height: rect.height,
                       }}
                     >
                       <div className="network-node-head">
@@ -561,18 +585,25 @@ export function Communication({
                           <span className="network-node-layer">{layer}</span>
                           <h2>{title}</h2>
                         </div>
-                      </div>
-                      <p>{tech}</p>
-                      <div className="network-status">
-                        <StatusBadge tone={tone}>
-                          {status}
-                        </StatusBadge>
-                        {check?.duration !== undefined && (
-                          <span className="network-latency" title="浏览器到接口的请求耗时">
-                            {check.duration} ms
-                          </span>
+                        {ioCard && (
+                          <div className="network-node-head-status">
+                            <StatusBadge tone={tone}>{status}</StatusBadge>
+                          </div>
                         )}
                       </div>
+                      <p className="network-node-tech">{tech}</p>
+                      {!ioCard && (
+                        <div className="network-status">
+                          <StatusBadge tone={tone}>
+                            {status}
+                          </StatusBadge>
+                          {check?.duration !== undefined && (
+                            <span className="network-latency" title="浏览器到接口的请求耗时">
+                              {check.duration} ms
+                            </span>
+                          )}
+                        </div>
+                      )}
                       {id === "plc" && <PlcPoints plan={plan} feed={feed} paused={workcell?.ioDebugEnabled ?? false} />}
                       {id === "robot" && <RobotIoPoints feed={feed} />}
                     </Panel>

@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
 from iot_program.collect_workcell import base_transform, run
+from server.operation import production_run_header
 
 
 @contextmanager
@@ -18,10 +19,12 @@ def http_fixture(respond):
     class Handler(BaseHTTPRequestHandler):
         def dispatch(self):
             size = int(self.headers.get("Content-Length", 0))
-            status, value = respond(self.command, self.path, self.rfile.read(size))
+            status, value, *response_headers = respond(self.command, self.path, self.rfile.read(size), self.headers)
             body = value if isinstance(value, bytes) else json.dumps(value).encode()
             self.send_response(status)
             self.send_header("Content-Length", str(len(body)))
+            for name, value in (response_headers[0] if response_headers else {}).items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(body)
 
@@ -63,11 +66,18 @@ class CollectorTests(unittest.TestCase):
         calls = []
         failed = True
 
-        def fixture(method, path, body):
+        def fixture(method, path, body, headers):
             if method == "GET":
+                if path.endswith("/live/access"):
+                    return 200, {"enabled": True, "token": "a" * 32}
                 return 200, envelope
-            calls.append((path.rsplit("/", 1)[1], json.loads(body)))
-            return (503 if failed and path.endswith("stage-events") else 204), b""
+            route = urlsplit(path)
+            calls.append((route.path.rsplit("/", 1)[1], json.loads(body)))
+            if route.path.endswith("/plc"):
+                self.assertEqual(parse_qs(route.query), {"access": ["a" * 32]})
+                return 204, b"", {production_run_header: "auto-1"}
+            self.assertEqual(headers.get(production_run_header), "auto-1")
+            return (503 if failed else 204), b""
 
         with http_fixture(fixture) as port:
             args = SimpleNamespace(device="plc", url=f"http://127.0.0.1:{port}/source", queue=self.root / "queue.db",
@@ -89,8 +99,10 @@ class CollectorTests(unittest.TestCase):
         payloads = []
         pointer_available = True
 
-        def fixture(method, path, body):
+        def fixture(method, path, body, headers):
             route = urlsplit(path)
+            if route.path.endswith("/live/access"):
+                return 200, {"enabled": True, "token": "b" * 32}
             if method == "POST":
                 payloads.append(json.loads(body))
                 return 204, b""
@@ -123,3 +135,52 @@ class CollectorTests(unittest.TestCase):
         matrix.write_text(json.dumps({"rotation": [[-1, 0, 0], [0, 1, 0], [0, 0, 1]], "translationM": [0, 0, 0]}))
         with self.assertRaisesRegex(ValueError, "右手"):
             base_transform(matrix)
+
+    def test_debug_pauses_external_collectors_before_device_access(self):
+        requests = []
+
+        def fixture(method, path, body, headers):
+            requests.append((method, path))
+            return 200, {"enabled": False, "token": None}
+
+        with http_fixture(fixture) as port:
+            for device in ("abb", "plc"):
+                run(SimpleNamespace(device=device, url=f"http://127.0.0.1:{port}/source", port=port,
+                                    once=True, interval=0.1, queue=self.root / "paused.db"))
+        self.assertEqual(requests, [("GET", "/api/v1/lines/cell-01/live/access")] * 2)
+
+    def test_manual_sample_keeps_telemetry_and_expired_events_are_not_rebound(self):
+        envelope = {"sampledAt": datetime.now(timezone.utc).isoformat(), "observation": {
+            "running": True, "cycleId": "QA", "stage": "dispense", "elapsed": 10, "io": {"I0.2": 1}},
+            "stageEvents": [{"cycleId": "QA", "stage": "dispense", "phase": "start", "elapsedSeconds": 10}]}
+        calls = []
+        active_run = None
+
+        def fixture(method, path, body, headers):
+            route = urlsplit(path).path.rsplit("/", 1)[1]
+            if method == "GET":
+                return (200, {"enabled": True, "token": "a" * 32}) if route == "access" else (200, envelope)
+            event_run = headers.get(production_run_header)
+            calls.append((route, event_run))
+            if route == "plc":
+                return 204, b"", {production_run_header: active_run} if active_run else {}
+            return (503 if event_run == active_run else 412), b""
+
+        with http_fixture(fixture) as port:
+            args = SimpleNamespace(device="plc", url=f"http://127.0.0.1:{port}/source", queue=self.root / "queue.db",
+                                   port=port, once=True, interval=0.1)
+            run(args)
+            self.assertEqual(calls, [("plc", None)])
+            active_run = "auto-1"
+            run(args)  # The same manual sample is never resent as production.
+            self.assertEqual(calls, [("plc", None)])
+
+            envelope["sampledAt"] = datetime.now(timezone.utc).isoformat()
+            envelope["stageEvents"][0]["elapsedSeconds"] = 11
+            with self.assertRaisesRegex(RuntimeError, "重试"):
+                run(args)
+            active_run = "auto-2"
+            run(args)
+            run(args)
+            self.assertEqual(calls, [("plc", None), ("plc", None),
+                                     ("stage-events", "auto-1"), ("stage-events", "auto-1")])

@@ -82,6 +82,7 @@ export interface CaptureContext {
   mode: "bound" | "standalone" | "unavailable";
   cycleId: string | null;
   token: string | null;
+  triggerId?: string | null;
   reason?: string;
 }
 
@@ -120,7 +121,8 @@ export const visionApi = {
   session: (id: string, signal?: AbortSignal) => request<VisionSession>("/sessions/" + encodeURIComponent(id), { signal }),
   samples: () => request<VisionSession>("/sample-pair", { method: "POST" }),
   captureContext: (signal?: AbortSignal) => request<CaptureContext>("/capture-context", { signal }),
-  cameraCapture: (image: Blob, binding: string, requestId: string) => request<VisionSession>("/camera-capture?" + new URLSearchParams({ binding, requestId }), {
+  cameraCapture: (image: Blob, binding: string, requestId: string, triggerId?: string | null) => request<VisionSession>(
+    "/camera-capture?" + new URLSearchParams(triggerId ? { binding, triggerId } : { binding, requestId }), {
     method: "POST", headers: { "Content-Type": image.type || "image/jpeg" }, body: image,
   }),
   create: (source: "camera" | "files", workpiece: string) => request<VisionSession>("/sessions", {

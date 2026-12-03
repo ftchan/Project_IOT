@@ -1,5 +1,8 @@
-"""Live PLC/ABB observations and I/O bindings for the monitor."""
+"""Live PLC and robot observations and I/O bindings for the monitor."""
 
+from contextlib import contextmanager
+from copy import deepcopy
+from collections import deque
 import json
 import logging
 import os
@@ -13,15 +16,26 @@ from typing import Annotated, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StrictBool, StrictInt, field_validator, model_validator
+from .workcell_stages import infer_stage
 
 PROCESS = json.loads((Path(__file__).resolve().parents[1] / "shared/process.json").read_text(encoding="utf-8"))
 stages = {step["id"]: index for index, step in enumerate(PROCESS["steps"])}
 io_actions = {action["id"] for action in PROCESS["ioActions"]}
 conveyor_arrival = PROCESS["conveyorArrival"]
+vision_signals = PROCESS["visionSignals"]
+start_signal = PROCESS["startSignal"]
+production_run_header = "X-Production-Run"
+wait_for_simulated_start = f"等待模拟 PLC {start_signal} 启动信号"
+vision_route = "abb_route_after_inspection"
+post_inspection_steps = {
+    "uv_convey_and_cure", "uv_convey_to_infrared", "gantry_pick_pcb", "gantry_place_finished",
+}
 address_pattern = re.compile(r"[IQ]\d{1,5}\.[0-7]")
 plc_signal_pattern = re.compile(r"[IQMV]\d{1,5}\.[0-7]")
 plc_register_pattern = re.compile(r"[MV][BWD]\d{1,5}")
 robot_signal_pattern = re.compile(r"D[IO]\d{1,3}_\d{1,2}")
+robot_io_points = json.loads((Path(__file__).resolve().parents[1] / "shared/robot-io-map.json").read_text(encoding="utf-8"))
+robot_io_aliases = {point["alias"]: point["address"] for point in robot_io_points if "alias" in point}
 sample_timeout = 2.5
 Signal = StrictBool | Annotated[StrictInt, Field(ge=0, le=1)]
 ConveyorDirection = Literal["forward", "reverse"]
@@ -39,7 +53,7 @@ class Mapping(BaseModel):
 
     stage: str
     input: str = Field(pattern=r"^(?:[IM]\d{1,5}\.[0-7])?$")
-    output: str = Field(pattern=r"^(?:Q\d{1,5}\.[0-7])?$")
+    output: str = Field(pattern=r"^(?:Q\d{1,5}\.[0-7]|DO\d{1,3}_\d{1,2})?$")
 
     @field_validator("stage")
     @classmethod
@@ -59,7 +73,7 @@ class PlanRequest(BaseModel):
 class IoPoint(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    address: str = Field(pattern=r"^[IQ]\d{1,5}\.[0-7]$")
+    address: str = Field(pattern=r"^(?:[IQM]\d{1,5}\.[0-7]|D[IO]\d{1,3}_\d{1,2})$")
     action: str
 
     @field_validator("address")
@@ -114,7 +128,14 @@ class BlueprintStepModel(BaseModel):
     address: str | None = Field(default=None, max_length=32)
     inputAddress: str | None = Field(default=None, max_length=32)
     outputAddress: str | None = Field(default=None, max_length=32)
+    feedbackAddresses: list[Annotated[str, Field(max_length=32)]] | None = Field(default=None, max_length=12)
+    inspectionMode: Literal["ok", "ng", "io"] | None = None
     target: str | None = Field(default=None, max_length=64)
+
+    @field_validator("label")
+    @classmethod
+    def update_robot_label(cls, label):
+        return re.sub(r"(?<![a-z0-9])ABB(?![a-z0-9])\s*", "机器人", label, flags=re.IGNORECASE)
 
     @model_validator(mode="after")
     def update_conveyor_arrival(self):
@@ -152,8 +173,131 @@ class BlueprintRunRequest(BaseModel):
 
 class WorkcellSettings(PlanRequest):
     ioPoints: list[IoPoint] = Field(default_factory=list, max_length=len(io_actions))
+    blueprintIoPoints: list[IoPoint] = Field(default_factory=list, max_length=len(io_actions))
     conveyorDirections: ConveyorDirections = Field(default_factory=ConveyorDirections)
+    blueprintDirections: ConveyorDirections = Field(default_factory=ConveyorDirections)
     blueprint: BlueprintProgramModel | None = None
+    liveBlueprint: BlueprintProgramModel | None = None
+    ioDebugEnabled: StrictBool = False
+
+
+def upgrade_simulation_blueprint(program):
+    if not program:
+        return program
+    steps = program["steps"]
+    workspace = program.get("workspace") or {}
+    serialized = workspace.get("blocks")
+    roots = serialized.get("blocks") if isinstance(serialized, dict) else None
+    root = roots[0] if isinstance(roots, list) and len(roots) == 1 else None
+    next_link = root.get("next") if isinstance(root, dict) else None
+    first_block = next_link.get("block") if isinstance(next_link, dict) else None
+    standard_ids = ("step-infeed", "step-dispense", "step-inspect", "step-uv-place",
+                    "step-uv-cure", "step-uv-sensor", "step-gantry-pick", "step-gantry-drop")
+    add_ready = (isinstance(first_block, dict) and first_block.get("id") == standard_ids[0] and
+                 root.get("type") == "workcell_start" and tuple(step.get("blockId") for step in steps) == standard_ids)
+    single_board = False
+    if isinstance(first_block, dict) and root.get("type") == "workcell_start":
+        expected_ids = (PROCESS["blueprintAutoReady"]["blockId"], *standard_ids)
+        standard_ready = (first_block.get("id") == expected_ids[0] and isinstance(first_block.get("next"), dict)
+                          and tuple(step.get("blockId") for step in steps) == expected_ids)
+        if add_ready or standard_ready:
+            route = next((step for step in steps if step.get("blockId") == "step-uv-place"), {})
+            single_board = route.get("kind") in ("abb_place_to_uv", vision_route) and route.get("inspectionMode") in (None, "ok")
+    legacy_route = any(step["kind"] == "abb_place_to_uv" for step in steps)
+    old_route_labels = ("质检分流 · OK 上 UV / NG 进废料盒", "质检分流 · OK 直送 UV 灯下 / NG 进废料盒",
+                        "质检分流 · OK 直送 UV 灯下 / NG 放到废料区台面")
+    old_cure_label = "UV 传送带送至固化灯下光固化"
+    old_uv_steps = any(
+        (step["kind"] == vision_route and step["label"] in old_route_labels) or
+        (step["kind"] == "uv_convey_and_cure" and step["label"] == old_cure_label)
+        for step in steps
+    )
+    if not add_ready and not legacy_route and not old_uv_steps and not single_board:
+        return program
+    program = deepcopy(program)
+    feedback = PROCESS["blueprintFeedback"]
+    uv = PROCESS["blueprintUv"]
+    for step in program["steps"]:
+        if step["kind"] == "abb_place_to_uv":
+            step.update(kind=vision_route, label=uv["routeLabel"], inspectionMode="ok")
+            if step.get("duration") == 3.4:
+                step["duration"] = uv["routeDuration"]
+        elif step["kind"] == vision_route and step["label"] in old_route_labels:
+            step["label"] = uv["routeLabel"]
+            if step.get("duration") in (3.4, uv["routeDuration"]):
+                step["duration"] = uv["rejectDuration"] if step.get("inspectionMode") == "ng" else uv["routeDuration"]
+        elif step["kind"] == "uv_convey_and_cure" and step["label"] == old_cure_label:
+            step["label"] = uv["cureLabel"]
+            step["duration"] = max(1.0, round(step["duration"] - 1.6, 3))
+            step["feedbackAddresses"] = [point for point in step.get("feedbackAddresses") or ()
+                                         if point not in ("Q8.7", "M12.1")]
+        elif step["kind"] == "abb_inspect_camera":
+            step["inputAddress"] = step.get("inputAddress") or "M10.7"
+            step["label"] = "机器人送板到相机补光拍照"
+        if step["kind"] in feedback:
+            step["feedbackAddresses"] = list(dict.fromkeys(
+                (step.get("feedbackAddresses") or []) + feedback[step["kind"]]
+            ))[:12]
+        if step["kind"] == "abb_pick_and_dispense" and step.get("outputAddress") in (None, "Q1.6"):
+            step["outputAddress"] = "DO10_3"
+
+    def upgrade_blocks(value):
+        if isinstance(value, dict):
+            if value.get("type") == "step_abb_place_to_uv":
+                value["type"] = "step_abb_route_after_inspection"
+                value.setdefault("fields", {}).setdefault("RESULT", "ok")
+            if value.get("type") == "step_abb_pick_and_dispense":
+                fields = value.setdefault("fields", {})
+                if fields.get("OUT") in (None, "Q1.6"):
+                    fields["OUT"] = "DO10_3"
+            for child in value.values():
+                upgrade_blocks(child)
+        elif isinstance(value, list):
+            for child in value:
+                upgrade_blocks(child)
+
+    if legacy_route:
+        upgrade_blocks(program.get("workspace"))
+    if add_ready:
+        ready = PROCESS["blueprintAutoReady"]
+        root = program["workspace"]["blocks"]["blocks"][0]
+        root["next"] = {"block": {"type": "step_automatic_ready", "id": ready["blockId"], "next": root["next"]}}
+        program["steps"].insert(0, {**ready, "id": ready["blockId"], "kind": "automatic_ready", "stage": "infeed",
+                                    "feedbackAddresses": feedback["automatic_ready"]})
+    if single_board:
+        root = program["workspace"]["blocks"]["blocks"][0]
+        ready = root["next"]["block"]
+        board_start = ready["next"]
+        link = board_start
+        ng_blocks = []
+        for block_id in standard_ids[:4]:
+            block = link.get("block", {})
+            if not isinstance(block, dict) or block.get("id") != block_id or not isinstance(block.get("next"), dict):
+                return program
+            ng_blocks.append({**block, "id": block_id + "-ng"})
+            link = block["next"]
+        ng_blocks[-1]["fields"] = {**ng_blocks[-1].get("fields", {}), "RESULT": "ng"}
+        for block in reversed(ng_blocks):
+            board_start = {"block": {**block, "next": board_start}}
+        ready["next"] = board_start
+        ng_steps = [{**step, "id": step["blockId"] + "-ng", "blockId": step["blockId"] + "-ng"}
+                    for step in program["steps"][1:5]]
+        ng_steps[-1]["inspectionMode"] = "ng"
+        if ng_steps[-1].get("duration") == uv["routeDuration"]:
+            ng_steps[-1]["duration"] = uv["rejectDuration"]
+        program["steps"][1:1] = ng_steps
+    return program
+
+
+def add_vision_simulation_points(points):
+    points = list(points)
+    actions = {point.action for point in points}
+    addresses = {point.address for point in points}
+    for key in ("done", "ok", "ng"):
+        action, address = f"vision-{key}", vision_signals[key]
+        if action not in actions and address not in addresses:
+            points.append(IoPoint(address=address, action=action))
+    return points
 
 
 class PlcObservation(BaseModel):
@@ -211,6 +355,19 @@ class AbbSignal(BaseModel):
     category: str = Field(default="", max_length=80)
 
 
+def robot_io_from_signals(signals, explicit=None):
+    bits = dict(explicit or {})
+    for signal in signals:
+        name = signal.name.strip().upper()
+        if robot_signal_pattern.fullmatch(name) and name.startswith(signal.type) and len(bits) < 128:
+            bits.setdefault(name, int(bool(signal.value)))
+    for signal in signals:
+        address = robot_io_aliases.get(signal.name.strip().lower())
+        if address and address.startswith(signal.type) and signal.type in ("DI", "DO") and len(bits) < 128:
+            bits.setdefault(address, int(bool(signal.value)))
+    return bits
+
+
 class AbbProgramSource(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -227,6 +384,7 @@ class AbbObservation(BaseModel):
     running: StrictBool
     joints: list[FiniteFloat] = Field(min_length=6, max_length=6)
     tcpM: list[FiniteFloat] = Field(min_length=3, max_length=3)
+    tcpValid: StrictBool | None = None
     io: dict[str, Signal] | None = Field(default=None, max_length=128)
     signals: list[AbbSignal] | None = Field(default=None, max_length=512)
     opMode: str | None = Field(default=None, max_length=32)
@@ -257,6 +415,12 @@ class AbbObservation(BaseModel):
             result[address] = value
         return result
 
+    @model_validator(mode="after")
+    def fill_robot_io_aliases(self):
+        if self.signals:
+            self.io = robot_io_from_signals(self.signals, self.io) or None
+        return self
+
 
 def device_state(observation, now):
     if observation is None:
@@ -274,12 +438,24 @@ class Workcell:
         self.last_packet_ms = {}
         self.interruptions = {}
         self.inspection_token = None
+        self.live_capture_id = None
+        self._camera_signal = False
+        self._quality_events = {}
+        self._simulated_inspections = deque(maxlen=32)
         self.sequence = 0
-        self.io_debug_enabled = False
+        self._live_access_token = uuid4().hex
+        self._live_start_level = None
+        self._live_start_latched = False
+        self._production_run = None
+        self._production_started_ms = None
+        self._automatic_archiving = False
         self.overrides = {}
         self.blueprint_run_state = "idle"
         self.blueprint_run_id = 0
         self.blueprint_started_at = 0.0
+        self.blueprint_vision_decisions = {}
+        self.blueprint_captured_steps = set()
+        self.blueprint_waiting_for = None
         self.blueprint_elapsed = 0.0
         self.blueprint_loop = False
         self.blueprint_speed = 1.0
@@ -299,8 +475,30 @@ class Workcell:
             saved = json.loads(self.path.read_bytes())
         except FileNotFoundError:
             saved = {}
+        saved.pop("qualityAnnouncement", None)
+        saved.setdefault("blueprintIoPoints", [dict(point) for point in saved.get("ioPoints", [])])
+        saved.setdefault("blueprintDirections", saved.get("conveyorDirections", {}))
+        saved.setdefault("liveBlueprint", saved.get("blueprint"))
+        saved["blueprint"] = upgrade_simulation_blueprint(saved.get("blueprint"))
+        replacements = {("Q1.6", "dispense-needle"): "DO10_3", ("Q12.4", "robot-gripper"): "DO10_4"}
+        for field in ("ioPoints", "blueprintIoPoints"):
+            points = saved.get(field, [])
+            assigned = {point["address"] for point in points}
+            for point in points:
+                corrected = replacements.get((point["address"], point["action"]))
+                if corrected and corrected not in assigned:
+                    point["address"] = corrected
+        for entry in saved.get("plan", []):
+            if entry["stage"] == "dispense" and entry["output"] == "Q1.6":
+                entry["output"] = "DO10_3"
+            if entry["stage"] == "inspect" and entry["input"] == "I1.4" and entry["output"] == "Q1.5":
+                entry["input"] = "M10.7"
         # Earlier versions stored a selectable mode alongside the bindings.
         self.settings = WorkcellSettings.model_validate({**saved, "mode": "live"})
+        if self.settings.blueprint:
+            self.settings = self.settings.model_copy(update={
+                "blueprintIoPoints": add_vision_simulation_points(self.settings.blueprintIoPoints),
+            })
 
     def _save(self, settings):
         if settings == self.settings:
@@ -322,29 +520,104 @@ class Workcell:
                 self._save(self.settings.model_copy(update={"plan": request.plan}))
             return self._status(time.monotonic())
 
-    def add_io_point(self, point):
+    @property
+    def io_debug_enabled(self):
+        return self.settings.ioDebugEnabled
+
+    def live_access_token(self):
         with self.lock:
-            points = self.settings.ioPoints
+            return None if self.io_debug_enabled else self._live_access_token
+
+    def live_access(self):
+        with self.lock:
+            enabled = not self.io_debug_enabled
+            return {
+                "enabled": enabled,
+                "token": self._live_access_token if enabled else None,
+                "productionRun": self._production_run if self._automatic_active(time.monotonic()) else None,
+            }
+
+    @contextmanager
+    def production_event_access(self, run):
+        with self.lock:
+            yield bool(run and run == self._production_run and self._automatic_active(time.monotonic()))
+
+    def add_io_point(self, point, scope="live"):
+        with self.lock:
+            if point.action == "workcell-start" or (scope == "blueprint" and point.address == start_signal):
+                raise ValueError(f"{start_signal} 已固定为 PLC 启动信号。")
+            if scope == "live" and point.address == "Q1.6" and point.action == "dispense-needle":
+                raise ValueError("Q1.6 是胶筒固定夹爪。喷胶输出为机器人 DO10_3。")
+            field = "blueprintIoPoints" if scope == "blueprint" else "ioPoints"
+            points = getattr(self.settings, field)
             if point in points:
                 return
             if any(entry.address == point.address for entry in points):
                 raise ValueError("该 IO 地址已绑定全景动作。")
             if any(entry.action == point.action for entry in points):
                 raise ValueError("该全景动作已绑定其他 IO 点。")
-            self._save(self.settings.model_copy(update={"ioPoints": [*points, point]}))
+            self._save(self.settings.model_copy(update={field: [*points, point]}))
 
     def set_io_debug(self, enabled):
         with self.lock:
-            if self.io_debug_enabled != enabled:
-                self.io_debug_enabled = enabled
-                self.inspection_token = None
-                self.overrides.clear()
-                if not enabled and self.blueprint_run_state != "idle":
-                    self.blueprint_run_state = "idle"
-                    self.blueprint_elapsed = 0.0
-                    self.blueprint_run_id += 1
+            if self.io_debug_enabled == enabled:
+                return False
+            self._save(self.settings.model_copy(update={"ioDebugEnabled": enabled}))
+            self._stop_automatic_archive()
+            self._live_access_token = uuid4().hex
+            self._live_start_level = None
+            self._live_start_latched = False
+            self._production_run = None
+            self._production_started_ms = None
+            self._reset_plc_blueprint()
+            self.plc = self.abb = None
+            self.plc_last_io = {}
+            self.abb_last_io = {}
+            self.abb_program = None
+            self.last_packet_ms.clear()
+            self.interruptions.clear()
+            self.live_capture_id = None
+            self._camera_signal = False
+            self.inspection_token = None
+            self.overrides.clear()
+            if self.blueprint_run_state != "idle":
+                self.blueprint_run_state = "idle"
+                self._reset_simulation_progress(time.monotonic())
+                self.blueprint_run_id += 1
+            self.sequence += 1
+            return True
 
-    def set_conveyor_directions(self, request):
+    def reserve_quality_announcement(self, inspection_id):
+        with self.lock:
+            if inspection_id in self._quality_events:
+                return False
+            if len(self._quality_events) >= 24:
+                del self._quality_events[next(iter(self._quality_events))]
+            self._quality_events[inspection_id] = None
+            return True
+
+    def publish_quality_announcement(self, event):
+        with self.lock:
+            if event["id"] in self._quality_events:
+                self._quality_events[event["id"]] = event
+
+    def take_simulated_inspections(self):
+        with self.lock:
+            if self.io_debug_enabled:
+                self._blueprint_current_elapsed(time.monotonic())
+            captures = list(self._simulated_inspections)
+            self._simulated_inspections.clear()
+            return captures
+
+    def _queue_simulated_capture(self, index, decision):
+        if index not in self.blueprint_captured_steps:
+            self.blueprint_captured_steps.add(index)
+            self._simulated_inspections.append({
+                "board": f"仿真 {self.blueprint_run_id} · {len(self.blueprint_captured_steps)}",
+                "decision": decision, "capturedMs": round(time.time() * 1000),
+            })
+
+    def set_conveyor_directions(self, request, scope="live"):
         with self.lock:
             updates = {
                 key: value
@@ -352,29 +625,60 @@ class Workcell:
                 if value is not None
             }
             if updates:
-                directions = self.settings.conveyorDirections.model_copy(update=updates)
-                self._save(self.settings.model_copy(update={"conveyorDirections": directions}))
+                field = "blueprintDirections" if scope == "blueprint" else "conveyorDirections"
+                directions = getattr(self.settings, field).model_copy(update=updates)
+                self._save(self.settings.model_copy(update={field: directions}))
             return self._status(time.monotonic())
 
     def set_io_override(self, address, value):
         with self.lock:
             if not self.io_debug_enabled:
                 raise ValueError("请先开启 IO调试。")
-            if not any(point.address == address for point in self.settings.ioPoints):
+            if address == start_signal:
+                self._set_simulated_start(value, time.monotonic())
+                return
+            if not any(point.address == address for point in self.settings.blueprintIoPoints):
                 raise KeyError(address)
+            now = time.monotonic()
+            self._blueprint_current_elapsed(now)
             if value is None:
                 self.overrides.pop(address, None)
             else:
                 self.overrides[address] = value
+            self._blueprint_current_elapsed(now)
 
-    def remove_io_point(self, address):
+    def _set_simulated_start(self, value, now):
+        rising = bool(value) and not self.overrides.get(start_signal)
+        if value is None:
+            self.overrides.pop(start_signal, None)
+        else:
+            self.overrides[start_signal] = value
+        if rising and self.blueprint_run_state == "waiting":
+            self._reset_simulation_progress(now)
+            self.blueprint_run_state = "running"
+
+    def pulse_simulated_start(self):
         with self.lock:
-            points = [point for point in self.settings.ioPoints if point.address != address]
-            self._save(self.settings.model_copy(update={"ioPoints": points}))
-            self.overrides.pop(address, None)
+            if not self.io_debug_enabled or self.blueprint_run_state != "waiting":
+                raise ValueError(f"请先准备运行蓝图，再触发模拟 PLC {start_signal}。")
+            now = time.monotonic()
+            self._set_simulated_start(False, now)
+            self._set_simulated_start(True, now)
+            self._set_simulated_start(False, now)
+            return self._status(now)
 
-    def _blueprint_total_duration(self):
-        blueprint = self.settings.blueprint
+    def remove_io_point(self, address, scope="live"):
+        with self.lock:
+            if scope == "blueprint" and address == start_signal:
+                return
+            field = "blueprintIoPoints" if scope == "blueprint" else "ioPoints"
+            points = [point for point in getattr(self.settings, field) if point.address != address]
+            self._save(self.settings.model_copy(update={field: points}))
+            if scope == "blueprint":
+                self.overrides.pop(address, None)
+
+    def _blueprint_total_duration(self, live=False):
+        blueprint = self.settings.liveBlueprint if live else self.settings.blueprint
         if not blueprint or not blueprint.steps:
             return 0.0
         return sum(max(0.2, float(step.duration)) for step in blueprint.steps)
@@ -385,14 +689,127 @@ class Workcell:
             return 0.0
         if self.blueprint_run_state != "running":
             return min(total, max(0.0, self.blueprint_elapsed))
-        elapsed = self.blueprint_elapsed + max(0.0, now - self.blueprint_started_at) * self.blueprint_speed
-        if self.blueprint_loop:
-            return elapsed % total
+        start = self.blueprint_elapsed
+        elapsed = start + max(0.0, now - self.blueprint_started_at) * self.blueprint_speed
+        self.blueprint_started_at = now
+        self.blueprint_waiting_for = None
+        cursor = 0.0
+        outputs = {}
+        pending_camera = None
+        camera_light = False
+        steps = self.settings.blueprint.steps
+        for index, step in enumerate(steps):
+            if elapsed < cursor:
+                break
+            end = cursor + max(0.2, float(step.duration))
+            if step.kind == "workcell_reset":
+                outputs.clear()
+                pending_camera = None
+                camera_light = False
+            elif step.kind == "infeed_to_infrared":
+                pending_camera = None
+                camera_light = False
+            elif step.kind == "plc_set_output" and step.address:
+                outputs[step.address] = bool(step.active)
+            elif ((step.kind == "abb_inspect_camera" and elapsed >= cursor + (end - cursor) * PROCESS["blueprintCaptureProgress"])
+                  or step.kind == "set_camera_light"):
+                if step.kind == "set_camera_light":
+                    if not step.active or camera_light:
+                        camera_light = bool(step.active)
+                        cursor = end
+                        continue
+                    camera_light = True
+                pending_camera = index
+                route_index = None
+                for following in range(index + 1, len(steps)):
+                    kind = steps[following].kind
+                    if kind == vision_route:
+                        route_index = following
+                        break
+                    if kind in ("abb_inspect_camera", "infeed_to_infrared", "workcell_reset"):
+                        break
+                if route_index == index + 1:
+                    decision = self.blueprint_vision_decisions.get(route_index)
+                    if decision is None:
+                        decision = self._simulate_vision(steps[route_index].inspectionMode or "ok", outputs)
+                    if decision:
+                        self.blueprint_vision_decisions[route_index] = decision
+                        self._queue_simulated_capture(index, decision)
+                elif route_index is None:
+                    self._queue_simulated_capture(index, "ok")
+            elif step.kind == vision_route and start < end:
+                decision = self.blueprint_vision_decisions.get(index)
+                if decision is None:
+                    decision = self._simulate_vision(step.inspectionMode or "ok", outputs)
+                    if decision is None:
+                        self.blueprint_waiting_for = "等待模拟质检完成及唯一的 OK / NG 结果"
+                        self.blueprint_elapsed = cursor
+                        return cursor
+                    self.blueprint_vision_decisions[index] = decision
+                if pending_camera is not None:
+                    self._queue_simulated_capture(pending_camera, decision)
+                if decision == "ng" and elapsed >= end:
+                    for later in steps[index + 1:]:
+                        if later.kind not in post_inspection_steps:
+                            break
+                        elapsed += max(0.2, float(later.duration))
+            cursor = end
         if elapsed >= total:
+            if self.blueprint_loop:
+                self._reset_simulation_progress(now)
+                self.blueprint_run_id += 1
+                return 0.0
             self.blueprint_elapsed = total
             self.blueprint_run_state = "completed"
             return total
+        self.blueprint_elapsed = elapsed
         return elapsed
+
+    def _simulate_vision(self, mode, outputs):
+        bindings = {point.action: point.address for point in self.settings.blueprintIoPoints}
+
+        def read(key, default):
+            address = bindings.get(f"vision-{key}", vision_signals[key])
+            return self.overrides.get(address, outputs.get(address, default))
+
+        done = read("done", mode != "io")
+        passed = read("ok", mode == "ok")
+        failed = read("ng", mode == "ng")
+        return ("ok" if passed else "ng") if done and passed != failed else None
+
+    def _reset_simulation_progress(self, now):
+        self.blueprint_elapsed = 0.0
+        self.blueprint_started_at = now
+        self.blueprint_vision_decisions.clear()
+        self.blueprint_captured_steps.clear()
+        self.blueprint_waiting_for = None
+
+    def _arm_simulation(self, now):
+        self.blueprint_run_id += 1
+        self._reset_simulation_progress(now)
+        self.blueprint_run_state = "waiting"
+        self.blueprint_waiting_for = wait_for_simulated_start
+
+    def _robot_mode(self, now):
+        if device_state(self.abb, now) == "online":
+            mode = (self.abb[0].opMode or "").strip().upper()
+            if mode == "AUTO":
+                return "auto"
+            if mode in ("MANR", "MANF", "MANUAL"):
+                return "manual"
+        return "unknown"
+
+    def _automatic_active(self, now):
+        return bool(not self.io_debug_enabled and self._live_start_latched and self._robot_mode(now) == "auto" and
+                    device_state(self.plc, now) == "online" and self.plc[0].running)
+
+    def _disarm_automatic(self):
+        self._live_start_latched = False
+        self._production_run = None
+        self._production_started_ms = None
+        self.inspection_token = None
+        if self.plc_bp_state != "idle" or self.plc_bp_waiting_for:
+            self._reset_plc_blueprint()
 
     def _reset_plc_blueprint(self):
         self.plc_bp_state = "idle"
@@ -401,6 +818,7 @@ class Workcell:
         self.plc_bp_step_elapsed = 0.0
         self.plc_bp_waiting_for = None
         self.plc_bp_triggered_by = None
+        self.plc_bp_cycle_id = ""
         self.plc_bp_run_id += 1
 
     @staticmethod
@@ -428,7 +846,7 @@ class Workcell:
             completes = [a for a in (in_addr, conveyor_arrival["infeed"]) if a]
             return (list(dict.fromkeys(triggers)), True, list(dict.fromkeys(completes)))
         if kind == "abb_pick_and_dispense":
-            triggers = [a for a in (out_addr, "DO10_3", "DO10_4", "DI10_6", "Q1.6", "Q12.4", "I1.3") if a]
+            triggers = [a for a in (out_addr, "DO10_3", "DO10_4", "DI10_6", "I1.3") if a and a != "Q1.6"]
             return (list(dict.fromkeys(triggers)), True, [])
         if kind == "abb_inspect_camera":
             triggers = [a for a in (out_addr, "Q1.5", "Q2.0", "DI10_14", "M10.0", "M10.4", "M10.7") if a]
@@ -437,7 +855,7 @@ class Workcell:
             triggers = [a for a in (in_addr, "I3.6", "DO10_5", "M11.1") if a]
             return (list(dict.fromkeys(triggers)), True, [])
         if kind == "uv_convey_and_cure":
-            triggers = [a for a in (out_addr, "Q8.4", "Q8.7", "M12.0", "M12.1") if a]
+            triggers = [a for a in (out_addr, "Q8.4", "M12.0") if a]
             return (list(dict.fromkeys(triggers)), True, [])
         if kind == "uv_convey_to_infrared":
             triggers = [a for a in (out_addr, "Q8.7", "M12.1", in_addr, conveyor_arrival["uv"]) if a]
@@ -477,32 +895,14 @@ class Workcell:
         return None
 
     def _advance_plc_blueprint(self, now):
-        blueprint = self.settings.blueprint
-        if self.io_debug_enabled or not blueprint or not blueprint.steps:
+        blueprint = self.settings.liveBlueprint
+        if not blueprint or not blueprint.steps or not self._automatic_active(now):
             return None
-        plc_online = device_state(self.plc, now) == "online"
-        abb_online = device_state(self.abb, now) == "online"
         steps = blueprint.steps
-        total = self._blueprint_total_duration()
-        if not plc_online and not abb_online:
-            return {
-                "mode": "plc",
-                "state": "idle",
-                "runId": self.plc_bp_run_id,
-                "loop": False,
-                "speed": 1.0,
-                "elapsed": 0.0,
-                "totalDuration": round(total, 3),
-                "stepCount": len(steps),
-                "stepIndex": 0,
-                "stepElapsed": 0.0,
-                "waitingFor": "等待 PLC / 机器人在线信号",
-                "triggeredBy": None,
-            }
-
-        plc_obs = self.plc[0] if plc_online else None
-        plc_io = plc_obs.io if plc_obs else {}
-        robot_io = (self.abb[0].io or {}) if abb_online else {}
+        total = self._blueprint_total_duration(live=True)
+        plc_obs = self.plc[0]
+        plc_io = plc_obs.io
+        robot_io = self.abb[0].io or {}
 
         # Emergency stop (PLC I0.0 = 1) pauses real workcell blueprint immediately.
         if bool(plc_io.get("I0.0", False)):
@@ -589,20 +989,15 @@ class Workcell:
     def save_blueprint(self, request):
         with self.lock:
             now = time.monotonic()
-            updates = {"blueprint": request.blueprint}
-            if request.plan is not None:
-                updates["plan"] = request.plan
-            self._save(self.settings.model_copy(update=updates))
-            self.blueprint_loop = bool(request.blueprint.loop)
-            self._reset_plc_blueprint()
-            if not request.blueprint.steps:
+            blueprint = BlueprintProgramModel.model_validate(upgrade_simulation_blueprint(request.blueprint.model_dump()))
+            points = add_vision_simulation_points(self.settings.blueprintIoPoints)
+            self._save(self.settings.model_copy(update={"blueprint": blueprint, "blueprintIoPoints": points}))
+            self.blueprint_loop = bool(blueprint.loop)
+            if not blueprint.steps:
                 self.blueprint_run_state = "idle"
-                self.blueprint_elapsed = 0.0
-            elif self.blueprint_run_state == "running":
-                # Keep running cleanly from the updated blueprint steps.
-                self.blueprint_run_id += 1
-                self.blueprint_elapsed = 0.0
-                self.blueprint_started_at = now
+                self._reset_simulation_progress(now)
+            elif self.blueprint_run_state in ("waiting", "running", "paused"):
+                self._arm_simulation(now)
             return self._status(now)
 
     def control_blueprint_run(self, request):
@@ -626,10 +1021,7 @@ class Workcell:
                     raise ValueError("当前作业蓝图没有可执行的步骤，请先在蓝图编辑中拼接积木并保存。")
                 if request.loop is None:
                     self.blueprint_loop = bool(blueprint.loop)
-                self.blueprint_run_id += 1
-                self.blueprint_elapsed = 0.0
-                self.blueprint_started_at = now
-                self.blueprint_run_state = "running"
+                self._arm_simulation(now)
             elif action == "pause":
                 if self.blueprint_run_state == "running":
                     self.blueprint_elapsed = self._blueprint_current_elapsed(now)
@@ -640,20 +1032,46 @@ class Workcell:
                     self.blueprint_started_at = now
                     self.blueprint_run_state = "running"
                 elif self.blueprint_run_state == "completed" and total > 0:
-                    self.blueprint_run_id += 1
-                    self.blueprint_elapsed = 0.0
-                    self.blueprint_started_at = now
-                    self.blueprint_run_state = "running"
+                    self._arm_simulation(now)
             elif action in ("stop", "reset"):
                 self.blueprint_run_state = "idle"
-                self.blueprint_elapsed = 0.0
+                self._reset_simulation_progress(now)
                 self.blueprint_run_id += 1
             return self._status(now)
 
-    def observe(self, device, observation):
+    def _log_archive_failure(self):
+        if not self._archive_failed:
+            logging.getLogger(__name__).exception("Could not archive workcell observations")
+        self._archive_failed = True
+
+    def _stop_automatic_archive(self):
+        if self._automatic_archiving:
+            self._automatic_archiving = False
+            try:
+                self.archive.finish_visit()
+            except (ArchiveError, OSError):
+                self._log_archive_failure()
+
+    def _expire_automatic(self, now):
+        plc_online = device_state(self.plc, now) == "online"
+        if not plc_online:
+            self._live_start_level = None
+        if self._live_start_latched and (not plc_online or self._robot_mode(now) != "auto"):
+            self._disarm_automatic()
+            self._stop_automatic_archive()
+
+    def observe(self, device, observation, *, access=None):
+        accepted, _ = self.observe_with_production_run(device, observation, access=access)
+        return accepted
+
+    def observe_with_production_run(self, device, observation, *, access=None):
         with self.lock:
+            if self.io_debug_enabled or (access is not None and access != self._live_access_token):
+                return False, None
             now = time.monotonic()
             stamp = round(time.time() * 1000)
+            self._expire_automatic(now)
+            was_active = self._automatic_active(now)
             former = self.plc if device == "plc" else self.abb
             if device_state(former, now) == "stale":
                 episode = self.interruptions.get(device)
@@ -661,19 +1079,32 @@ class Workcell:
                     episode = {"lastPacketAtMs": self.last_packet_ms.get(device), "detectedAtMs": None, "delayMs": None}
                 self.interruptions[device] = {**episode, "recoveredAtMs": stamp}
             self.last_packet_ms[device] = stamp
-            received = (observation, now)
             if device == "plc":
                 previous = self.plc[0] if device_state(self.plc, now) == "online" else None
-                if self.io_debug_enabled or not observation.running or observation.stage != "inspect":
-                    self.inspection_token = None
-                elif not self.inspection_token or not previous or previous.cycleId != observation.cycleId:
-                    self.inspection_token = uuid4().hex
+                start = observation.io.get(start_signal)
+                rising = bool(start) and self._live_start_level is False
+                self._live_start_level = bool(start) if start is not None else None
+                if previous and previous.running and not observation.running:
+                    self._disarm_automatic()
+                    self._stop_automatic_archive()
+                elif rising and self._robot_mode(now) == "auto":
+                    self._live_start_latched = True
+                if self._live_start_latched and observation.running:
+                    same_cycle = was_active and previous.cycleId == observation.cycleId
+                    abb_io = self.abb[0].io or {}
+                    if not same_cycle and observation.stage == "infeed":
+                        stage = "infeed"
+                    else:
+                        stage = infer_stage(observation.io, abb_io, previous.stage if same_cycle else None,
+                                            previous.io if previous else {}, abb_io, observation.stage)
+                    observation = observation.model_copy(update={"stage": stage})
+                    if previous and previous.cycleId != observation.cycleId:
+                        self.inspection_token = None
                 prev_io = dict(self.plc[0].io) if self.plc else {}
-                self.plc = received
+                self.plc = (observation, now)
                 self.plc_last_io = prev_io
-                if not self.io_debug_enabled:
-                    self._advance_plc_blueprint(now)
-                    self.plc_last_io = dict(observation.io)
+                self._advance_plc_blueprint(now)
+                self.plc_last_io = dict(observation.io)
             else:
                 if (
                     observation.statement is None
@@ -688,28 +1119,59 @@ class Workcell:
                     text_line = self.abb_program["lines"][observation.line - 1].strip()
                     if text_line:
                         observation = observation.model_copy(update={"statement": text_line[:600]})
-                if observation.programRevision is None and self.abb_program:
+                if (observation.programRevision is None and self.abb_program and
+                        observation.module in (None, self.abb_program["module"])):
                     observation = observation.model_copy(update={"programRevision": self.abb_program["revision"]})
                 prev_robot_io = dict(self.abb[0].io or {}) if self.abb else {}
                 self.abb = (observation, now)
+                if self._robot_mode(now) != "auto":
+                    self._disarm_automatic()
+                    self._stop_automatic_archive()
+                if self._automatic_active(now):
+                    plc, plc_at = self.plc
+                    stage = infer_stage(plc.io, observation.io or {}, plc.stage, plc.io, prev_robot_io)
+                    if stage != plc.stage:
+                        self.plc = (plc.model_copy(update={"stage": stage}), plc_at)
                 self.abb_last_io = prev_robot_io
-                if not self.io_debug_enabled:
-                    self._advance_plc_blueprint(now)
-                    self.abb_last_io = dict(observation.io or {})
+                self._advance_plc_blueprint(now)
+                self.abb_last_io = dict(observation.io or {})
             self.sequence += 1
-            if self.archive and device_state(self.plc, now) == "online":
-                try:
-                    self.archive.record(device, self.plc[0], observation, now, round(time.time() * 1000))
-                except (ArchiveError, OSError):
-                    # Keep monitor telemetry available while storage is temporarily unavailable.
-                    if not self._archive_failed:
-                        logging.getLogger(__name__).exception("Could not archive workcell observations")
-                    self._archive_failed = True
+            if self._automatic_active(now):
+                if not was_active:
+                    self._production_run = uuid4().hex
+                    self._production_started_ms = stamp
+                plc, plc_at = self.plc
+                if plc.stage == "inspect":
+                    if not self.inspection_token:
+                        self.inspection_token = uuid4().hex
                 else:
-                    self._archive_failed = False
+                    self.inspection_token = None
+                if self.archive:
+                    self._automatic_archiving = True
+                    elapsed = round(plc.elapsed + (now - plc_at), 2) if device == "abb" else plc.elapsed
+                    try:
+                        self.archive.record(device, plc, observation, now, stamp, elapsed=elapsed)
+                    except (ArchiveError, OSError):
+                        self._log_archive_failure()
+                    else:
+                        self._archive_failed = False
+            if device == "plc":
+                signals = {"M10.7", "Q1.5"}
+                for binding in self.settings.plan:
+                    if binding.stage == "inspect":
+                        signals.update((normalize_address(binding.input), normalize_address(binding.output)))
+                active = any(observation.io.get(signal) for signal in signals)
+                if active and not self._camera_signal:
+                    self.live_capture_id = str(uuid4())
+                elif not active:
+                    self.live_capture_id = None
+                self._camera_signal = active
+            return True, self._production_run
 
-    def set_abb_program(self, program: AbbProgramSource):
+    def set_abb_program(self, program: AbbProgramSource, *, access=None):
         with self.lock:
+            if self.io_debug_enabled or (access is not None and access != self._live_access_token):
+                return None
             self.abb_program = program.model_dump()
             return dict(self.abb_program)
 
@@ -719,20 +1181,25 @@ class Workcell:
 
     def capture_context(self):
         with self.lock:
-            if self.io_debug_enabled or self.plc is None:
-                return {"mode": "standalone", "token": "standalone", "cycleId": None, "elapsed": None}
-            state = device_state(self.plc, time.monotonic())
-            if state != "online" or not self.inspection_token:
-                reason = "PLC 数据已超时" if state != "online" else "工件未处于运行中的质检工序"
-                return {"mode": "unavailable", "token": None, "cycleId": None, "elapsed": None, "reason": reason}
-            plc = self.plc[0]
-            return {"mode": "bound", "token": self.inspection_token, "cycleId": plc.cycleId, "elapsed": plc.elapsed}
+            now = time.monotonic()
+            state = device_state(self.plc, now)
+            trigger = self.live_capture_id if not self.io_debug_enabled and state == "online" else None
+            if not self.io_debug_enabled and self._automatic_active(now) and self.inspection_token:
+                plc = self.plc[0]
+                return {"mode": "bound", "token": self.inspection_token, "cycleId": plc.cycleId, "elapsed": plc.elapsed,
+                        "triggerId": trigger, "traceStartMs": self._production_started_ms}
+            if self.io_debug_enabled or self.plc is None or self._robot_mode(now) == "manual" or trigger:
+                return {"mode": "standalone", "token": "standalone", "cycleId": None, "elapsed": None, "triggerId": trigger}
+            reason = "PLC 数据已超时" if state != "online" else "工件未处于运行中的质检工序"
+            return {"mode": "unavailable", "token": None, "cycleId": None, "elapsed": None, "reason": reason}
 
     def status(self):
         with self.lock:
             return self._status(time.monotonic())
 
     def _status(self, now):
+        self._expire_automatic(now)
+        automatic = self._automatic_active(now)
         plan = self.settings.plan
         required = {normalize_address(address) for entry in plan
                     for address in (entry.input, entry.output) if address}
@@ -746,26 +1213,34 @@ class Workcell:
                 }
         plc = self.plc[0] if plc_state == "online" else None
         abb = self.abb[0] if abb_state == "online" else None
-        plan_valid, missing, unlinked = None, [], None
-        if not self.io_debug_enabled:
-            linked = {entry.stage for entry in plan}
-            plan_valid = bool(plan) and len(plan) == len(linked) and len(required) == 2 * len(plan)
-            missing = sorted(required - plc.io.keys()) if plc else []
-            unlinked = plc.stage if plc and plc.running and plc.stage not in linked else None
-        points_ready = self.io_debug_enabled or (plan_valid and not missing and unlinked is None)
-        ready = bool(plc and abb and points_ready)
-        io_points = []
-        infeed_blocked = plc is not None and any(plc.io.get(address) for address in conveyor_arrival.values())
+        linked = {entry.stage for entry in plan}
+        plan_valid = bool(plan) and len(plan) == len(linked) and len(required) == 2 * len(plan)
+        signal_addresses = set(plc.io if plc else ()) | set((abb.io or {}) if abb else ())
+        missing = sorted(required - signal_addresses) if plc else []
+        unlinked = plc.stage if plc and plc.running and plc.stage not in linked else None
+        ready = bool(plc and abb and plan_valid and not missing and unlinked is None)
+        live_points = []
         for point in self.settings.ioPoints:
-            plc_value = plc.io.get(point.address) if plc and not self.io_debug_enabled else None
-            override = self.overrides.get(point.address) if self.io_debug_enabled else None
-            active = override if override is not None else bool(plc_value)
-            io_points.append({
+            robot_point = bool(robot_signal_pattern.fullmatch(point.address))
+            plc_value = plc.io.get(point.address) if plc and not robot_point else None
+            robot_value = (abb.io or {}).get(point.address) if abb and robot_point else None
+            live_points.append({
                 **point.model_dump(),
                 "plcValue": None if plc_value is None else bool(plc_value),
-                "override": override,
-                "active": active and not (point.action == "infeed-belt" and not self.io_debug_enabled and infeed_blocked),
+                "robotValue": None if robot_value is None else bool(robot_value),
+                "override": None,
+                "active": bool(robot_value if robot_point else plc_value),
             })
+        blueprint_points = [
+            {"action": "workcell-start", "address": start_signal, "plcValue": None,
+             "override": self.overrides.get(start_signal), "active": bool(self.overrides.get(start_signal))},
+        ]
+        blueprint_points.extend(
+            {**point.model_dump(), "plcValue": None, "override": self.overrides.get(point.address),
+             "active": bool(self.overrides.get(point.address))}
+            for point in self.settings.blueprintIoPoints
+            if point.address != start_signal and point.action != "workcell-start"
+        )
         total_duration = self._blueprint_total_duration()
         blueprint_payload = self.settings.blueprint.model_dump() if self.settings.blueprint else None
         if self.io_debug_enabled:
@@ -781,8 +1256,9 @@ class Workcell:
                 "stepCount": len(self.settings.blueprint.steps) if self.settings.blueprint else 0,
                 "stepIndex": None,
                 "stepElapsed": None,
-                "waitingFor": None,
+                "waitingFor": self.blueprint_waiting_for,
                 "triggeredBy": None,
+                "visionDecisions": dict(self.blueprint_vision_decisions),
             }
         else:
             plc_run = self._advance_plc_blueprint(now)
@@ -793,8 +1269,8 @@ class Workcell:
                 "loop": False,
                 "speed": 1.0,
                 "elapsed": 0.0,
-                "totalDuration": round(total_duration, 3),
-                "stepCount": len(self.settings.blueprint.steps) if self.settings.blueprint else 0,
+                "totalDuration": round(self._blueprint_total_duration(live=True), 3),
+                "stepCount": len(self.settings.liveBlueprint.steps) if self.settings.liveBlueprint else 0,
                 "stepIndex": 0,
                 "stepElapsed": 0.0,
                 "waitingFor": None,
@@ -804,17 +1280,24 @@ class Workcell:
             "mode": "live",
             "plc": plc_state,
             "abb": abb_state,
-            "planValid": plan_valid,
+            "planValid": None if self.io_debug_enabled else plan_valid,
             "plan": [entry.model_dump() for entry in plan],
             "pointCount": len(required),
             "missingPoints": missing,
             "unlinkedStage": unlinked,
             "liveReady": ready,
+            "liveCycleId": plc.cycleId if automatic else None,
+            "liveStage": plc.stage if automatic else None,
+            "robotMode": self._robot_mode(now),
+            "liveStartLatched": self._live_start_latched,
             "interruptions": dict(self.interruptions),
-            "liveRunning": bool(ready and plc.running and abb.running),
+            "liveRunning": automatic,
             "ioDebugEnabled": self.io_debug_enabled,
-            "ioPoints": io_points,
+            "ioPoints": blueprint_points if self.io_debug_enabled else live_points,
+            "liveIoPoints": live_points,
+            "blueprintIoPoints": blueprint_points,
             "conveyorDirections": self.settings.conveyorDirections.model_dump(),
+            "blueprintDirections": self.settings.blueprintDirections.model_dump(),
             "blueprint": blueprint_payload,
             "blueprintRun": blueprint_run,
         }
@@ -823,7 +1306,7 @@ class Workcell:
         with self.lock:
             status = self._status(time.monotonic())
             def _enrich_abb(payload: dict) -> dict:
-                if self.abb_program:
+                if self.abb_program and payload.get("module") in (None, self.abb_program["module"]):
                     if "programRevision" not in payload:
                         payload["programRevision"] = self.abb_program["revision"]
                     line_no = payload.get("line")
@@ -838,7 +1321,7 @@ class Workcell:
                 return payload
 
             frame = None
-            if status["liveReady"]:
+            if status["liveReady"] and status["liveRunning"]:
                 plc, abb = self.plc[0], self.abb[0]
                 index = stages.get(plc.stage, -1)
                 frame = {
@@ -862,8 +1345,10 @@ class Workcell:
             return {
                 "type": "snapshot", "lineId": PROCESS["line"], "source": "live",
                 "sentAt": round(time.time() * 1000),
-                "operation": "running" if status["liveRunning"] else "idle",
+                "operation": "running" if status["liveStage"] else "idle",
                 "frame": frame, "statistics": None, "workcell": status,
+                "qualityAnnouncements": [event for event in self._quality_events.values() if event],
+                "liveCaptureId": self.live_capture_id if status["plc"] == "online" else None,
                 "plcIO": self.plc[0].io if status["plc"] == "online" else None,
                 "plcRegisters": self.plc[0].registers if status["plc"] == "online" else None,
                 "abbTcp": {"tcpM": self.abb[0].tcpM, "observedAtMs": self.last_packet_ms["abb"]}

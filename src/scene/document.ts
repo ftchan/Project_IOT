@@ -1,7 +1,7 @@
-import { PROCESS, type Vec3 } from "../sim/types";
+import { PROCESS, type JointAngles, type Vec3 } from "../sim/types";
 
 export type Quaternion = [number, number, number, number];
-export type AssetKind = "table" | "robot" | "camera" | "glue" | "uv" | "belt" | "gantry" | "pcb";
+export type AssetKind = "table" | "robot" | "camera" | "glue" | "uv" | "belt" | "gantry" | "pcb" | "tray" | "gripper";
 
 export interface Asset {
   id: string;
@@ -22,6 +22,8 @@ export interface Instance {
   scale: Vec3;
   visible: boolean;
   driven: boolean;
+  robotJoints?: JointAngles;
+  gantryGripperOpen?: boolean;
   referenceCheck?: ReferenceCheck;
 }
 
@@ -46,6 +48,7 @@ export const DEFAULT_WORK_PLAN: Operation[] = PROCESS.steps.map((step, index) =>
 export const PLC_INPUT = /^I\d{1,5}\.[0-7]$/;
 export const PLC_PLAN_INPUT = /^[IM]\d{1,5}\.[0-7]$/;
 export const PLC_OUTPUT = /^Q\d{1,5}\.[0-7]$/;
+export const WORK_PLAN_OUTPUT = /^(?:Q\d{1,5}\.[0-7]|DO\d{1,3}_\d{1,2})$/;
 
 export interface SceneDocument {
   schemaVersion: 1;
@@ -71,9 +74,40 @@ export function getAssetFile(bundle: SceneBundle, asset: Asset): Blob | undefine
 }
 
 export const ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+export const MAX_SCENE_ASSETS = 64;
+export const DEFAULT_ROBOT_JOINTS: JointAngles = [0, 0, 0, 0, 0, 0];
+export const MAX_EDITOR_JOINT_ANGLE = 3600;
+const pcbModel = "pcb 电路板.glb";
+const legacyGantryModel = "龙门架.glb";
+const priorGantryModel = "龙门架_新.glb";
+const GANTRY: Asset = {
+  id: "gantry", kind: "gantry", label: "龙门架", filename: "龙门架_新2.glb",
+  nodeBindings: { x: "Y_Axis", y: "Z_Axis", left: "Jaw_Left", right: "Jaw_Right" },
+};
+export const ROBOT_MODEL = "六轴机器人.glb";
+const legacyRobotModel = "ABB 机器人.glb";
+const replacedModels = new Map([
+  [legacyRobotModel, [{ size: 12626784, sha256: "f80f41672919eb8159485a410f8367d1137baf1e7010d074673b4c7939d58c51" }]],
+  ["夹爪.glb", [{ size: 1498132, sha256: "4469a3867b5ae25365a33a17be64681ea5d95f13cb0f2c97445754346081a533" }]],
+  [priorGantryModel, [
+    { size: 3937616, sha256: "2d1ea82b2cc3bf22d04e043a2e7c460cfc9b05deffd11d5be258fdf6039131ad" },
+    { size: 3939964, sha256: "1577d1b558c2bad1f346b96a3494439eae13457b696ed523f2da8dba8908030a" },
+  ]],
+]);
+const robotLabel = "六轴机器人";
+export const ROBOT_GRIPPER: Asset = {
+  id: "abb-gripper", kind: "gripper", label: "机器人夹爪", filename: "夹爪.glb",
+  nodeBindings: { left: "Jaw_Left", right: "Jaw_Right" },
+};
+export const WASTE_TRAY: Asset = {
+  id: "waste-tray", kind: "tray", label: "废料托盘", filename: "废料托盘.glb", nodeBindings: {},
+};
+export const FINISHED_BOX: Asset = {
+  id: "finished-box", kind: "tray", label: "成品区盒子", filename: "成品区盒子.glb", nodeBindings: {},
+};
 export const ASSETS: Asset[] = [
   { id: "workbench", kind: "table", label: "工作台", filename: "工作台.glb", nodeBindings: {} },
-  { id: "abb-irb120", kind: "robot", label: "ABB IRB 120", filename: "ABB 机器人.glb", nodeBindings: {
+  { id: "abb-irb120", kind: "robot", label: robotLabel, filename: ROBOT_MODEL, nodeBindings: {
     j1: "J1", j2: "J2", j3: "J3", j4: "J4", j5: "J5", j6: "J6",
     tool: "ToolMount", left: "Gripper_Left", right: "Gripper_Right",
   } },
@@ -85,12 +119,80 @@ export const ASSETS: Asset[] = [
     nodeBindings: { belt: "belt", lamp: "uv_emitter", left: "guide_left", right: "guide_right" } },
   { id: "conveyor", kind: "belt", label: "传送带", filename: "传送带.glb",
     nodeBindings: { belt: "conveyor_belt", surface: "belt_surface", left: "guide_arm_negative_z", right: "guide_arm_positive_z" } },
-  { id: "gantry", kind: "gantry", label: "龙门架", filename: "龙门架.glb", nodeBindings: {
-    x: "horizontal_axis", y: "vertical_axis", left: "gripper_left", right: "gripper_right",
-    grip: "grip_anchor", chain: "cable_chain", hoses: "air_hoses",
-  } },
-  { id: "pcb", kind: "pcb", label: "PCB 工件", filename: null, nodeBindings: {} },
+  GANTRY,
+  { id: "pcb", kind: "pcb", label: "PCB 工件", filename: pcbModel, nodeBindings: {} },
+  WASTE_TRAY, FINISHED_BOX, ROBOT_GRIPPER,
 ];
+
+export const usesRobotTool = (asset: Asset) => asset.kind === "robot" && asset.filename === ROBOT_MODEL;
+
+function resolveBundledGantry(asset: Asset, files: SceneBundle["files"]): Asset {
+  if (asset.kind === "gantry" && !Object.hasOwn(files, asset.id) &&
+      (asset.filename === priorGantryModel || (asset.id === GANTRY.id && asset.filename === legacyGantryModel))) {
+    return { ...asset, filename: GANTRY.filename, nodeBindings: GANTRY.nodeBindings };
+  }
+  return asset;
+}
+
+export async function upgradeModelBundle(bundle: SceneBundle): Promise<SceneBundle> {
+  const { document } = bundle;
+  const robotAssets = new Map(document.assets.filter(asset => asset.kind === "robot" || asset.kind === "gripper")
+    .map(asset => [asset.id, asset]));
+  const name = (label: string, kind: AssetKind) => {
+    if (kind === "robot" && /^ABB IRB\s*120\b/i.test(label)) return label.replace(/^ABB IRB\s*120\b/i, robotLabel);
+    return label.replace(/\bABB\b\s*/gi, kind === "gripper" ? "机器人" : "").trim() || robotLabel;
+  };
+  let files = bundle.files;
+  let changed = false;
+  const assets = await Promise.all(document.assets.map(async asset => {
+    const label = robotAssets.has(asset.id) ? name(asset.label, asset.kind) : asset.label;
+    const filename = asset.kind === "robot" && asset.filename === legacyRobotModel ? ROBOT_MODEL : asset.filename;
+    const embedded = getAssetFile(bundle, asset);
+    const old = replacedModels.get(asset.filename ?? "")?.find(candidate => candidate.size === embedded?.size);
+    // Replace exact older bundled copies from portable scenes and preserve user-supplied models.
+    if (old && embedded && globalThis.crypto?.subtle) {
+      const digest = await crypto.subtle.digest("SHA-256", await embedded.arrayBuffer());
+      const sha = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+      if (sha === old.sha256) {
+        if (files === bundle.files) files = { ...files };
+        delete files[asset.id];
+        changed = true;
+      }
+    }
+    const current = resolveBundledGantry(label === asset.label && filename === asset.filename
+      ? asset : { ...asset, label, filename }, files);
+    if (current !== asset) changed = true;
+    return current;
+  }));
+  const instances = document.instances.map(item => {
+    const asset = robotAssets.get(item.assetId);
+    if (!asset) return item;
+    const label = name(item.label, asset.kind);
+    if (label === item.label) return item;
+    changed = true;
+    return { ...item, label };
+  });
+  return changed ? { document: { ...document, assets, instances }, files } : bundle;
+}
+
+/** The renderer and portable ZIPs must resolve the same files, including the wrist-mounted tool. */
+export function referencedModels(assets: Asset[], instances: Instance[], files: SceneBundle["files"] = {}): Asset[] {
+  const ids = new Set(instances.map(item => item.assetId));
+  const models = assets.filter(asset => ids.has(asset.id)).map(asset => {
+    if (asset.kind === "pcb" && asset.filename === null) return { ...asset, filename: pcbModel };
+    return resolveBundledGantry(asset, files);
+  });
+  if (models.some(usesRobotTool)) {
+    let tool = assets.find(asset => asset.kind === "gripper");
+    if (!tool) {
+      let id = ROBOT_GRIPPER.id;
+      for (let i = 1; assets.some(asset => asset.id === id); i++) id = ROBOT_GRIPPER.id + "-" + i;
+      tool = { ...ROBOT_GRIPPER, id };
+    }
+    if (!ids.has(tool.id)) models.push(tool);
+  }
+  return models;
+}
 
 const yaw = (radians: number): Quaternion => [0, Math.sin(radians / 2), 0, Math.cos(radians / 2)];
 export const DEFAULT_WORKBENCH_ID = "cell-01-workbench";
@@ -103,7 +205,7 @@ export function newInstance(asset: Asset, location: Vec3, parentId: string | nul
   const suffix = Array.from(crypto.getRandomValues(new Uint32Array(2)), n => n.toString(16).padStart(8, "0")).join("");
   return {
     id: asset.id.slice(0, 46) + "-" + suffix, assetId: asset.id, label: asset.label,
-    parentId, anchorId, position: [...location], rotation: [0, 0, 0, 1],
+    parentId, anchorId, position: [...location], rotation: yaw(usesRobotTool(asset) ? PROCESS.robotBase.yaw : 0),
     scale: [1, 1, 1], visible: true, driven: false,
   };
 }
@@ -113,7 +215,7 @@ function initial(asset: Asset, id: string, position: Vec3, scale: Vec3, angle = 
   return {
     id, assetId: asset.id, label: asset.label, position, rotation: yaw(angle), scale,
     parentId: bench ? null : DEFAULT_WORKBENCH_ID, anchorId: bench ? null : "table.top",
-    visible: true, driven: !bench,
+    visible: true, driven: !bench && asset.kind !== "tray",
   };
 }
 
@@ -131,6 +233,8 @@ export const DEFAULT_SCENE: SceneDocument = {
     initial(ASSETS[5], "belt-01", [0.7697, tableTop, -0.1397], [0.75, DEFAULT_CONVEYOR_SCALE_Y, 0.84], -Math.PI / 2),
     initial(ASSETS[6], "gantry-01", [-0.865, tableTop, 0.1150508], [1.65, 0.84, 0.87], Math.PI / 2),
     initial(ASSETS[7], "pcb-01", PROCESS.workpiece.infeed as Vec3, [1, 1, 1]),
+    initial(WASTE_TRAY, "waste-tray-01", [-0.25, tableTop, -0.34], [1, 1, 1]),
+    initial(FINISHED_BOX, "finished-box-01", [PROCESS.workpiece.outfeed[0], tableTop, PROCESS.workpiece.outfeed[2]], [1, 1, 1]),
   ],
   anchors: [{ id: "table.top", label: "工作台台面", ownerId: DEFAULT_WORKBENCH_ID, position: [0, tableTop, 0] }],
   workPlan: DEFAULT_WORK_PLAN,
@@ -161,8 +265,8 @@ export function validateWorkPlan(value: unknown): Operation[] {
     if (!record(item) || typeof item.stage !== "string" || stages.has(item.stage) ||
         (!retiredWorkSteps.has(item.stage) && !PROCESS.steps.some(step => step.id === item.stage)) ||
         typeof item.input !== "string" || (item.input && !PLC_PLAN_INPUT.test(item.input)) ||
-        typeof item.output !== "string" || (item.output && !PLC_OUTPUT.test(item.output))) {
-      throw new Error("作业蓝图包含重复工序或无效的 PLC I/O 地址");
+        typeof item.output !== "string" || (item.output && !WORK_PLAN_OUTPUT.test(item.output))) {
+      throw new Error("作业蓝图包含重复工序或无效的 I/O 地址");
     }
     stages.add(item.stage);
     if (!retiredWorkSteps.has(item.stage)) plan.push({ stage: item.stage, input: item.input, output: item.output });
@@ -183,7 +287,8 @@ export function validateDocument(value: unknown): SceneDocument {
     throw new Error("场景名称或修订号无效");
   }
   if (!Array.isArray(value.assets) || !Array.isArray(value.instances) || !Array.isArray(value.anchors) ||
-      value.assets.length > 64 || value.instances.length > 128 || value.anchors.length > 128) {
+      value.assets.length > MAX_SCENE_ASSETS + Number(value.assets.some(a => record(a) && a.kind === "gripper")) ||
+      value.instances.length > 128 || value.anchors.length > 128) {
     throw new Error("场景资产、实例或锚点数量无效");
   }
   const plan = value.workPlan === undefined ? undefined : validateWorkPlan(value.workPlan);
@@ -191,7 +296,8 @@ export function validateDocument(value: unknown): SceneDocument {
   for (const a of value.assets) {
     if (!record(a) || typeof a.id !== "string" || !ID.test(a.id) || assets.has(a.id) ||
       !ASSETS.some(item => item.kind === a.kind) || !named(a.label) ||
-      (a.kind === "pcb" ? a.filename !== null : !named(a.filename, 126) || !a.filename.endsWith(".glb") || /[\/\\]/.test(a.filename)) ||
+      (!(a.kind === "pcb" && a.filename === null) &&
+        (!named(a.filename, 126) || !a.filename.endsWith(".glb") || /[\/\\]/.test(a.filename))) ||
       !record(a.nodeBindings) || Object.values(a.nodeBindings).some(n => !named(n, 128))) {
       throw new Error("模型资产或可动节点定义无效");
     }
@@ -215,6 +321,12 @@ export function validateDocument(value: unknown): SceneDocument {
       throw new Error("模型实例的引用、变换或尺寸无效");
     }
     if (i.driven && driven.has(a.kind)) throw new Error("同类设备只能有一个驱动实例");
+    if (i.robotJoints !== undefined && (a.kind !== "robot" || !finiteVector(i.robotJoints, 6, MAX_EDITOR_JOINT_ANGLE))) {
+      throw new Error("机器人轴角度无效");
+    }
+    if (i.gantryGripperOpen !== undefined && (a.kind !== "gantry" || typeof i.gantryGripperOpen !== "boolean")) {
+      throw new Error("龙门架夹爪状态无效");
+    }
     if (i.referenceCheck !== undefined) {
       const check = i.referenceCheck;
       if (!record(check) || !finiteVector(check.point, 3, 250) ||

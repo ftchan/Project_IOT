@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { clamp, frameFromHistory, LINE_API, type Cycle, type CycleSummary } from "./types";
+import { clamp, frameFromHistory, LINE_API, type Cycle, type CycleSummary, type TracePoint } from "./types";
 
 export async function getCycle(id: string, signal?: AbortSignal, includeFrames = true, includeTrace = false): Promise<Cycle> {
   const params = new URLSearchParams();
@@ -15,6 +15,13 @@ export async function getCycles(signal?: AbortSignal): Promise<CycleSummary[]> {
   const response = await fetch(LINE_API + "/cycles", { signal, cache: "no-store" });
   if (!response.ok) throw new Error("无法读取工件列表");
   return (await response.json()).cycles;
+}
+
+export async function getStageTrace(id: string, stage: string, signal: AbortSignal): Promise<TracePoint[]> {
+  const query = new URLSearchParams({ stage });
+  const response = await fetch(LINE_API + "/trace/" + encodeURIComponent(id) + "?" + query, { signal, cache: "no-store" });
+  if (!response.ok) throw new Error("无法读取工序轨迹");
+  return (await response.json()).tracePoints;
 }
 
 type Playback = { cycle: Cycle; at: number; epoch: number; speed: number; playing: boolean };
@@ -38,12 +45,12 @@ export function usePlayer(refreshUi = true) {
     return () => window.clearInterval(timer);
   }, [playing, refreshUi]);
 
-  const pin = useCallback(async (id: string, at: number, play = false, speed = 1) => {
+  const pin = useCallback(async (id: string, at: number, play = false, speed = 1, includeTrace = false) => {
     const request = ++generation.current;
     setLoading(true);
     setError(null);
     try {
-      const cycle = await getCycle(id);
+      const cycle = await getCycle(id, undefined, true, includeTrace);
       if (request === generation.current) {
         setPlayback({ cycle, at: clamp(at, 0, cycle.duration), playing: play, epoch: performance.now(), speed });
       }

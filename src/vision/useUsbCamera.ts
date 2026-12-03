@@ -13,7 +13,7 @@ function cameraError(error: unknown) {
   return error instanceof Error ? error.message : "无法连接 USB 相机";
 }
 
-export function useUsbCamera() {
+export function useUsbCamera(enabled: boolean) {
   const video = useRef<HTMLVideoElement>(null);
   const hosted = useRef<string | null>(null);
   const previewFailed = useRef<(url: string) => void>(() => {});
@@ -21,10 +21,20 @@ export function useUsbCamera() {
   const [preview, setPreview] = useState("");
   const [online, setOnline] = useState(false);
   const [canCapture, setCanCapture] = useState(false);
-  const [opening, setOpening] = useState(true);
+  const [opening, setOpening] = useState(enabled);
   const [problem, setProblem] = useState("");
+  const [stream, setStream] = useState<MediaStream>();
 
   useEffect(() => {
+    if (!enabled) {
+      setPreview("");
+      setStream(undefined);
+      setOnline(false);
+      setCanCapture(false);
+      setOpening(false);
+      setProblem("");
+      return;
+    }
     const controller = new AbortController();
     const element = video.current;
     const media = navigator.mediaDevices;
@@ -60,6 +70,7 @@ export function useUsbCamera() {
 
     function disconnect(message: string) {
       release();
+      setStream(undefined);
       setPreview("");
       setOnline(false);
       setCanCapture(false);
@@ -170,6 +181,7 @@ export function useUsbCamera() {
           if (track.muted) onMute();
           await element.play();
           if (browserStream !== stream || controller.signal.aborted) return;
+          setStream(stream);
           setCanCapture(!track.muted);
         }
         setOnline(true);
@@ -220,7 +232,7 @@ export function useUsbCamera() {
       detectConnection.current = () => {};
       release();
     };
-  }, []);
+  }, [enabled]);
 
   async function snapshot() {
     if (!canCapture) throw new Error("相机还未输出可用图像");
@@ -241,6 +253,6 @@ export function useUsbCamera() {
     }, "image/jpeg", 0.94));
   }
 
-  return { video, preview, previewFailed: (url: string) => previewFailed.current(url),
+  return { video, stream, preview, previewFailed: (url: string) => previewFailed.current(url),
     detectConnection: () => detectConnection.current(), online, canCapture, opening, problem, snapshot };
 }

@@ -1,17 +1,19 @@
 """Replay actual archived observations and associate each board with its inspection and routing receipts."""
 
 from collections import defaultdict
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 import json
 import time
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from .local_access import require_local
-from .operation import PROCESS, sample_timeout, stages
+from .operation import PROCESS, production_run_header, sample_timeout, stages
 from .operation_archive import utc_stamp
+from .operation_queries import StageEdge, record_stage_edge
 from .vision_api import BASE as VISION_BASE, database as vision_database
 from .vision_profiles import recipe_digest
 
@@ -27,7 +29,7 @@ class RoutingFeedback(BaseModel):
     observedAt: AwareDatetime
 
 
-def record_feedback(archive, event):
+def record_feedback(archive, event, *, commit_guard=nullcontext):
     observed = event.observedAt.astimezone(timezone.utc).isoformat(timespec="milliseconds")
     values = (event.source, event.eventId, event.cycleId, event.inspectionId, event.phase, event.destination, observed)
     with archive.database() as db:
@@ -48,11 +50,13 @@ def record_feedback(archive, event):
         result = json.loads(shot["result"]) if shot else {}
         if result.get("bindingSource") != "plc":
             raise HTTPException(409, "反馈须对应本工件已绑定 PLC 的相机质检记录")
-        db.execute("""
-            INSERT INTO routing_events(source, event_id, cycle_id, inspection_id, phase,
-                                      destination, observed_at, verdict, received_ms)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (*values, result["status"], round(time.time() * 1000)))
+        with commit_guard():
+            db.execute("""
+                INSERT INTO routing_events(source, event_id, cycle_id, inspection_id, phase,
+                                          destination, observed_at, verdict, received_ms)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (*values, result["status"], round(time.time() * 1000)))
+            db.commit()
 
 
 def inspections(ids):
@@ -130,15 +134,15 @@ def cycle_list(archive, limit, cycle_id=None):
     with archive.database() as db:
         rows = db.execute(f"""
             SELECT cycle_id, MAX(duration) AS duration, MAX(stamp) AS stamp FROM (
-                SELECT cycle_id, MAX(elapsed) AS duration, MAX(observed_ms) AS stamp
-                FROM operation_samples {condition} GROUP BY cycle_id
+                SELECT * FROM (SELECT cycle_id, elapsed AS duration, observed_ms AS stamp
+                FROM operation_cycle_rollup {condition} ORDER BY observed_ms DESC, cycle_id LIMIT ?)
                 UNION ALL
                 SELECT cycle_id, 0 AS duration, MAX(received_ms) AS stamp FROM routing_events
                 {condition} GROUP BY cycle_id
                 UNION ALL
                 SELECT cycle_id, MAX(elapsed), MAX(observed_ms) FROM stage_edges {condition} GROUP BY cycle_id
             ) GROUP BY cycle_id ORDER BY stamp DESC, cycle_id LIMIT ?
-        """, (*args, *args, *args, limit)).fetchall()
+        """, (*args, limit, *args, *args, limit)).fetchall()
         recent = {row["cycle_id"]: (row["stamp"], row["duration"]) for row in rows}
         with vision_database() as vision:
             photo_rows = vision.execute(f"""
@@ -199,53 +203,121 @@ def replay_observations(rows, include_frames):
     return frames, events
 
 
+def read_trace(db, cycle_id, stage=None, limit=700):
+    where = "cycle_id=?" + (" AND stage=?" if stage else "")
+    args = (cycle_id, stage) if stage else (cycle_id,)
+    modern = db.execute(f"SELECT 1 FROM operation_trace WHERE {where} LIMIT 1", args).fetchone()
+    if modern:
+        table = "operation_trace"
+        columns = "x_um / 1000000.0 AS x, y_um / 1000000.0 AS y, z_um / 1000000.0 AS z, program, line"
+    else:
+        table = "operation_samples"
+        where += " AND device='abb' AND (json_extract(payload,'$.tcpValid') IS NOT 0)"
+        columns = """json_extract(payload,'$.tcpM[0]') AS x, json_extract(payload,'$.tcpM[1]') AS y,
+                     json_extract(payload,'$.tcpM[2]') AS z, json_extract(payload,'$.program') AS program,
+                     json_extract(payload,'$.line') AS line"""
+    rows = db.execute(f"""
+        WITH ranked AS (
+            SELECT id, stage, elapsed, ROW_NUMBER() OVER (PARTITION BY stage ORDER BY elapsed,id) AS rn,
+                COUNT(*) OVER (PARTITION BY stage) AS total
+            FROM {table} WHERE {where}
+        )
+        SELECT ranked.stage, ranked.elapsed, ranked.total, {columns}
+        FROM ranked JOIN {table} USING(id)
+        WHERE rn=total OR (rn-1) % MAX(1,(total+?-3)/(?-1))=0
+        ORDER BY ranked.elapsed, ranked.id
+    """, (*args, limit, limit)).fetchall()
+    return {
+        "tracePoints": [
+            {"stage": row["stage"], "at": row["elapsed"], "tcpM": [row["x"], row["y"], row["z"]],
+             "program": row["program"], "line": row["line"]}
+            for row in rows if row["x"] is not None and row["y"] is not None and row["z"] is not None
+        ],
+        "traceTruncated": any(row["total"] > limit for row in rows),
+    }
+
+
 def read_cycle(archive, cycle_id, include_frames=True, include_trace=False):
     with archive.database() as db:
         db.execute("BEGIN")
-        rows = db.execute(f"""
-            SELECT { '*' if include_frames else 'id, device, stage, elapsed, observed_ms' }
-            FROM operation_samples WHERE cycle_id = ? { '' if include_frames else "AND device = 'plc'" } ORDER BY observed_ms, id
-        """, (cycle_id,)).fetchall()
-        receipts = routing_rows(db, [cycle_id])[cycle_id]
-        if include_trace:
-            trace_rows = db.execute("""
-                SELECT stage, elapsed, payload FROM operation_samples WHERE cycle_id=? AND device='abb'
-                ORDER BY observed_ms DESC, id DESC LIMIT 501
+        if include_frames:
+            rows = db.execute("""
+                WITH ranked AS (
+                    SELECT id, ROW_NUMBER() OVER (PARTITION BY device ORDER BY observed_ms,id) AS rn,
+                        COUNT(*) OVER (PARTITION BY device) AS total FROM operation_samples WHERE cycle_id=?
+                )
+                SELECT operation_samples.* FROM ranked JOIN operation_samples USING(id)
+                WHERE rn=total OR (rn-1) % MAX(1,(total+1197)/1199)=0 ORDER BY observed_ms,id
             """, (cycle_id,)).fetchall()
+        else:
+            rows = db.execute("""
+                WITH boundaries AS (
+                    SELECT id, device, stage, elapsed, observed_ms,
+                        LAG(stage) OVER (ORDER BY observed_ms,id) AS prior
+                    FROM operation_samples WHERE cycle_id=? AND device='plc'
+                )
+                SELECT * FROM boundaries WHERE stage IS NOT prior ORDER BY observed_ms,id LIMIT 1000
+            """, (cycle_id,)).fetchall()
+        rollup = db.execute("SELECT elapsed FROM operation_cycle_rollup WHERE cycle_id=?", (cycle_id,)).fetchone()
+        receipts = routing_rows(db, [cycle_id])[cycle_id]
+        trace = read_trace(db, cycle_id) if include_trace else {}
         timings = [dict(row) for row in db.execute("""
             SELECT stage, visit, MAX(CASE WHEN phase='start' THEN elapsed END) AS startElapsed,
                 MAX(CASE WHEN phase='end' THEN elapsed END) AS endElapsed FROM stage_edges
             WHERE cycle_id=? GROUP BY stage, visit ORDER BY MIN(elapsed), visit
         """, (cycle_id,))]
+        inferred = [dict(row) for row in db.execute("""
+            SELECT stage, ROW_NUMBER() OVER (PARTITION BY stage ORDER BY start_ms) AS visit,
+                start_elapsed AS startElapsed, end_elapsed AS endElapsed, 'io' AS source
+            FROM operation_trace_visits WHERE cycle_id=? ORDER BY start_elapsed, start_ms LIMIT 1000
+        """, (cycle_id,))]
+    explicit_stages = {visit["stage"] for visit in timings}
+    timings.extend(visit for visit in inferred if visit["stage"] not in explicit_stages)
+    timings.sort(key=lambda visit: visit["startElapsed"] if visit["startElapsed"] is not None else visit["endElapsed"])
     shots = inspections([cycle_id])[cycle_id]
-    if not rows and not receipts and not shots and not timings:
+    if not rows and not receipts and not shots and not timings and not rollup:
         raise HTTPException(404, "工件记录不存在")
     frames, events = replay_observations(rows, include_frames)
+    if timings:
+        timed_stages = {visit["stage"] for visit in timings if visit["startElapsed"] is not None}
+        events = [event for event in events if event.get("stage") not in timed_stages]
+        events.extend({"type": "stage", "stage": visit["stage"], "at": visit["startElapsed"],
+                       "label": PROCESS["steps"][stages[visit["stage"]]]["label"]}
+                      for visit in timings if visit["startElapsed"] is not None and visit["stage"] in stages)
     for shot in shots:
         if shot["at"] is not None:
             events.append({"type": "capture", "at": shot["at"], "label": "固化前质检", "captureSeq": shot["captureSeq"],
                            "result": shot["result"], "observedAt": shot["capturedAt"]})
-    duration = max([row["elapsed"] for row in rows] + [event["at"] for event in events] +
+    duration = max([rollup["elapsed"] if rollup else 0] + [row["elapsed"] for row in rows] + [event["at"] for event in events] +
                    [item[key] for item in timings for key in ("startElapsed", "endElapsed") if item[key] is not None], default=0)
     summary = cycle_summary(cycle_id, duration, shots, receipts)
     result = {**summary, "captures": shots, "frames": frames, "events": sorted(events, key=lambda e: e["at"]),
-              "routingEvents": receipts, "stageTimings": timings}
-    if include_trace:
-        points = []
-        for row in reversed(trace_rows[:500]):
-            abb = json.loads(row["payload"])
-            points.append({"stage": row["stage"], "at": row["elapsed"], "tcpM": abb["tcpM"],
-                           "program": abb.get("program"), "line": abb.get("line")})
-        result.update(tracePoints=points, traceTruncated=len(trace_rows) > 500)
+              "routingEvents": receipts, "stageTimings": timings, **trace}
     return result
 
 
-def history_router(archive):
+def history_router(archive, workcell):
     router = APIRouter(prefix=f"/api/v1/lines/{PROCESS['line']}", tags=["cycle-history"])
 
+    def receive_event(writer, body, run):
+        @contextmanager
+        def guard():
+            with workcell.production_event_access(run) as allowed:
+                if not allowed:
+                    raise HTTPException(412, "当前没有匹配的自动作业，生产事件未入库。")
+                yield
+
+        with guard():
+            pass
+        writer(archive, body, commit_guard=guard)
+
+    @router.post("/live/stage-events", status_code=204, dependencies=[Depends(require_local)])
+    def stage_event(body: StageEdge, run: Annotated[str | None, Header(alias=production_run_header)] = None):
+        receive_event(record_stage_edge, body, run)
+
     @router.post("/live/routing", status_code=204, dependencies=[Depends(require_local)])
-    def feedback(body: RoutingFeedback):
-        record_feedback(archive, body)
+    def feedback(body: RoutingFeedback, run: Annotated[str | None, Header(alias=production_run_header)] = None):
+        receive_event(record_feedback, body, run)
 
     @router.get("/routing/{cycle_id:path}")
     def routing(cycle_id: str, inspectionId: str | None = None):
@@ -259,6 +331,13 @@ def history_router(archive):
     @router.get("/cycles")
     def cycles(limit: int = Query(100, ge=1, le=200), cycleId: str | None = None):
         return {"cycles": cycle_list(archive, limit, cycleId)}
+
+    @router.get("/trace/{cycle_id:path}")
+    def trace(cycle_id: str, stage: str | None = None):
+        if stage is not None and stage not in stages:
+            raise HTTPException(422, "工序无效")
+        with archive.database() as db:
+            return read_trace(db, cycle_id, stage)
 
     @router.get("/cycles/{cycle_id:path}")
     def cycle(cycle_id: str, includeFrames: bool = True, includeTrace: bool = False):

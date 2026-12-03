@@ -601,20 +601,6 @@ svg {
   height: 14px;
   flex: none;
 }
-.workspace-tabs [data-slot="tabs-trigger"][role="tab"] small {
-  font-family: var(--ef-font-ui);
-  font-stretch: var(--ef-wider);
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  line-height: 1;
-  opacity: 0.82;
-}
-.workspace-tabs [data-slot="tabs-trigger"][role="tab"][data-state="active"] small {
-  color: var(--ef-on-signal);
-  opacity: 0.88;
-}
 
 .topbar-details {
   display: flex;
@@ -624,15 +610,6 @@ svg {
   font-size: 0.86rem;
   line-height: 1.2;
   white-space: nowrap;
-}
-.topbar-clock {
-  color: var(--ef-cmdbar-text);
-  font-family: var(--ef-font-ui);
-  font-stretch: var(--ef-wide);
-  font-size: 0.86rem;
-  font-weight: 700;
-  padding-inline-start: 10px;
-  border-left: 1px solid var(--ef-cmdbar-rule);
 }
 
 .topbar-status {
@@ -1856,6 +1833,7 @@ svg {
   background: var(--ef-paper);
 }
 .number-field > span {
+  white-space: nowrap;
   font-family: var(--ef-font-ui);
   font-stretch: var(--ef-wider);
   font-size: 0.72rem;
@@ -2423,14 +2401,8 @@ svg {
   .topbar-bar {
     column-gap: 12px;
   }
-  .workspace-tabs [role="tab"] small {
-    display: none;
-  }
   .brand strong {
     font-size: 0.94rem;
-  }
-  .topbar-clock {
-    display: none;
   }
 }
 @media (max-width: 1023px) {
@@ -2469,9 +2441,6 @@ svg {
     height: 32px;
     min-height: 32px;
   }
-  .workspace-tabs [role="tab"] small {
-    display: none;
-  }
 }
 @media (max-width: 780px) {
   :root {
@@ -2485,7 +2454,6 @@ svg {
     --workspace-tab-size: 0.8125rem;
     --workspace-tab-height: 32px;
   }
-  .topbar-clock,
   .topbar-status {
     display: none;
   }
@@ -2506,8 +2474,7 @@ svg {
   .workspace-tabs [role="tab"] {
     padding: 0 8px;
   }
-  .workspace-tabs [role="tab"] svg,
-  .workspace-tabs [role="tab"] small {
+  .workspace-tabs [role="tab"] svg {
     display: none;
   }
   .inspection-photo {

@@ -9,7 +9,7 @@ import {
   Waypoints,
   Zap,
 } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { ComponentProps, MouseEvent, ReactNode } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -17,15 +17,16 @@ import { Button as LibraryButton } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { TabsList, TabsTrigger } from "@/components/ui/tabs";
 import robotArmIcon from "../assets/robot-arm.png";
+import { PLC_START_SIGNAL } from "../sim/types";
 import type { AbbLiveData, DeviceStatus, Result, WorkcellStatus } from "../sim/types";
 import type { Connection } from "../sim/useTelemetry";
 import { getEffectiveTheme, subscribeTheme, toggleTheme } from "./theme";
 
 export const workspaceTabs = [
-  { id: "monitor", label: "全景监控", sub: "MONITOR", icon: LayoutGrid },
-  { id: "replay", label: "轨迹点云", sub: "TRACE", icon: Waypoints },
-  { id: "editor", label: "场景编辑", sub: "EDITOR", icon: Box },
-  { id: "communication", label: "后端通信", sub: "NETWORK", icon: Network },
+  { id: "monitor", label: "全景监控", icon: LayoutGrid },
+  { id: "replay", label: "轨迹点云", icon: Waypoints },
+  { id: "editor", label: "场景编辑", icon: Box },
+  { id: "communication", label: "后端通信", icon: Network },
 ] as const;
 export type Workspace = (typeof workspaceTabs)[number]["id"] | "developer";
 export type Route = Workspace | "vision" | "exchange";
@@ -165,21 +166,6 @@ export function formatBeijingDateTime(date: Date, precision: "minute" | "second"
   return precision === "minute" ? localMinute : `${localMinute}:${second}`;
 }
 
-function HeaderClock() {
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  return (
-    <span className="topbar-clock ef-field" title="北京时间（UTC+8）">
-      <span className="sr-only">北京时间 </span>
-      <time dateTime={now.toISOString()}>{formatBeijingDateTime(now)}</time>
-    </span>
-  );
-}
-
 function ThemeToggle() {
   const theme = useSyncExternalStore(subscribeTheme, getEffectiveTheme);
   const isDark = theme === "dark";
@@ -225,6 +211,8 @@ export function abbOpModeInfo(opMode?: string | null): { label: string; code: st
       return { label: "手动限速", code: "MANR", tone: "warn" };
     case "MANF":
       return { label: "手动全速", code: "MANF", tone: "warn" };
+    case "MANUAL":
+      return { label: "手动模式", code: "MANUAL", tone: "warn" };
     case "AUTO_CH":
       return { label: "切换自动中", code: "AUTO_CH", tone: "warn" };
     case "MANF_CH":
@@ -259,9 +247,12 @@ export function abbCtrlStateInfo(ctrlState?: string | null): { label: string; co
 
 export function liveOperationLabel(status: WorkcellStatus | null, abbLive?: AbbLiveData | null) {
   if (!status) return "等待工作站连接";
+  if (status.ioDebugEnabled && status.blueprintRun?.state === "waiting") {
+    return status.blueprintRun.waitingFor ?? `等待模拟 PLC ${PLC_START_SIGNAL} 启动`;
+  }
   if (status.ioDebugEnabled && status.blueprintRun?.state === "running") return "作业蓝图模拟运行中";
   if (status.ioDebugEnabled && status.blueprintRun?.state === "paused") return "作业蓝图已暂停";
-  if (status.ioDebugEnabled) return "I/O 调试中，PLC 点位校验已暂停";
+  if (status.ioDebugEnabled) return "I/O 调试中，真实设备采集已暂停";
   if (status.blueprintRun?.mode === "plc") {
     if (status.blueprintRun.state === "running") return "PLC 信号驱动蓝图作业中";
     if (status.blueprintRun.state === "paused" && status.blueprintRun.waitingFor) return status.blueprintRun.waitingFor;
@@ -269,16 +260,19 @@ export function liveOperationLabel(status: WorkcellStatus | null, abbLive?: AbbL
     if (status.plc === "online" && status.blueprintRun.waitingFor) return status.blueprintRun.waitingFor;
   }
   if (status.liveRunning) return "真实作业进行中";
-  if (status.liveReady) return "现场设备就绪，等待作业";
+  if (status.robotMode === "manual") return "机器人手动模式，正在同步实机动作";
+  if (status.robotMode === "auto" && status.plc === "online") {
+    return status.liveStartLatched ? "已收到启动信号，等待 PLC 进入运行状态" : `自动模式，等待 PLC ${PLC_START_SIGNAL} 启动`;
+  }
   if (status.abb === "online") {
     const mode = abbOpModeInfo(abbLive?.opMode);
     const exec = abbLive?.running ? "RAPID 运行中" : "RAPID 待机";
-    return `ABB 在线 │ ${mode.label} │ ${exec}`;
+    return `机器人在线 │ ${mode.label} │ ${exec}`;
   }
   if (!status.planValid) return "等待配置 PLC I/O 点位";
   if (status.missingPoints.length || status.unlinkedStage)
     return "等待匹配 PLC I/O 点位";
-  return "等待 PLC I/O 和 ABB Robot 数据";
+  return "等待 PLC I/O 和机器人数据";
 }
 
 export function Header({
@@ -302,15 +296,17 @@ export function Header({
     ? workcell.ioDebugEnabled && workcell.blueprintRun?.state === "running"
       ? "蓝图模拟中"
       : workcell.ioDebugEnabled
-        ? "I/O 调试中"
+        ? workcell.blueprintRun?.state === "waiting" ? `等待模拟 ${PLC_START_SIGNAL}` : "I/O 调试中"
         : workcell.blueprintRun?.mode === "plc" && workcell.blueprintRun.state === "running"
           ? "PLC 联动中"
           : workcell.liveRunning
             ? "真实作业中"
-            : workcell.liveReady
-              ? "现场设备就绪"
+            : workcell.robotMode === "manual"
+              ? "机器人手动模式"
+              : workcell.robotMode === "auto" && workcell.plc === "online"
+                ? workcell.liveStartLatched ? "等待 PLC 运行" : `等待 ${PLC_START_SIGNAL} 启动`
               : workcell.abb === "online"
-                ? `ABB ${abbMode.code}`
+                ? `机器人 ${abbMode.label}`
                 : "等待现场数据"
     : connectionLabels[connection];
 
@@ -367,11 +363,10 @@ export function Header({
         </div>
         <nav ref={navigation} aria-label="主导航">
           <TabsList className="workspace-tabs" aria-label="工作台页面">
-            {workspaceTabs.map(({ id, label, sub, icon: Icon }) => (
+            {workspaceTabs.map(({ id, label, icon: Icon }) => (
               <TabsTrigger key={id} value={id}>
                 <Icon aria-hidden="true" />
                 <span>{label}</span>
-                <small lang="en">{sub}</small>
               </TabsTrigger>
             ))}
           </TabsList>
@@ -386,7 +381,6 @@ export function Header({
             <span className="topbar-status-dot" aria-hidden="true" />
             {status}
           </span>
-          <HeaderClock />
           <ThemeToggle />
           <a
             href="#developer"

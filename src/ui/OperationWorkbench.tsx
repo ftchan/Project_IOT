@@ -16,9 +16,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { REAL_IO_POINT_PRESETS } from "../blueprint/plcMemoryMap";
+import { isRobotIoAddress, REAL_IO_POINT_PRESETS, REAL_WORK_PLAN } from "../blueprint/plcMemoryMap";
 import { formatPlcNumber, gantryAxes, gantryReading } from "../sim/gantryFeedback";
-import { PLC_INPUT, PLC_OUTPUT, type Operation } from "../scene/document";
+import { PLC_PLAN_INPUT, PLC_OUTPUT, WORK_PLAN_OUTPUT, type Operation } from "../scene/document";
 import { ioActionLabels, writeIoSetting } from "../sim/ioDebug";
 import {
   IO_ACTIONS,
@@ -68,7 +68,7 @@ function AbbCollectorPanel({ feed }: { feed: TelemetryFeed }) {
   const [unit, setUnit] = useState("ROB_1");
   const [task, setTask] = useState("T_ROB1");
   const [tool, setTool] = useState("tool0");
-  const [interval, setIntervalSec] = useState("0.2");
+  const [interval, setIntervalSec] = useState("0.4");
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [problem, setProblem] = useState("");
@@ -117,7 +117,7 @@ function AbbCollectorPanel({ feed }: { feed: TelemetryFeed }) {
         unit: unit.trim() || "ROB_1",
         task: task.trim(),
         tool: tool.trim() || "tool0",
-        interval: Number(interval) || 0.2,
+        interval: Number(interval) || 0.4,
       };
       if (password) payload.password = password;
       const res = await fetch(LINE_API + "/abb/collector", {
@@ -127,14 +127,14 @@ function AbbCollectorPanel({ feed }: { feed: TelemetryFeed }) {
       });
       if (!res.ok) {
         const err = await res.json().catch(() => null);
-        throw new Error(typeof err?.detail === "string" ? err.detail : "保存 ABB 采集配置失败。");
+        throw new Error(typeof err?.detail === "string" ? err.detail : "保存机器人采集配置失败。");
       }
       const saved = (await res.json()) as AbbCollectorStatus;
       setCollector(saved);
       setPassword("");
-      setFeedback(saved.enabled ? "ABB 实时采集已保存并启动。" : "ABB 实时采集已停止。");
+      setFeedback(saved.enabled ? "机器人实时采集已保存并启动。" : "机器人实时采集已停止。");
     } catch (cause) {
-      setProblem(cause instanceof Error ? cause.message : "保存 ABB 采集配置失败。");
+      setProblem(cause instanceof Error ? cause.message : "保存机器人采集配置失败。");
     } finally {
       setBusy(false);
     }
@@ -161,7 +161,7 @@ function AbbCollectorPanel({ feed }: { feed: TelemetryFeed }) {
       });
       if (!res.ok) {
         const err = await res.json().catch(() => null);
-        throw new Error(typeof err?.detail === "string" ? err.detail : "连接 ABB 控制器失败。");
+        throw new Error(typeof err?.detail === "string" ? err.detail : "连接机器人控制器失败。");
       }
       const result = (await res.json()) as {
         latencyMs: number;
@@ -180,7 +180,7 @@ function AbbCollectorPanel({ feed }: { feed: TelemetryFeed }) {
         (result.programLines ? `（${result.programLines} 行源码）` : ""),
       );
     } catch (cause) {
-      setProblem(cause instanceof Error ? cause.message : "连接 ABB 控制器失败。");
+      setProblem(cause instanceof Error ? cause.message : "连接机器人控制器失败。");
     } finally {
       setBusy(false);
     }
@@ -197,22 +197,21 @@ function AbbCollectorPanel({ feed }: { feed: TelemetryFeed }) {
     >
       <header className="operation-abb-header">
         <div>
-          <span className="ef-eyebrow slash" lang="en">ABB RWS CONNECTOR</span>
-          <h2 id="abb-collector-heading">ABB 机器人实时接入</h2>
+          <h2 id="abb-collector-heading">机器人实时接入</h2>
           <p className="operation-note">
             通过 Robot Web Services 1.0 同步六轴角度至三维模型，并读取运行模式、DI / DO 变量及 RAPID 当前执行行。
           </p>
         </div>
         <div className="operation-abb-status-col">
           <span className="operation-state" data-ready={Boolean(collector?.connected)} role="status">
-            {collector?.connected
+            {collector?.paused ? "I/O 调试已暂停采集" : collector?.connected
               ? `已连接 │ ${collector.latencyMs ?? 0} ms │ 采样 ${collector.sampleCount}`
               : collector?.enabled
                 ? "自动重连中"
                 : "已停止采集"}
           </span>
           <IoSwitch
-            label="ABB 实时采集"
+            label="机器人实时采集"
             enabled={collector?.enabled ?? true}
             disabled={busy || !collector}
             onChange={(enabled) => void save(enabled)}
@@ -270,11 +269,11 @@ function AbbCollectorPanel({ feed }: { feed: TelemetryFeed }) {
           <Input id="abb-rws-tool" value={tool} onChange={(e) => setTool(e.target.value)} disabled={busy} spellCheck={false} />
         </div>
         <div>
-          <Label htmlFor="abb-rws-interval">采样间隔（秒）</Label>
+          <Label htmlFor="abb-rws-interval">运行时位姿采样间隔（秒）</Label>
           <Input
             id="abb-rws-interval"
             type="number"
-            min={0.08}
+            min={0.4}
             max={2}
             step={0.05}
             value={interval}
@@ -283,8 +282,8 @@ function AbbCollectorPanel({ feed }: { feed: TelemetryFeed }) {
           />
         </div>
         <div className="operation-abb-actions">
-          <Button type="submit" tone="accent" disabled={busy}>保存并采集</Button>
-          <Button tone="soft" disabled={busy} onClick={() => void testConnection()}>测试连接</Button>
+          <Button type="submit" tone="accent" disabled={busy}>{collector?.paused ? "保存配置" : "保存并采集"}</Button>
+          <Button tone="soft" disabled={busy || collector?.paused} onClick={() => void testConnection()}>测试连接</Button>
         </div>
       </form>
       {feedback && <p className="operation-abb-feedback ef-field" role="status">{feedback}</p>}
@@ -425,7 +424,6 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
     >
       <header className="operation-abb-header">
         <div>
-          <span className="ef-eyebrow slash" lang="en">SIEMENS S7-200 SMART</span>
           <h2 id="plc-collector-heading">PLC 实时接入</h2>
           <p className="operation-note">
             通过只读 S7comm（ISO-on-TCP 102）实时采集西门子 S7-200 SMART 的 I / Q / M / V 存储区点位与轴控状态。
@@ -433,7 +431,7 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
         </div>
         <div className="operation-abb-status-col">
           <span className="operation-state" data-ready={Boolean(collector?.connected)} role="status">
-            {collector?.connected
+            {collector?.paused ? "I/O 调试已暂停采集" : collector?.connected
               ? `已连接 │ ${collector.latencyMs ?? 0} ms │ 采样 ${collector.sampleCount}`
               : collector?.enabled
                 ? "自动重连中"
@@ -502,8 +500,8 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
           />
         </div>
         <div className="operation-abb-actions">
-          <Button type="submit" tone="accent" disabled={busy}>保存并采集</Button>
-          <Button tone="soft" disabled={busy} onClick={() => void testConnection()}>测试连接</Button>
+          <Button type="submit" tone="accent" disabled={busy}>{collector?.paused ? "保存配置" : "保存并采集"}</Button>
+          <Button tone="soft" disabled={busy || collector?.paused} onClick={() => void testConnection()}>测试连接</Button>
         </div>
       </form>
       {feedback && <p className="operation-abb-feedback ef-field" role="status">{feedback}</p>}
@@ -516,18 +514,17 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
 
 export function OperationWorkbench({
   feed,
-  plan,
   onBlueprint,
   focusIo,
 }: {
   feed: TelemetryFeed;
-  plan: readonly Operation[] | null;
   onBlueprint(): void;
   focusIo: boolean;
 }) {
   const status = useSyncExternalStore(feed.subscribe, feed.getWorkcell);
   const connection = useSyncExternalStore(feed.subscribe, feed.getConnection);
   const [applying, setApplying] = useState(false);
+  const [planDraft, setPlanDraft] = useState<Operation[] | null>(null);
   const [writing, setWriting] = useState(false);
   const [planProblem, setPlanProblem] = useState("");
   const [ioProblem, setIoProblem] = useState<{
@@ -542,7 +539,8 @@ export function OperationWorkbench({
   const online = connection === "online" && status !== null;
   const debugEnabled = status?.ioDebugEnabled ?? false;
   const directions = status?.conveyorDirections ?? defaultDirections;
-  const points = status?.ioPoints ?? noPoints;
+  const points = status?.liveIoPoints ?? noPoints;
+  const plan = planDraft ?? (status?.plan.length ? status.plan : REAL_WORK_PLAN);
   const usedActions = new Set(points.map((point) => point.action));
   const unlinked = STEPS.find((step) => step.id === status?.unlinkedStage);
 
@@ -551,7 +549,11 @@ export function OperationWorkbench({
   }, [focusIo]);
 
   async function applyPlan() {
-    if (planPending.current || !online || plan === null) return;
+    if (planPending.current || !online) return;
+    if (plan.some(entry => !PLC_PLAN_INPUT.test(entry.input) || !WORK_PLAN_OUTPUT.test(entry.output))) {
+      setPlanProblem("请填写有效的现场工序输入和输出地址。");
+      return;
+    }
     planPending.current = true;
     setApplying(true);
     setPlanProblem("");
@@ -600,11 +602,11 @@ export function OperationWorkbench({
     const pointAddress = address.trim().toUpperCase();
     if (
       !pointAddress ||
-      (!PLC_INPUT.test(pointAddress) && !PLC_OUTPUT.test(pointAddress))
+      (!PLC_PLAN_INPUT.test(pointAddress) && !PLC_OUTPUT.test(pointAddress) && !isRobotIoAddress(pointAddress))
     ) {
       setIoProblem({
         area: "points",
-        message: "请输入 I 或 Q 位地址，例如 Q0.3，位号为 0–7。",
+        message: "请输入 PLC 或机器人位地址，如 Q8.6、M10.4 或 DO10_3。",
       });
       return;
     }
@@ -654,7 +656,7 @@ export function OperationWorkbench({
       <header className="vision-title">
         <div className="vision-title-copy">
           <h1 id="operation-heading">真实作业</h1>
-          <p className="developer-page-desc">管理现场 PLC / ABB 接入状态、点位绑定与 I/O 模拟调试。</p>
+          <p className="developer-page-desc">管理现场 PLC / 机器人接入状态、点位绑定与 I/O 模拟调试。</p>
         </div>
       </header>
       <Panel
@@ -669,8 +671,8 @@ export function OperationWorkbench({
             </h2>
             <p id="io-debug-description" className="operation-note">
               {debugEnabled
-                ? "PLC 点位校验已暂停，可在全景监控切换模拟信号。"
-                : "开启后可在全景监控模拟 I/O 信号，同时暂停 PLC 点位校验。"}
+                ? "PLC 与机器人实时采集已暂停，可在全景监控切换模拟信号。"
+                : "开启后会暂停 PLC 与机器人实时采集，并在全景监控启用模拟信号。"}
             </p>
           </div>
           {debugEnabled && (
@@ -696,6 +698,14 @@ export function OperationWorkbench({
       <AbbCollectorPanel feed={feed} />
       <PlcCollectorPanel feed={feed} />
       <QualityHandoff />
+      <Panel className="operation-panel operation-debug" aria-labelledby="quality-announcement-heading">
+        <header className="operation-debug-header">
+          <div className="operation-io-title">
+            <h2 id="quality-announcement-heading">质检播报</h2>
+            <p className="operation-note">拍照后显示质检照片、播报结果，并写入产线助手当前对话。DeepSeek 使用「语音回复」中的配置。</p>
+          </div>
+        </header>
+      </Panel>
       <Panel
         className="operation-panel operation-conveyor"
         aria-labelledby="conveyor-direction-heading"
@@ -753,7 +763,7 @@ export function OperationWorkbench({
           aria-labelledby="io-debug-points-heading"
         >
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
-            <h2 id="io-debug-points-heading">I/O 调试点位</h2>
+            <h2 id="io-debug-points-heading">现场 I/O 点位</h2>
             <Button
               tone="soft"
               icon={<Database size={15} />}
@@ -771,7 +781,7 @@ export function OperationWorkbench({
               <Label htmlFor="io-debug-address">IO 地址</Label>
               <Input
                 id="io-debug-address"
-                placeholder="例如 Q0.3"
+                placeholder="例如 Q8.6 或 DO10_3"
                 value={address}
                 maxLength={10}
                 spellCheck={false}
@@ -795,7 +805,7 @@ export function OperationWorkbench({
                   <SelectValue placeholder="选择全景动作" />
                 </SelectTrigger>
                 <SelectContent>
-                  {IO_ACTIONS.map((item) => (
+                  {IO_ACTIONS.filter(item => item.id !== "workcell-start").map((item) => (
                     <SelectItem
                       key={item.id}
                       value={item.id}
@@ -811,7 +821,7 @@ export function OperationWorkbench({
               type="submit"
               tone="accent"
               disabled={
-                !online || writing || usedActions.size === IO_ACTIONS.length
+                !online || writing || IO_ACTIONS.every(item => item.id === "workcell-start" || usedActions.has(item.id))
               }
               icon={<Plus size={16} />}
             >
@@ -880,7 +890,7 @@ export function OperationWorkbench({
               </dd>
             </div>
             <div>
-              <dt>ABB Robot</dt>
+              <dt>机器人</dt>
               <dd data-state={status?.abb}>
                 {status ? deviceLabels[status.abb] : "—"}
               </dd>
@@ -890,12 +900,26 @@ export function OperationWorkbench({
             className="operation-mapping"
             aria-labelledby="operation-points-heading"
           >
-            <h3 id="operation-points-heading">PLC I/O 点位绑定</h3>
+            <h3 id="operation-points-heading">现场工序 I/O 点位绑定</h3>
             <p className="operation-note">
               {status?.planValid || debugEnabled
                 ? `已保存 ${status?.pointCount ?? 0} 个现场点位。`
-                : "在作业蓝图中保存工序的输入和输出地址，再应用点位。"}
+                : "填写并应用真实作业的工序点位。"}
             </p>
+            {STEPS.map(step => {
+              const entry = plan.find(item => item.stage === step.id) ?? { stage: step.id, input: "", output: "" };
+              return <div className="operation-io-form" key={step.id}>
+                <span>{step.label}</span>
+                {(["input", "output"] as const).map(field => (
+                  <Input key={field} aria-label={step.label + (field === "input" ? "输入" : "输出")}
+                    value={entry[field]} maxLength={10} disabled={applying}
+                    onChange={event => {
+                      const value = event.target.value.toUpperCase().trim();
+                      setPlanDraft([...plan.filter(item => item.stage !== step.id), { ...entry, [field]: value }]);
+                    }} />
+                ))}
+              </div>;
+            })}
             {!!status?.missingPoints.length && (
               <p className="operation-note">
                 未上报点位 <code>{status.missingPoints.join("、")}</code>
@@ -909,10 +933,10 @@ export function OperationWorkbench({
             <div className="operation-actions">
               <Button onClick={onBlueprint}>打开作业蓝图</Button>
               <Button
-                disabled={applying || !online || plan === null}
+                disabled={applying || !online}
                 onClick={() => void applyPlan()}
               >
-                {applying ? "正在应用…" : "应用已保存点位"}
+                {applying ? "正在应用…" : "应用现场工序点位"}
               </Button>
             </div>
             {planProblem && <Notice>{planProblem}</Notice>}

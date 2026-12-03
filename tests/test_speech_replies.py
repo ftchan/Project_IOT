@@ -170,7 +170,10 @@ class SpeechReplyTests(unittest.TestCase):
             generate.assert_called_with("正在运行。", "3", 1.5)
         with patch.object(speech_synthesis, "generate_wav", return_value=RAW_AUDIO) as generate:
             speech_synthesis.synthesize(speech_synthesis.SpeechRequest(text="正在运行。"))
-            generate.assert_called_once_with("正在运行。", "3", 1.5)
+            generate.assert_called_once_with("正在运行。", "3", 1.5, wait_for_turn=False)
+            generate.reset_mock()
+            speech_synthesis.synthesize(speech_synthesis.SpeechRequest(text="质检合格。", waitForTurn=True))
+            generate.assert_called_once_with("质检合格。", "3", 1.5, wait_for_turn=True)
         replies.set_playback(replies.PlaybackSettings(speed=1, autoPlay=False))
         with patch.object(replies, "generate_wav") as generate:
             self.assertEqual(replies.render_reply(identifier, body).body, PLAYBACK_AUDIO)

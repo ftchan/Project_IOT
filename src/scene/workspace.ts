@@ -1,7 +1,7 @@
 import { PROCESS, type Vec3 } from "../sim/types";
-import { DEFAULT_BUNDLE, DEFAULT_CONVEYOR_SCALE_Y, DEFAULT_WORKBENCH_ID, validateDocument, validateWorkPlan, type Operation, type SceneBundle, type SceneDocument } from "./document";
+import { DEFAULT_BUNDLE, DEFAULT_CONVEYOR_SCALE_Y, DEFAULT_WORKBENCH_ID, FINISHED_BOX, MAX_SCENE_ASSETS, WASTE_TRAY, upgradeModelBundle, usesRobotTool, validateDocument, validateWorkPlan, type Operation, type SceneBundle, type SceneDocument } from "./document";
 
-const DEFAULT_LAYOUT_VERSION = 5;
+const DEFAULT_LAYOUT_VERSION = 8;
 type StoredRevisions<B = SceneBundle> = { active: B; previous?: B; defaultLayoutVersion?: number };
 export type WorkspaceData<B = SceneBundle> = { revisions?: StoredRevisions<B>; workPlan?: Operation[] };
 
@@ -32,18 +32,21 @@ function alignPresetConveyors(bundle: SceneBundle): SceneBundle {
   };
 }
 
-function updateSavedBundle(bundle: SceneBundle, updateCalibration: boolean): SceneBundle {
-  const aligned = alignPresetConveyors(bundle);
+function updateSavedBundle(bundle: SceneBundle, version: number): SceneBundle {
+  const aligned = version < 6 ? alignPresetConveyors(bundle) : bundle;
   let document = aligned.document;
   const part = document.instances.find(item => item.id === "pcb-01" && item.parentId === DEFAULT_WORKBENCH_ID &&
     [PROCESS.workpiece.fixture, [0.79, 0.839575, -0.454], [0.796, 0.918, -0.454], [0.80763, 0.83958, 0.214]].some(position =>
       item.position.every((value, index) => value === position[index])));
-  if (part) {
+  if (version < 6 && part) {
     document = { ...document, instances: document.instances.map(item =>
       item === part ? { ...item, position: [...PROCESS.workpiece.infeed] as Vec3 } : item) };
   }
-  if (updateCalibration) {
-    const preset = DEFAULT_BUNDLE.document;
+  const preset = DEFAULT_BUNDLE.document;
+  const hasPresetDevices = preset.instances.filter(i => i.id !== "pcb-01" && i.assetId !== WASTE_TRAY.id && i.assetId !== FINISHED_BOX.id)
+    .every(original => document.instances.some(i => i.id === original.id && i.assetId === original.assetId && i.parentId === original.parentId));
+  const tableTopAnchor = document.anchors.find(a => a.id === "table.top" && a.ownerId === DEFAULT_WORKBENCH_ID);
+  if (version < 5) {
     const formerPositions: Record<string, Vec3> = {
       "uv-01": [-0.185, 0.718, 0.4670592],
       "gantry-01": [-0.865, 0.718, 0.11],
@@ -69,8 +72,6 @@ function updateSavedBundle(bundle: SceneBundle, updateCalibration: boolean): Sce
           !item.rotation.every((value, index) => value === original.rotation[index])) return item;
       return { ...item, position: [...original.position] };
     }) };
-    const hasPresetDevices = preset.instances.filter(item => item.id !== "pcb-01").every(original =>
-      document.instances.some(item => item.id === original.id && item.assetId === original.assetId && item.parentId === original.parentId));
     if (hasPresetDevices && !document.instances.some(item => document.assets.some(asset =>
       asset.id === item.assetId && asset.kind === "pcb"))) {
       const pcb = preset.assets.find(asset => asset.id === "pcb")!;
@@ -80,6 +81,43 @@ function updateSavedBundle(bundle: SceneBundle, updateCalibration: boolean): Sce
         document = { ...document, instances: [...document.instances, workpiece],
           assets: document.assets.some(asset => asset.id === pcb.id) ? document.assets : [...document.assets, pcb] };
       }
+    }
+  }
+  if (version < 6 && hasPresetDevices && tableTopAnchor) {
+    const tray = preset.instances.find(i => i.assetId === WASTE_TRAY.id)!;
+    const catalogEntry = document.assets.find(a => a.id === WASTE_TRAY.id);
+    const used = new Set(document.instances.map(i => i.assetId));
+    const hasSpace = document.instances.length < 128 && (catalogEntry || document.assets.length < MAX_SCENE_ASSETS);
+    if (hasSpace && (!catalogEntry || catalogEntry.kind === "tray") && !document.instances.some(i => i.id === tray.id) &&
+        !document.assets.some(a => a.kind === "tray" && used.has(a.id))) {
+      document = { ...document, assets: catalogEntry ? document.assets : [...document.assets, WASTE_TRAY],
+        instances: [...document.instances, tray] };
+    }
+  }
+  if (version < 7) {
+    const defaultRobot = preset.instances.find(item => item.id === "robot-01")!;
+    const asset = document.assets.find(item => item.id === defaultRobot.assetId);
+    const robot = document.instances.find(item => item.id === defaultRobot.id && item.assetId === asset?.id &&
+      item.parentId === defaultRobot.parentId);
+    // Reorient the preset mounting poses. Other saved headings are operator calibrations.
+    if (robot && asset && usesRobotTool(asset) && !Object.hasOwn(bundle.files, asset.id) &&
+        [0, .27].some(yaw => Math.abs(robot.rotation[1] * Math.sin(yaw / 2) + robot.rotation[3] * Math.cos(yaw / 2)) > 1 - 1e-8)) {
+      document = { ...document, instances: document.instances.map(item =>
+        item === robot ? { ...item, rotation: [...defaultRobot.rotation] } : item) };
+    }
+  }
+  if (version < 8 && hasPresetDevices && tableTopAnchor && document.instances.length < 128) {
+    const catalogEntry = document.assets.find(asset => asset.id === FINISHED_BOX.id);
+    const box = preset.instances.find(item => item.assetId === FINISHED_BOX.id)!;
+    const boxAssets = new Set(document.assets.filter(asset => asset.kind === "tray" &&
+      (asset.id === FINISHED_BOX.id || asset.filename === FINISHED_BOX.filename)).map(asset => asset.id));
+    if ((catalogEntry ? catalogEntry.kind === "tray" : document.assets.length < MAX_SCENE_ASSETS) &&
+        !document.instances.some(item => item.id === box.id || boxAssets.has(item.assetId))) {
+      document = {
+        ...document,
+        assets: catalogEntry ? document.assets : [...document.assets, FINISHED_BOX],
+        instances: [...document.instances, { ...box, position: [box.position[0], tableTopAnchor.position[1], box.position[2]] }],
+      };
     }
   }
   const plan = document.workPlan;
@@ -95,8 +133,8 @@ function currentRevisions(stored?: StoredRevisions): StoredRevisions | undefined
     bundle?.document.instances.some(instance => instance.id === DEFAULT_WORKBENCH_ID));
   const version = stored.defaultLayoutVersion ?? 0;
   if (version >= 2 || usesNewLayout) {
-    const active = updateSavedBundle(stored.active, version < DEFAULT_LAYOUT_VERSION);
-    const previous = stored.previous && updateSavedBundle(stored.previous, version < DEFAULT_LAYOUT_VERSION);
+    const active = updateSavedBundle(stored.active, version);
+    const previous = stored.previous && updateSavedBundle(stored.previous, version);
     return active === stored.active && previous === stored.previous ? stored : { ...stored, active, previous };
   }
 
@@ -176,7 +214,7 @@ async function restoreRevisions(revisions: StoredRevisions<BundleRecord>): Promi
       }
       files.push([id, blob]);
     }
-    return { document: bundle.document, files: Object.fromEntries(files) };
+    return upgradeModelBundle({ document: bundle.document, files: Object.fromEntries(files) });
   });
 }
 

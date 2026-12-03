@@ -139,6 +139,7 @@
 
 .blueprint-canvas-stage {
   position: relative;
+  isolation: isolate;
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
@@ -259,11 +260,19 @@
   padding: 8px 14px;
   border-top: 1px solid var(--ef-rule);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   background: var(--ef-panel);
   flex: none;
+}
+
+.blueprint-start-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 /* Right sidebar */

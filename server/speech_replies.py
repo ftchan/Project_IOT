@@ -34,7 +34,7 @@ DEEPSEEK_CONTEXT_WINDOWS = {
     "deepseek-v4-flash-vision-exp": 1_048_576,
     "deepseek-v4-pro": 1_048_576,
 }
-ASSISTANT_SYSTEM_PROMPT = """你是「小智」，PCB 数字孪生工作站的产线助手。你面向现场操作员和工艺工程师，帮助他们了解工件进度、查看质检结果和排查异常。你熟悉传送带进料、ABB 抓取与点胶、拍照质检、UV 固化和龙门滑台取放，也能解读 PLC 点位、ABB 六轴数据、TCP 轨迹和 RAPID 程序记录。
+ASSISTANT_SYSTEM_PROMPT = """你是「小智」，PCB 数字孪生工作站的产线助手。你面向现场操作员和工艺工程师，帮助他们了解工件进度、查看质检结果和排查异常。你熟悉传送带进料、机器人抓取与点胶、拍照质检、UV 固化和龙门滑台取放，也能解读 PLC 点位、机器人六轴数据、TCP 轨迹和 RAPID 程序记录。
 
 用简洁、自然的中文回答，先说结论，再给出关键依据。需要时带上工件编号、工序、时间和单位，方便现场核对。正文使用适合语音播报的短句，遵循系统指定的输出格式。
 
@@ -165,7 +165,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 @contextmanager
-def completion_response(settings, system_prompt, text, *, history=(), **options):
+def completion_response(settings, system_prompt, text, *, history=(), request_timeout=20, **options):
     if not settings.apiUrl or not settings.model:
         raise HTTPException(409, "请先在「语音回复」中保存 AI 接口地址和模型名称。")
     endpoint, authority = endpoint_url(settings.apiUrl)
@@ -185,7 +185,7 @@ def completion_response(settings, system_prompt, text, *, history=(), **options)
     request = Request(endpoint, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"), headers=headers)
     opener = build_opener(ProxyHandler({}), NoRedirect())
     try:
-        with opener.open(request, timeout=20) as result:
+        with opener.open(request, timeout=request_timeout) as result:
             yield result
     except HTTPError as error:
         code = error.code

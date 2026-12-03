@@ -7,10 +7,11 @@ import { fileURLToPath } from 'node:url';
 const models = fileURLToPath(new URL('../models/', import.meta.url));
 const monitor = join(models, 'monitor');
 const ratios = new Map([
-  ['ABB 机器人.glb', '0.55'],
+  ['六轴机器人.glb', '0.55'],
   ['工作台.glb', '0.18'],
   ['胶筒.glb', '0.10'],
   ['龙门架.glb', '0.24'],
+  ['龙门架_新2.glb', '0.24'],
 ]);
 const originals = {};
 mkdirSync(monitor, { recursive: true });

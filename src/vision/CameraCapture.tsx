@@ -2,7 +2,7 @@ import { Camera, CameraOff } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "../ui/common";
 import { visionApi, type CaptureContext, type VisionSession } from "./api";
-import { useUsbCamera } from "./useUsbCamera";
+import { useWorkcellCamera } from "./CameraSystem";
 import { status } from "./presentation";
 import "./camera.css";
 
@@ -10,11 +10,19 @@ export function CameraCapture({ onCaptured, extraActions }: {
   onCaptured(record: VisionSession): void;
   extraActions?: ReactNode;
 }) {
-  const camera = useUsbCamera();
+  const camera = useWorkcellCamera();
+  const video = useRef<HTMLVideoElement>(null);
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; failed?: boolean }>();
   const [target, setTarget] = useState<CaptureContext>();
+  useEffect(() => {
+    const element = video.current;
+    if (!element) return;
+    element.srcObject = camera.stream ?? null;
+    if (camera.stream) void element.play().catch(() => {});
+    return () => { element.srcObject = null; };
+  }, [camera.stream]);
   useEffect(() => {
     if (!camera.online) return;
     const controller = new AbortController();
@@ -59,7 +67,7 @@ export function CameraCapture({ onCaptured, extraActions }: {
 
   return <div className="camera-capture">
     <div className="camera-feed">
-      <video ref={camera.video} muted playsInline aria-label="USB 摄像头实时预览" />
+      <video ref={video} muted playsInline aria-label="USB 摄像头实时预览" />
       {camera.preview && <img key={camera.preview} src={camera.preview} alt="USB 摄像头实时预览"
         onError={() => camera.previewFailed(camera.preview)} />}
       {!camera.online && <div className="camera-placeholder">

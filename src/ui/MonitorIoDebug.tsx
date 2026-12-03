@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { controlBlueprintRun, ioActionLabels, writeIoSetting } from "../sim/ioDebug";
-import { IO_DEBUG_URL, type IoPointStatus } from "../sim/types";
+import { IO_DEBUG_URL, PLC_START_SIGNAL, type IoPointStatus } from "../sim/types";
 import { Button, Notice } from "./common";
 import { IoSwitch } from "./IoSwitch";
 
@@ -41,9 +41,11 @@ function DebugPoint({ point }: { point: IoPointStatus }) {
 export function MonitorIoDebug({
   points,
   blueprintRunning,
+  blueprintWaiting,
 }: {
   points: readonly IoPointStatus[];
   blueprintRunning?: boolean;
+  blueprintWaiting?: boolean;
 }) {
   const [stopping, setStopping] = useState(false);
 
@@ -61,13 +63,15 @@ export function MonitorIoDebug({
     <header className="monitor-io-header">
       <div>
         <h3>模拟信号</h3>
-        <p className="monitor-panel-caption">PLC 点位校验已暂停</p>
+        <p className="monitor-panel-caption">真实设备采集已暂停</p>
       </div>
       <a href={IO_DEBUG_URL}>配置点位</a>
     </header>
-    {blueprintRunning && (
+    {(blueprintWaiting || blueprintRunning) && (
       <div className="monitor-blueprint-banner" role="status">
-        <span>作业蓝图正在驱动 3D 场景，停止蓝图后可单点手动调试。</span>
+        <span>{blueprintWaiting
+          ? `将模拟 PLC ${PLC_START_SIGNAL} 从关切到开，启动作业蓝图。`
+          : "使用「等待模拟 I/O」时，先设置唯一的 OK 或 NG，再开启视觉检测完成信号。"}</span>
         <Button tone="soft" disabled={stopping} onClick={() => void stopBlueprint()}>
           {stopping ? "正在停止…" : "停止蓝图"}
         </Button>

@@ -1,18 +1,19 @@
-import { ArrowUp, History, Mic, MicOff, Plus, Settings2, Square, SquarePen, Volume1, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowUp, History, Mic, MicOff, Plus, Settings2, Square, SquarePen, Trash2, Volume1, Volume2, VolumeX, X } from "lucide-react";
 import { AnimatePresence, domAnimation, LazyMotion, useReducedMotion } from "motion/react";
 import { div as MotionDiv } from "motion/react-m";
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties,
   type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { AnimatedCircularProgressBar } from "@/components/ui/animated-circular-progress-bar";
-import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
-import { clamp, fmtTime, STEPS, type Frame } from "../sim/types";
+import { clamp, fmtTime, STEPS, type Frame, type QualityAnnouncement } from "../sim/types";
 import { Button, formatBeijingDateTime } from "./common";
 import { AssistantVoicePicker } from "./AssistantVoicePicker";
-import { addAssistantTurn, finishAssistantTurn, getAssistantHistory, previewAssistantTurn,
+import { InspectionEvidenceCard } from "./InspectionEvidence";
+import { addAssistantTurn, addInspectionTurn, deleteConversation, finishAssistantTurn, getAssistantHistory, previewAssistantTurn,
   refreshAssistantConversations, restoreAssistantHistory, selectConversation, startNewConversation,
-  subscribeAssistantHistory, type AssistantReply as Reply, type AssistantTurn } from "./assistantHistory";
+  subscribeAssistantHistory, type AssistantConversation, type AssistantReply as Reply, type AssistantTurn } from "./assistantHistory";
 import { askOperationData, defaultPlayback, loadContextWindow, loadPlaybackSettings, loadRuleAnswer, matchSpeechText,
   type RuleMatch, type SpeechMatch, type TokenUsage } from "./speechReplies";
 import { useLocalSpeech, type SpeechCommandHandler } from "./useLocalSpeech";
@@ -21,6 +22,8 @@ import "./assistant-drawer.css";
 
 const readbackKey = "iot.speech.readback";
 const autoSpeakKey = "iot.speech.auto-speak-answers";
+const qualitySpeechKey = "iot.quality.speech";
+const noQualityAnnouncements: QualityAnnouncement[] = [];
 const tokenNumber = new Intl.NumberFormat("zh-CN");
 const contextPercent = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 2 });
 const minVisibleContextArc = 4;
@@ -299,10 +302,11 @@ function AssistantContextUsage({ usage, configuredLimit }: { usage?: TokenUsage 
   );
 }
 
-export function MonitorAssistant({ active, visible = true, frame, onEvidence, onCommand, answerQuestion }: {
+export function MonitorAssistant({ active, visible = true, frame, qualityAnnouncements = noQualityAnnouncements, onEvidence, onCommand, answerQuestion }: {
   active: boolean;
   visible?: boolean;
   frame: Frame | null;
+  qualityAnnouncements?: QualityAnnouncement[];
   onEvidence(shot: 1 | 2, id?: string): void;
   onCommand: SpeechCommandHandler;
   answerQuestion?(question: string): Reply;
@@ -311,10 +315,17 @@ export function MonitorAssistant({ active, visible = true, frame, onEvidence, on
   const [hasOpened, setHasOpened] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<AssistantConversation>();
+  const [deleting, setDeleting] = useState(false);
+  const [deleteProblem, setDeleteProblem] = useState("");
   const [floatOpen, setFloatOpen] = useState(false);
   const [floatTurnId, setFloatTurnId] = useState<string | null>(null);
   const [floatNote, setFloatNote] = useState<{ user?: string; reply?: string } | null>(null);
   const [floatHovered, setFloatHovered] = useState(false);
+  const [qualityBubble, setQualityBubble] = useState<{ id: string; problem?: string; played?: boolean }>();
+  const lastQualityCapture = useRef<string>(undefined);
+  const qualityBubbleElement = useRef<HTMLElement>(null);
+  const seenQualityTurns = useRef(new Set<string>());
   const [localOnly, setLocalOnly] = useState(false);
   const [draft, setDraft] = useState("");
   const {
@@ -359,6 +370,9 @@ export function MonitorAssistant({ active, visible = true, frame, onEvidence, on
   const widthDrag = useRef<{ pointer: number; x: number; initial: number; current: number; preference?: number }>(null);
   const historyRequest = useRef<Promise<void> | null>(null);
   const requests = useRef(new Map<string, AbortController>());
+  const qualityPlaybackQueue = useRef(Promise.resolve());
+  const waitingQualitySpeech = useRef(new Map<string, string>());
+  const queuedQualitySpeech = useRef(new Set<string>());
   const drawerOpen = active && open;
   const drawerOpenRef = useRef(drawerOpen);
   useEffect(() => { drawerOpenRef.current = drawerOpen; }, [drawerOpen]);
@@ -393,6 +407,103 @@ export function MonitorAssistant({ active, visible = true, frame, onEvidence, on
     active || hasOpened,
     localSpeech.resumeListening,
   );
+  function playQuality(text: string, fromClick = false, id?: string) {
+    if (id && queuedQualitySpeech.current.has(id)) return;
+    if (fromClick && id) waitingQualitySpeech.current.delete(id);
+    if (fromClick) playback.prepareOutput();
+    if (id) queuedQualitySpeech.current.add(id);
+    qualityPlaybackQueue.current = qualityPlaybackQueue.current.then(async () => {
+      const settings = await loadPlaybackSettings(AbortSignal.timeout(3000)).catch(() => replyPlaybackRef.current);
+      replyPlaybackRef.current = settings;
+      setReplyPlayback(settings);
+      const updateBubble = (problem?: string, played = false) => {
+        if (id) setQualityBubble(current => current?.id === id ? { id, problem, played } : current);
+      };
+      if (id && !fromClick && (document.hidden || navigator.userActivation?.hasBeenActive === false)) {
+        waitingQualitySpeech.current.set(id, text);
+        queuedQualitySpeech.current.delete(id);
+        if (!document.hidden) updateBubble("与页面交互后将自动播报，也可点击重播。");
+        return;
+      }
+      if (id) {
+        try {
+          const queued = (localStorage.getItem(qualitySpeechKey) ?? "").split(",").filter(Boolean);
+          if (!fromClick && queued.includes(id)) {
+            queuedQualitySpeech.current.delete(id);
+            updateBubble(undefined, true);
+            return;
+          }
+          localStorage.setItem(qualitySpeechKey, [...queued.filter(item => item !== id).slice(-23), id].join(","));
+        } catch { /* Playback still works without shared storage. */ }
+      }
+      updateBubble();
+      playback.enqueueInspection(text, settings, (played, problem) => {
+        if (id) queuedQualitySpeech.current.delete(id);
+        updateBubble(played ? undefined : problem ?? "播报已中断，可点击重播。", played);
+      });
+    });
+  }
+  const enqueueQuality = useEffectEvent(playQuality);
+  const saveQuality = useEffectEvent(async (event: QualityAnnouncement, time: number) => {
+    if (!event.text) return;
+    if (!getAssistantHistory().activeConversationId) await restoreAssistantHistory();
+    addInspectionTurn(event, time);
+  });
+  useEffect(() => {
+    if (!active || !visible) return;
+    const recent = qualityAnnouncements.filter(event => {
+      const time = Date.parse(event.capturedAt);
+      return Number.isFinite(time) && Date.now() - time < 60000;
+    }).sort((first, next) => first.capturedAt.localeCompare(next.capturedAt));
+    const latest = recent.at(-1);
+    if (latest && latest.id !== lastQualityCapture.current) {
+      lastQualityCapture.current = latest.id;
+      setQualityBubble({ id: latest.id });
+    }
+    const key = "iot.quality.announcements";
+    for (const event of recent) {
+      if (!event.text || seenQualityTurns.current.has(event.id)) continue;
+      seenQualityTurns.current.add(event.id);
+      try {
+        const saved = (sessionStorage.getItem(key) ?? "").split(",");
+        if (saved.includes(event.id)) continue;
+        sessionStorage.setItem(key, [...saved.slice(-23), event.id].join(","));
+      } catch { /* The in-memory ids still prevent repeats during this session. */ }
+      void saveQuality(event, Date.parse(event.capturedAt));
+      enqueueQuality(event.text, false, event.id);
+    }
+  }, [active, visible, qualityAnnouncements]);
+  useEffect(() => {
+    if (!qualityBubble?.played) return;
+    const timer = window.setTimeout(() => {
+      if (qualityBubbleElement.current?.matches(":hover, :focus-within")) return;
+      setQualityBubble(current => current === qualityBubble ? undefined : current);
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [qualityBubble]);
+  useEffect(() => {
+    if (!active) return;
+    let timer: number;
+    function resumeQualitySpeech() {
+      if (document.hidden || !waitingQualitySpeech.current.size) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        for (const [id, text] of waitingQualitySpeech.current) {
+          waitingQualitySpeech.current.delete(id);
+          enqueueQuality(text, false, id);
+        }
+      }, 0);
+    }
+    window.addEventListener("pointerup", resumeQualitySpeech);
+    window.addEventListener("keydown", resumeQualitySpeech);
+    document.addEventListener("visibilitychange", resumeQualitySpeech);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pointerup", resumeQualitySpeech);
+      window.removeEventListener("keydown", resumeQualitySpeech);
+      document.removeEventListener("visibilitychange", resumeQualitySpeech);
+    };
+  }, [active]);
   speakWakeRef.current = (reply: string) => {
     const settings = replyPlaybackRef.current;
     playback.speakWakeReply(reply || input.wakeReply || "我在，请说", {
@@ -436,7 +547,7 @@ export function MonitorAssistant({ active, visible = true, frame, onEvidence, on
   }
 
   function handleNewConversation() {
-    playback.stop();
+    playback.interruptReplies();
     cancelAssistantRequests(requests.current);
     setTextPending(false);
     setSettingsOpen(false);
@@ -456,12 +567,32 @@ export function MonitorAssistant({ active, visible = true, frame, onEvidence, on
 
   function handleSelectConversation(conversationId: string) {
     if (conversationId !== activeConversationId) {
-      playback.stop();
+      playback.interruptReplies();
       cancelAssistantRequests(requests.current);
       setTextPending(false);
       void selectConversation(conversationId);
     }
     setHistoryOpen(false);
+  }
+
+  async function removeConversation() {
+    if (!pendingDelete || deleting) return;
+    const target = pendingDelete.id;
+    setDeleting(true);
+    setDeleteProblem("");
+    try {
+      if (target === activeConversationId) {
+        playback.interruptReplies();
+        cancelAssistantRequests(requests.current);
+        setTextPending(false);
+      }
+      await deleteConversation(target);
+      setPendingDelete(undefined);
+    } catch (error) {
+      setDeleteProblem(error instanceof Error ? error.message : "无法删除产线助手对话。");
+    } finally {
+      setDeleting(false);
+    }
   }
 
   const closeOnExit = useEffectEvent(() => {
@@ -620,7 +751,7 @@ export function MonitorAssistant({ active, visible = true, frame, onEvidence, on
       }
       reply(withCorrection);
       if (play) {
-        if (replace) playback.stop();
+        if (replace) playback.interruptReplies();
         if (fixedRule && !confirmation) playback.enqueueRule(fixedRule, effectiveText);
         else if (withCorrection.speech?.audio) playback.enqueueAudio(withCorrection.speech.audio);
         else if (!withCorrection.speech?.audioError) playback.enqueue(speechText, withCorrection.speech?.voice);
@@ -653,7 +784,7 @@ export function MonitorAssistant({ active, visible = true, frame, onEvidence, on
       const analyze = !replyRule && (commandId === "analyze_workpiece" || commandId === "speak_analysis");
       if (!replyRule && commandId && !analyze) {
         if (commandId === "new_conversation") {
-          playback.stop();
+          playback.interruptReplies();
           for (const [reqId, controller] of requests.current) {
             if (reqId !== id) {
               controller.abort();
@@ -803,6 +934,7 @@ export function MonitorAssistant({ active, visible = true, frame, onEvidence, on
           : input.reason === "no_speech" ? "未听到指令 │ 已返回待命"
             : `待命 │ ${wakeLabel}`;
   const floatStatusLive = awakened || floatPending || speaking;
+  const qualityEvent = !drawerOpen && qualityAnnouncements.find(event => event.id === qualityBubble?.id);
   const triggerTitle = awakened
     ? "产线助手（已唤醒，正在聆听指令）"
     : listening
@@ -812,7 +944,25 @@ export function MonitorAssistant({ active, visible = true, frame, onEvidence, on
     <Dialog open={drawerOpen} onOpenChange={changeOpen}>
       {visible && (
         <div className="scene-assistant">
-          {showFloat && (
+          {qualityEvent && (
+            <aside ref={qualityBubbleElement} className="assistant-float-stack quality-result-bubble" aria-label="质检播报">
+              <div className="assistant-float-head">
+                <strong className="assistant-float-eyebrow">质检播报</strong>
+                <div className="assistant-float-head-actions">
+                  {qualityEvent.text && <button type="button" className="assistant-float-btn" disabled={!canPlay}
+                    onClick={() => { if (qualityEvent.text) playQuality(qualityEvent.text, true, qualityEvent.id); }}>重播</button>}
+                  <button type="button" className="assistant-float-btn" onClick={() => changeOpen(true)}>打开对话</button>
+                  <button type="button" className="assistant-float-btn is-icon" aria-label="关闭质检播报"
+                    onClick={() => setQualityBubble(undefined)}><X size={13} aria-hidden="true" /></button>
+                </div>
+              </div>
+              <div className="assistant-float-reply quality-bubble-body">
+                <InspectionEvidenceCard key={qualityEvent.id} evidence={qualityEvent} analysis={qualityEvent.text} />
+                {qualityBubble?.problem && <p className="quality-photo-caption assistant-error" role="status">{qualityBubble.problem}</p>}
+              </div>
+            </aside>
+          )}
+          {showFloat && !qualityEvent && (
             <aside
               className="assistant-float-stack"
               aria-live="polite"
@@ -821,7 +971,7 @@ export function MonitorAssistant({ active, visible = true, frame, onEvidence, on
               onMouseLeave={() => setFloatHovered(false)}
             >
               <div className="assistant-float-head">
-                <span className="assistant-float-eyebrow">// VOICE</span>
+                <strong className="assistant-float-eyebrow">语音助手</strong>
                 <span className="assistant-float-tag" data-live={floatStatusLive || undefined}>
                   {floatStatusLabel}
                 </span>
@@ -1021,7 +1171,6 @@ export function MonitorAssistant({ active, visible = true, frame, onEvidence, on
           <section id={historyPanelId} className="assistant-history-panel" aria-label="对话历史列表">
             <div className="assistant-history-head">
               <div className="assistant-history-title">
-                <span className="ef-eyebrow slash">CONVERSATIONS</span>
                 <div className="assistant-history-heading-row">
                   <h3>对话历史</h3>
                   <span className="ef-field assistant-history-total">共 {conversations.length} 条</span>
@@ -1039,7 +1188,7 @@ export function MonitorAssistant({ active, visible = true, frame, onEvidence, on
               {loadingConversations && conversations.length === 0 ? (
                 <div className="assistant-history-loading" role="status">
                   <div className="ef-progress is-unknown" aria-hidden="true">
-                    <span className="ef-eyebrow slash">LOADING</span>
+                    <span className="ef-eyebrow slash">历史对话</span>
                     <span className="ef-field">读取中</span>
                     <i />
                   </div>
@@ -1071,12 +1220,30 @@ export function MonitorAssistant({ active, visible = true, frame, onEvidence, on
                             </span>
                           </span>
                         </button>
+                        <Button tone="plain" className="assistant-history-delete" aria-label={`删除对话 ${item.title}`} title="删除对话"
+                          icon={<Trash2 size={16} aria-hidden="true" />}
+                          onClick={() => { setDeleteProblem(""); setPendingDelete(item); }} />
                       </li>
                     );
                   })}
                 </ol>
               )}
             </div>
+            <Dialog open={Boolean(pendingDelete)} onOpenChange={next => { if (!next && !deleting) setPendingDelete(undefined); }}>
+              <DialogContent showCloseButton={false}>
+                <DialogHeader>
+                  <DialogTitle>删除对话</DialogTitle>
+                  <DialogDescription>将永久删除「{pendingDelete?.title}」及其消息、质检数据和照片。</DialogDescription>
+                </DialogHeader>
+                {deleteProblem && <p className="assistant-error" role="alert">{deleteProblem}</p>}
+                <DialogFooter>
+                  <DialogClose asChild><Button disabled={deleting}>取消</Button></DialogClose>
+                  <Button tone="accent" disabled={deleting} onClick={() => void removeConversation()}>
+                    {deleting ? "正在删除…" : "确认删除"}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
           </section>
         ) : (
         <div ref={thread} id={threadId} className="assistant-thread" tabIndex={0} role="region" aria-label="对话记录">
@@ -1085,7 +1252,7 @@ export function MonitorAssistant({ active, visible = true, frame, onEvidence, on
               {loadingTurns && turns.length === 0 ? (
                 <div className="assistant-history-loading" role="status">
                   <div className="ef-progress is-unknown" aria-hidden="true">
-                    <span className="ef-eyebrow slash">RESTORING</span>
+                    <span className="ef-eyebrow slash">恢复会话</span>
                     <span className="ef-field">载入对话</span>
                     <i />
                   </div>
@@ -1101,7 +1268,7 @@ export function MonitorAssistant({ active, visible = true, frame, onEvidence, on
                 const pending = !turn.reply && !turn.preview;
                 return (
                   <div className="assistant-turn" key={turn.id}>
-                    <MotionDiv className="assistant-message is-user"
+                    {turn.source !== "inspection" && <MotionDiv className="assistant-message is-user"
                       initial={animateTurn ? { opacity: 0, y: 10, scale: 0.96 } : false}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       transition={{ duration: 0.24, ease: bubbleEase }}
@@ -1109,7 +1276,7 @@ export function MonitorAssistant({ active, visible = true, frame, onEvidence, on
                       <span className="sr-only">你：</span>
                       {turn.source === "voice" && <span className="assistant-voice-label"><Mic size={12} aria-hidden="true" />语音</span>}
                       <p>{turn.text}</p>
-                    </MotionDiv>
+                    </MotionDiv>}
                     <MotionDiv className="assistant-message"
                       data-error={turn.reply?.error}
                       data-structured={turn.reply?.ai?.structured || undefined}
@@ -1125,8 +1292,11 @@ export function MonitorAssistant({ active, visible = true, frame, onEvidence, on
                           initial={animateTurn ? { opacity: 0, y: 4 } : false}
                           animate={{ opacity: 1, y: 0 }}
                           transition={{ duration: 0.22, ease: bubbleEase }}>
-                          {turn.reply.title && <h3>{formatReplyTimes(turn.reply.title)}</h3>}
-                          {turn.reply.text && <p>{formatReplyTimes(turn.reply.text)}</p>}
+                          {turn.inspection ? <InspectionEvidenceCard evidence={turn.inspection} analysis={turn.reply.text} /> : <>
+                            {turn.reply.title && <h3>{formatReplyTimes(turn.reply.title)}</h3>}
+                            {turn.source === "inspection" && <small>{turn.text}</small>}
+                            {turn.reply.text && <p>{formatReplyTimes(turn.reply.text)}</p>}
+                          </>}
                           {turn.reply.speech?.audioError && <small className="assistant-error">语音暂不可用，可点击「播报回复」重试。</small>}
                           {!!turn.reply.facts?.length && <dl className="assistant-facts">
                             {turn.reply.facts.map((fact, index) => (
@@ -1148,9 +1318,14 @@ export function MonitorAssistant({ active, visible = true, frame, onEvidence, on
                                 查看质检证据
                               </Button>}
                               {(turn.reply.title || turn.reply.speech) && <Button
-                                disabled={!canPlay || (!turn.reply.speech?.audio && turn.reply.speech?.systemRate === undefined && !playback.voice)}
+                                disabled={!canPlay || (turn.source !== "inspection" &&
+                                  !turn.reply.speech?.audio && turn.reply.speech?.systemRate === undefined && !playback.voice)}
                                 icon={<Volume2 size={15} />}
                                 onClick={() => {
+                                  if (turn.source === "inspection" && turn.reply) {
+                                    playQuality(turn.reply.text, true);
+                                    return;
+                                  }
                                   const speech = turn.reply?.speech;
                                   if (speech?.systemRate !== undefined) {
                                     playback.enqueueSystem(speech.text, speech.systemRate);

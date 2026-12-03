@@ -14,7 +14,7 @@ from fastapi import HTTPException
 import numpy as np
 
 from server.cycle_history import read_cycle, cycle_list
-from server.operation import AbbObservation, PlcObservation, Workcell
+from server.operation import AbbObservation, PlcObservation, Workcell, start_signal
 from server.operation_archive import OperationArchive
 from server.operation_assistant import OperationQuestion, assistant_router
 from server.operation_queries import OperationQuery, StageEdge, read_operation, record_stage_edge
@@ -35,10 +35,15 @@ class RehearsalTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.archive = OperationArchive(self.root / "operation.db")
+        self.addCleanup(self.archive.close)
         self.cell = Workcell(self.root / "mode.json", self.archive)
 
     def plc(self, board, stage, elapsed):
-        sample = PlcObservation(io={"M10.4": 0, "M10.5": 0, "M10.6": 0}, running=True,
+        if self.cell.plc is None:
+            self.cell.observe("abb", AbbObservation(running=False, joints=[0] * 6, tcpM=[0, 0, 0],
+                                                    opMode="AUTO", tcpValid=False))
+            self.cell.observe("plc", PlcObservation(io={start_signal: 0}, running=False))
+        sample = PlcObservation(io={"M10.4": 0, "M10.5": 0, "M10.6": 0, start_signal: 1}, running=True,
                                 cycleId=board, stage=stage, elapsed=elapsed)
         self.cell.observe("plc", sample)
 
@@ -142,7 +147,7 @@ class RehearsalTests(unittest.TestCase):
     def test_only_real_abb_points_enter_the_pair_projection(self):
         self.plc("B21", "dispense", 4.5)
         self.cell.observe("abb", AbbObservation(running=True, joints=[0] * 6, tcpM=[.5, .8, .1],
-                                               program="Test", line=21))
+                                               opMode="AUTO", program="Test", line=21))
         trace = read_cycle(self.archive, "B21", False, True)
         self.assertEqual(trace["tracePoints"], [{"stage": "dispense", "at": 4.5, "tcpM": [.5, .8, .1],
                                                 "program": "Test", "line": 21}])

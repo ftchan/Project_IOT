@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { LINE_API, PROCESS, type Frame, type Snapshot, type WorkcellStatus } from "./types";
+import { LINE_API, PROCESS, type Frame, type QualityAnnouncement, type Snapshot, type WorkcellStatus } from "./types";
 
 export type Connection = "connecting" | "online" | "offline";
 
@@ -14,6 +14,8 @@ function createTelemetryFeed() {
   let connection: Connection = "connecting";
   let currentFrame: Frame | null = null;
   let workcell: WorkcellStatus | null = null;
+  let qualityAnnouncements: QualityAnnouncement[] = [];
+  let liveCaptureId: string | null = null;
   let workcellKey: string | undefined;
   let lastNotifyAt = 0;
   let pendingNotify: number | undefined;
@@ -62,6 +64,8 @@ function createTelemetryFeed() {
     getConnection: () => connection,
     getWorkcell: () => workcell,
     getAbbLive: () => snapshot?.abbLive ?? null,
+    getQualityAnnouncements: () => qualityAnnouncements,
+    getLiveCaptureId: () => liveCaptureId,
     getPlcIO: () => snapshot?.plcIO ?? null,
     getPlcRegisters: () => snapshot?.plcRegisters ?? null,
     samples,
@@ -78,6 +82,12 @@ function createTelemetryFeed() {
         currentFrame = message.frame;
       }
       snapshot = message;
+      const events = message.qualityAnnouncements ?? [];
+      const announcementChanged = events.length !== qualityAnnouncements.length || events.some((event, index) =>
+        event.id !== qualityAnnouncements[index]?.id || event.text !== qualityAnnouncements[index].text);
+      if (announcementChanged) qualityAnnouncements = events;
+      const triggerChanged = liveCaptureId !== (message.liveCaptureId ?? null);
+      liveCaptureId = message.liveCaptureId ?? null;
       const workcellChanged = updateWorkcell(message.workcell);
       const connectionChanged = fromSocket && connection !== "online";
       if (connectionChanged) connection = "online";
@@ -94,7 +104,7 @@ function createTelemetryFeed() {
         prevAbb?.program !== nextAbb?.program ||
         prevAbb?.line !== nextAbb?.line ||
         prevAbb?.programRevision !== nextAbb?.programRevision;
-      if (!prevSnapshot || connectionChanged || workcellChanged || cycleChanged || framePresenceChanged || operationChanged || abbImportantChanged) {
+      if (!prevSnapshot || connectionChanged || workcellChanged || cycleChanged || framePresenceChanged || operationChanged || abbImportantChanged || announcementChanged || triggerChanged) {
         notifyNow();
       } else {
         scheduleNotify();
@@ -104,10 +114,16 @@ function createTelemetryFeed() {
       if (connection === next) return;
       connection = next;
       if (next === "offline") {
-        updateWorkcell();
+        const debugStatus = workcell?.ioDebugEnabled ? workcell : undefined;
+        const run = debugStatus?.blueprintRun;
+        updateWorkcell(debugStatus && run?.state === "running"
+          ? { ...debugStatus, blueprintRun: { ...run, state: "paused" } }
+          : debugStatus);
+        liveCaptureId = null;
         if (snapshot) {
           clearFrames();
-          snapshot = { ...snapshot, frame: null, plcIO: null, plcRegisters: null, abbLive: null, workcell: undefined };
+          snapshot = { ...snapshot, operation: "idle", frame: null, liveCaptureId: null,
+            plcIO: null, plcRegisters: null, abbTcp: null, robotIO: null, abbLive: null, workcell: workcell ?? undefined };
         }
       }
       notifyNow();

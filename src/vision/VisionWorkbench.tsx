@@ -3,7 +3,6 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import type { Operation } from "../scene/document";
 import type { TelemetryFeed } from "../sim/useTelemetry";
 import { Button, Notice, Panel, ResultBadge, developerTools, type DeveloperTool } from "../ui/common";
 import { LoadingPanel } from "../ui/Loading";
@@ -27,7 +26,7 @@ const toolIcons: Record<DeveloperTool, typeof Camera> = {
   speech: AudioLines,
 };
 const toolDescriptions: Record<DeveloperTool, string> = {
-  operation: "管理现场 PLC / ABB 接入状态、点位绑定与 I/O 模拟调试。",
+  operation: "管理现场 PLC / 机器人接入状态、点位绑定与 I/O 模拟调试。",
   camera: "连接本地 USB 工业相机，实时预览并手动采集质检照片。",
   samples: "使用内置双拍测试样图，快速验证 PCB 定位与胶路分析算法。",
   comparison: "",
@@ -36,9 +35,9 @@ const toolDescriptions: Record<DeveloperTool, string> = {
   speech: "配置关键词语音回复规则、语音合成引擎与 AI 问答接口。",
 };
 
-export function DeveloperWorkbench({ view, query, onToolChange, feed, plan, onBlueprint }: {
+export function DeveloperWorkbench({ view, query, onToolChange, feed, onBlueprint }: {
   view: DeveloperTool; query: URLSearchParams; onToolChange(tool: DeveloperTool): void;
-  feed: TelemetryFeed; plan: readonly Operation[] | null; onBlueprint(): void;
+  feed: TelemetryFeed; onBlueprint(): void;
 }) {
   return <div className="developer-tools">
     <nav className="developer-tool-menu" aria-label="开发者工具">
@@ -52,7 +51,7 @@ export function DeveloperWorkbench({ view, query, onToolChange, feed, plan, onBl
         </a>;
       })}
     </nav>
-    {view === "operation" ? <OperationWorkbench feed={feed} plan={plan} onBlueprint={onBlueprint}
+    {view === "operation" ? <OperationWorkbench feed={feed} onBlueprint={onBlueprint}
       focusIo={query.get("section") === "io"} /> :
       view === "comparison" ? <Suspense fallback={<LoadingPanel message="正在加载同图调参…" />}>
       <VisionComparison />

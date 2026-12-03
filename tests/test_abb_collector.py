@@ -11,6 +11,7 @@ from server.abb_collector import (
     AbbCollectorManager,
     AbbCollectorUpdate,
     build_rws_client,
+    default_base_transform,
     fetch_rapid_module,
     poll_abb_once,
 )
@@ -89,6 +90,16 @@ def mock_abb_rws():
 
 
 class AbbLiveIntegrationTests(unittest.TestCase):
+    def test_default_robot_mount_points_forward_in_the_scene(self):
+        rotation, _ = default_base_transform()
+        for native, scene in (
+            ([1, 0, 0], [0, 0, 1]),
+            ([0, 1, 0], [1, 0, 0]),
+            ([0, 0, 1], [0, 1, 0]),
+        ):
+            for actual, expected in zip(rotation @ native, scene):
+                self.assertAlmostEqual(actual, expected)
+
     def test_poll_rws_and_workcell_abb_live_without_plc(self):
         with TemporaryDirectory() as tmp, mock_abb_rws() as url:
             cell = Workcell(Path(tmp) / "workcell.json")

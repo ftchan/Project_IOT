@@ -4,7 +4,7 @@ import json
 from sqlite3 import Error as DatabaseError
 import time
 from typing import Annotated, Literal
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
@@ -13,6 +13,8 @@ from .local_access import require_local
 from .operation import PROCESS
 from .operation_assistant import Fact
 from .speech_reply_config import SpeechSpeed
+from .vision import combined_overlay
+from .vision_api import capture_evidence, simulated_capture, simulated_combined_overlay
 
 DEFAULT_CONVERSATION_ID = UUID("00000000-0000-0000-0000-000000000000")
 
@@ -70,16 +72,44 @@ class SavedReply(HistoryModel):
     ai: AIReply | None = None
 
 
+class InspectionReference(HistoryModel):
+    id: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9-]+$")
+    source: Literal["live", "simulation"]
+    preset: Literal["ok", "ng"] | None = None
+    analysisSource: Literal["deepseek", "local"] | None = None
+
+
+def _inspection_snapshot(reference):
+    if reference.source == "simulation":
+        if reference.preset is None:
+            raise HTTPException(422, "缺少仿真质检照片类型。")
+        capture = simulated_capture(reference.preset)
+        data, original = capture.result, capture.image
+        annotated = simulated_combined_overlay(reference.preset, False)
+        detail = simulated_combined_overlay(reference.preset, True) if data.get("pose") else None
+    else:
+        capture = capture_evidence(reference.id, 2)
+        data, original = json.loads(capture["result"]), capture["image"]
+        pose = data.get("pose")
+        annotated = combined_overlay(original, capture["overlay"], pose)
+        detail = combined_overlay(original, capture["overlay"], pose, detail=True) if pose else None
+    metadata = {key: data[key] for key in ("checks", "located", "pose", "reason", "glue", "findings") if data.get(key) is not None}
+    metadata.update(source=reference.source, result=data["status"], analysisSource=reference.analysisSource)
+    return json.dumps(metadata, ensure_ascii=False), original, annotated, detail
+
+
 class SavedTurn(HistoryModel):
     conversationId: UUID | None = None
     sentAt: int = Field(ge=0, le=2**53 - 1)
-    source: Literal["text", "voice"]
+    source: Literal["text", "voice", "inspection"]
     text: str = Field(min_length=1, max_length=2000)
     reply: SavedReply | None = None
+    inspectionRef: InspectionReference | None = None
 
 
 class HistoryTurn(SavedTurn):
     id: UUID
+    inspection: dict | None = None
 
 
 class CreateConversation(HistoryModel):
@@ -97,7 +127,8 @@ class ConversationSummary(HistoryModel):
 
 
 def history_router(archive):
-    router = APIRouter(prefix=f'/api/v1/lines/{PROCESS["line"]}/assistant/history', tags=["assistant"],
+    prefix = f'/api/v1/lines/{PROCESS["line"]}/assistant/history'
+    router = APIRouter(prefix=prefix, tags=["assistant"],
                        dependencies=[Depends(require_local)])
 
     @router.get("", response_model=list[HistoryTurn], response_model_exclude_none=True)
@@ -122,15 +153,17 @@ def history_router(archive):
                 if not target_id:
                     return []
                 rows = db.execute("""
-                    SELECT turn_id, conversation_id, sent_ms, source, question, reply
-                    FROM assistant_turns
+                    SELECT t.turn_id, conversation_id, sent_ms, source, question, reply,
+                           e.metadata, e.detail IS NOT NULL AS has_detail
+                    FROM assistant_turns t LEFT JOIN assistant_inspection_evidence e ON e.turn_id = t.turn_id
                     WHERE conversation_id = ?
-                    ORDER BY sent_ms, id
+                    ORDER BY sent_ms, t.id
                 """, (target_id,)).fetchall()
         except (DatabaseError, OSError) as error:
             raise HTTPException(503, "无法读取产线助手聊天记录。") from error
-        return [
-            {
+        result = []
+        for row in rows:
+            turn = {
                 "id": row["turn_id"],
                 "conversationId": row["conversation_id"] or str(DEFAULT_CONVERSATION_ID),
                 "sentAt": row["sent_ms"],
@@ -138,16 +171,37 @@ def history_router(archive):
                 "text": row["question"],
                 "reply": json.loads(row["reply"]) if row["reply"] is not None else None,
             }
-            for row in rows
-        ]
+            if row["metadata"] is not None:
+                evidence_url = f'{prefix}/{row["turn_id"]}/evidence'
+                turn["inspection"] = {
+                    **json.loads(row["metadata"]), "cycleId": row["question"],
+                    "imageUrl": evidence_url + "/original", "annotationUrl": evidence_url + "/annotated",
+                }
+                if row["has_detail"]:
+                    turn["inspection"]["detailUrl"] = evidence_url + "/detail"
+            result.append(turn)
+        return result
 
     @router.put("/{identifier}", status_code=204)
     def save_turn(identifier: UUID, body: SavedTurn):
         reply = body.reply.model_dump_json(exclude_none=True) if body.reply else None
         conversation_id = str(body.conversationId or DEFAULT_CONVERSATION_ID)
+        turn_id = str(identifier)
         title = _conversation_title(body.text)
+        reference = body.inspectionRef
+        if reference and (body.source != "inspection" or identifier != uuid5(NAMESPACE_URL, f"pcba-inspection/{reference.id}")):
+            raise HTTPException(422, "质检记录与照片不匹配。")
         try:
+            snapshot = _inspection_snapshot(reference) if reference else None
             with archive.database() as db:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("SELECT 1 FROM assistant_deleted_conversations WHERE conversation_id = ?", (conversation_id,)).fetchone():
+                    raise HTTPException(410, "此对话已删除。")
+                if reference and db.execute("SELECT 1 FROM assistant_deleted_inspections WHERE turn_id = ?", (turn_id,)).fetchone():
+                    raise HTTPException(410, "此质检记录已删除。")
+                existing = db.execute("SELECT conversation_id FROM assistant_turns WHERE turn_id = ?", (turn_id,)).fetchone()
+                if existing and existing["conversation_id"] != conversation_id:
+                    raise HTTPException(409, "此记录已归入其他产线助手对话。")
                 db.execute("""
                     INSERT INTO assistant_conversations(conversation_id, title, created_ms, updated_ms)
                     VALUES (?, ?, ?, ?)
@@ -160,7 +214,12 @@ def history_router(archive):
                     VALUES (?, ?, ?, ?, ?, ?)
                     ON CONFLICT(turn_id) DO UPDATE SET reply = excluded.reply
                     WHERE assistant_turns.reply IS NULL AND excluded.reply IS NOT NULL
-                """, (str(identifier), conversation_id, body.sentAt, body.source, body.text, reply))
+                """, (turn_id, conversation_id, body.sentAt, body.source, body.text, reply))
+                if snapshot:
+                    db.execute("""
+                        INSERT OR IGNORE INTO assistant_inspection_evidence(turn_id, metadata, original, annotated, detail)
+                        VALUES (?, ?, ?, ?, ?)
+                    """, (turn_id, *snapshot))
         except (DatabaseError, OSError) as error:
             raise HTTPException(503, "无法保存产线助手聊天记录。") from error
 
@@ -215,6 +274,9 @@ def history_router(archive):
         now_ms = int(time.time() * 1000)
         try:
             with archive.database() as db:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("SELECT 1 FROM assistant_deleted_conversations WHERE conversation_id = ?", (conversation_id,)).fetchone():
+                    raise HTTPException(410, "此对话已删除。")
                 db.execute("""
                     INSERT OR IGNORE INTO assistant_conversations(conversation_id, title, created_ms, updated_ms)
                     VALUES (?, ?, ?, ?)
@@ -233,5 +295,38 @@ def history_router(archive):
             "turnCount": 0,
             "lastMessage": None,
         }
+
+    @router.delete("/conversations/{identifier}", status_code=204)
+    def delete_conversation(identifier: UUID):
+        conversation_id = str(identifier)
+        try:
+            with archive.database() as db:
+                db.execute("INSERT OR IGNORE INTO assistant_deleted_conversations VALUES (?)", (conversation_id,))
+                db.execute("""
+                    INSERT OR IGNORE INTO assistant_deleted_inspections
+                    SELECT turn_id FROM assistant_turns WHERE conversation_id = ? AND source = 'inspection'
+                """, (conversation_id,))
+                db.execute("""
+                    DELETE FROM assistant_inspection_evidence WHERE turn_id IN (
+                        SELECT turn_id FROM assistant_turns WHERE conversation_id = ?
+                    )
+                """, (conversation_id,))
+                db.execute("DELETE FROM assistant_turns WHERE conversation_id = ?", (conversation_id,))
+                db.execute("DELETE FROM assistant_conversations WHERE conversation_id = ?", (conversation_id,))
+        except (DatabaseError, OSError) as error:
+            raise HTTPException(503, "无法删除产线助手对话。") from error
+
+    @router.get("/{identifier}/evidence/{kind}")
+    def inspection_photo(identifier: UUID, kind: Literal["original", "annotated", "detail"]):
+        try:
+            with archive.database() as db:
+                row = db.execute(f"SELECT {kind} FROM assistant_inspection_evidence WHERE turn_id = ?", (str(identifier),)).fetchone()
+        except (DatabaseError, OSError) as error:
+            raise HTTPException(503, "无法读取质检照片。") from error
+        if row is None or row[0] is None:
+            raise HTTPException(404, "质检照片不存在。")
+        data = row[0]
+        media_type = "image/png" if data.startswith(b"\x89PNG") else "image/jpeg"
+        return Response(data, media_type=media_type, headers={"Cache-Control": "no-store"})
 
     return router

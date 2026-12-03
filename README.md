@@ -1,6 +1,6 @@
 # 慧眼涂芯 · PCBA 数字孪生工作站
 
-面向 PCBA 精密点胶产线（`cell-01`）的三维数字孪生与智能质检工作站，集成 **Three.js 实时三维孪生**、**ABB RWS / 西门子 S7-200 SMART 实机只读数采**、**Blockly 作业蓝图**、**OpenCV 红胶视觉质检** 以及 **离线语音 + DeepSeek 产线助手**，核心运行与语音模型均可离线部署。
+面向 PCBA 精密点胶产线（`cell-01`）的三维数字孪生与智能质检工作站，集成 **Three.js 实时三维孪生**、**机器人 RWS / 西门子 S7-200 SMART 实机只读数采**、**Blockly 作业蓝图**、**OpenCV 红胶视觉质检** 以及 **离线语音 + DeepSeek 产线助手**，核心运行与语音模型均可离线部署。
 
 [核心功能](#核心功能) · [安装与启动](#安装与启动) · [真机接入](#真机接入) · [无硬件演示](#无硬件演示) · [AI 产线助手](#ai-产线助手) · [环境变量与接口](#环境变量与接口) · [项目结构与测试](#项目结构与测试)
 
@@ -9,12 +9,12 @@
 ## 核心功能
 
 - **全景监控（`/#monitor`）**：
-  - **ABB 实机三维孪生**：内置 RWS 1.0 采集器，60 FPS 平滑同步 IRB 120 六轴姿态与 TCP 轨迹；展示运行模式（`AUTO` / `MANR` / `MANF`）、控制柜状态、速度倍率、全部 **DI / DO 变量**（支持筛选与搜索）以及 **完整 RAPID 内存源码与当前执行行高亮**（支持自动跟随）。
+  - **机器人实机三维孪生**：内置 RWS 1.0 采集器，60 FPS 平滑同步 IRB 120 六轴姿态与 TCP 轨迹；展示运行模式（`AUTO` / `MANR` / `MANF`）、控制柜状态、速度倍率、全部 **DI / DO 变量**（支持筛选与搜索）以及 **完整 RAPID 内存源码与当前执行行高亮**（支持自动跟随）。
   - **Siemens PLC 实时数据**：内置只读 S7comm 采集器，按[存储区点表](shared/plc-memory-map.json)监测 `I / Q / M / V` 位点和寄存器。全景监控显示龙门 Y/Z 轴的实测位置、速度和回零状态，三维滑台随实测数据移动。
-- **轨迹点云与双工件对照（`/#replay`）**：按工件号（`cycleId`）回放归档工序、ABB TCP 轨迹与 RAPID 行号，并排比对两块板质检原图、缺陷标注与分流去向。
+- **轨迹点云与双工件对照（`/#replay`）**：按工件号（`cycleId`）回放归档工序、机器人 TCP 轨迹与 RAPID 行号，并排比对两块板质检原图、缺陷标注与分流去向。
 - **场景编辑与作业蓝图（`/#editor` · `/#exchange`）**：可视化编辑三维工位布局（ZIP 导入导出），通过 Blockly 编排五道工序与 PLC I/O 映射，支持无硬件 I/O 调试模拟。
 - **视觉质检工作台（`/#developer`）**：OpenCV 定位与红胶覆盖/缺口检测，支持双拍样片测试、同图调参、照片上传、USB 工业相机采图与质检历史复核。
-- **后端通信拓扑（`/#communication`）**：集中监测 PLC、ABB、相机及 WebSocket 连通状态、延迟与点位读数。
+- **后端通信拓扑（`/#communication`）**：集中监测 PLC、机器人、相机及 WebSocket 连通状态、延迟与点位读数。
 - **全局 AI 产线助手**：全页面左下角常驻入口，默认本地唤醒词 **「你好小智」**，支持随时打断、热词近音纠偏、语音/文字页面操控、多会话归档与 DeepSeek 作业汇报。
 
 ### 五道标准工序（[process.json](shared/process.json) · [plcMemoryMap.ts](src/blueprint/plcMemoryMap.ts)）
@@ -22,8 +22,8 @@
 | 序号 | 工序名称 | `stage` | 动作说明 | 默认输入 / 输出 |
 | --- | --- | --- | --- | --- |
 | 1 | 普通传送带进料 | `infeed` | 进料带送板至红外位并停带等待取板 | `M4.7` / `Q8.6` |
-| 2 | ABB 抓取与涂胶 | `dispense` | 机械臂抓板至胶针下方沿预设轨迹点胶 | `I1.3` / `Q1.6` |
-| 3 | 固化前拍照质检 | `inspect` | 送至补光位双拍定位并检测胶路覆盖与缺口 | `I1.4` / `Q1.5` |
+| 2 | 机器人抓取与涂胶 | `dispense` | 机械臂抓板至胶针下方沿预设轨迹点胶 | PLC `I1.3` / 机器人 `DO10_3` |
+| 3 | 固化前拍照质检 | `inspect` | 送至补光位双拍定位并检测胶路覆盖与缺口 | `M10.7` / `Q1.5` |
 | 4 | UV 光固化与输送 | `cure` | UV 灯停留固化并送至末端红外取料位 | `I3.6` / `Q8.4` |
 | 5 | 滑台取料与放置 | `gantry` | 龙门滑台抓取成品板横移放置至成品区 | `M4.4` / `Q1.7` |
 
@@ -91,10 +91,10 @@ npm start
 
 | 设备 | 协议与默认地址 | 采集内容 | 配置持久化文件 |
 | --- | --- | --- | --- |
-| **ABB IRB 120**（RobotWare 6.04+） | RWS 1.0 Digest 认证<br>交换机 `http://192.168.2.3` 或服务口 `http://192.168.125.1`（默认 `Default User` / `robotics`） | 六轴角度、TCP 坐标、运行模式、控制柜状态、速度倍率、全部 DI/DO 变量、实时程序指针（`/rw/rapid/tasks/{task}/execution`）及内存完整 RAPID 源码 | `var/abb-collector.json` |
+| **六轴机器人**（RobotWare 6.04+） | RWS 1.0 Digest 认证<br>交换机 `http://192.168.2.3` 或服务口 `http://192.168.125.1`（默认 `Default User` / `robotics`） | 六轴角度、TCP 坐标、运行模式、控制柜状态、速度倍率、全部 DI/DO 变量、实时程序指针（`/rw/rapid/tasks/{task}/execution`）及内存完整 RAPID 源码 | `var/abb-collector.json` |
 | **Siemens S7-200 SMART** | 纯 Python 只读 S7comm（ISO-on-TCP `102`）<br>`192.168.2.1:102`，TSAP `0100 → 0200` | 408 路位点、58 个寄存器，覆盖现场 I/O、设备状态、运动控制及点表中单独标出的通信寄存器 | `var/plc-collector.json` |
 
-- **有线网卡建议**：通过产线交换机同时访问 `192.168.2.1`（PLC）与 `192.168.2.3`（ABB）时，将本机以太网配置为 `192.168.2.121/24`；如需直连 ABB X2 Service 口，可在 IPv4 高级设置中附加 `192.168.125.100/24`。
+- **有线网卡建议**：通过产线交换机同时访问 `192.168.2.1`（PLC）与 `192.168.2.3`（机器人）时，将本机以太网配置为 `192.168.2.121/24`；如需直连机器人 X2 Service 口，可在 IPv4 高级设置中附加 `192.168.125.100/24`。
 - **独立 CLI 采集脚本**：仍保留 [iot_program/collect_workcell.py](iot_program/collect_workcell.py) 供外部工控机远程推送，详见 [现场联调说明](iot_program/现场联调.md)。
 - **龙门同步**：PLC 的 Y 轴位置/速度为 `VD702` / `VD706`，Z 轴为 `VD802` / `VD806`，单位为 `mm` / `mm/s`。Y 轴从最右端零点按距零点的 0–630 mm 横移，Z 轴从中间零点按 −315～+315 mm 升降，正值下降、负值上升。断线时三维视图停在最后显示的位置，I/O 调试使用本地模拟。[模型轴限和方向](shared/process.json)
 
@@ -102,7 +102,7 @@ npm start
 
 ## 无硬件演示
 
-1. **三维蓝图作业模拟**：进入「场景编辑 → 作业蓝图」，载入「标准全流程」，开启 **「IO 调试模式」** 后点击 **「同步并运行」**，自动切回全景监控演示五道工序。
+1. **三维蓝图作业模拟**：进入「场景编辑 → 作业蓝图」，载入「标准仿真流程」并开启 I/O 调试。点击「保存并等待 I0.2」，将画布底部的模拟 I0.2 从关拨到开，再点击「查看仿真」。第一块 PCB 用涂胶后实拍样本判为 NG 并放入废料区，第二块用合格示意图判为 OK 后固化入盒。
 2. **红胶视觉质检演示**：进入「开发者模式 → 测试样本」，点击 **「运行双拍测试」** 查看定位、红胶分割、覆盖率与缺口判定，结果归档于「质检历史」。
 
 ---
@@ -112,6 +112,7 @@ npm start
 - **唤醒与打断**：说 **“你好小智”** 唤醒（回应“我在，请说”），播报中再次说出唤醒词可立即打断；内置 46 个产线解码热词与拼音近音纠偏（配置见 [server/speech_config.json](server/speech_config.json)）。
 - **常用指令**：`打开全景监控`、`打开程序监控`、`打开轨迹点云`、`聚焦机械臂`、`复位视角`、`打开/关闭 TCP 轨迹`、`汇报上一次的作业情况`、`切到深色/浅色模式`、`新增对话`。
 - **接入 DeepSeek / OpenAI 兼容模型**：在「开发者模式 → 语音回复 → AI 接口」填入 Base URL、模型名与 API Key（仅存本机 `var/speech-replies/`，离线未配置时仍可查询本地 SQLite 作业库）。
+- **拍照质检播报**：保持工作站页面打开并允许相机和语音播放。现场拍照或仿真拍照后，页面显示照片并播报结果和建议，同时写入当前对话。配置官方 DeepSeek 接口后，系统发送 OpenCV 指标及当次可用的机器人轨迹。API 未配置或不可用时播报本地结果和建议。
 
 ---
 
@@ -121,7 +122,7 @@ npm start
 | --- | --- | --- |
 | `IOT_PYTHON` | 指定后端 Python 解释器路径 | `.venv` 内 Python |
 | `IOT_HOST` / `IOT_PORT` | 生产模式监听地址与端口 | `127.0.0.1` / `8000` |
-| `IOT_ABB_COLLECTOR_CONFIG` | ABB 采集器配置路径 | `var/abb-collector.json` |
+| `IOT_ABB_COLLECTOR_CONFIG` | 机器人采集器配置路径 | `var/abb-collector.json` |
 | `IOT_PLC_COLLECTOR_CONFIG` | PLC 采集器配置路径 | `var/plc-collector.json` |
 | `IOT_DISABLE_ABB_COLLECTOR` / `IOT_DISABLE_PLC_COLLECTOR` | 设为 `1` 时禁用对应后台采集线程（单元测试推荐） | `0` |
 | `IOT_WORKCELL_MODE` | 蓝图、点位绑定与 IO 调试配置路径 | `var/workcell-mode.json` |
@@ -141,12 +142,12 @@ npm start
 | 路径 | 说明 |
 | --- | --- |
 | [src/](src/) | React 19 + TypeScript + Three.js 前端（`ui/` Endfield 风格界面与助手、`scene/` 3D 孪生、`blueprint/` Blockly、`vision/` 质检） |
-| [server/](server/) | FastAPI 后端（`abb_collector.py` ABB 采集、`plc_collector.py` S7comm 采集、`operation.py` 工位状态、OpenCV 视觉与 sherpa-onnx 语音） |
+| [server/](server/) | FastAPI 后端（`abb_collector.py` 机器人采集、`plc_collector.py` S7comm 采集、`operation.py` 工位状态、OpenCV 视觉与 sherpa-onnx 语音） |
 | [shared/](shared/) | 前后端共享的工序与工位坐标、PLC 存储区点表、龙门映射（修改后需重启后端） |
 | [models/](models/) | 设备 GLB 模型及 `models/monitor/` 轻量版（更新后运行 `node scripts/build-monitor-models.mjs`） |
 | [scripts/](scripts/) | 前后端一键启动脚本（`serve.mjs`）、语音模型安装器（`install_speech_models.py`） |
 | [iot_program/](iot_program/) | 独立 CLI 采集脚本与现场联调文档 |
-| [tests/](tests/) | 后端单元测试（作业归档、ABB/PLC 采集协议、视觉质检、语音唤醒与对话历史） |
+| [tests/](tests/) | 后端单元测试（作业归档、机器人/PLC 采集协议、视觉质检、语音唤醒与对话历史） |
 | `var/` | 本机运行时配置、SQLite 数据库与语音模型（已加入 `.gitignore`） |
 
 ```powershell

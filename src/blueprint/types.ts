@@ -1,8 +1,10 @@
 export type BlueprintStepKind =
+  | "automatic_ready"
   | "infeed_to_infrared"
   | "abb_pick_and_dispense"
   | "abb_inspect_camera"
   | "abb_place_to_uv"
+  | "abb_route_after_inspection"
   | "uv_convey_and_cure"
   | "uv_convey_to_infrared"
   | "gantry_pick_pcb"
@@ -41,6 +43,8 @@ export interface BlueprintStep {
   address?: string;
   inputAddress?: string;
   outputAddress?: string;
+  feedbackAddresses?: string[];
+  inspectionMode?: "ok" | "ng" | "io";
   target?: string;
 }
 
@@ -68,6 +72,7 @@ export interface BlueprintRunStatus {
   stepElapsed?: number | null;
   waitingFor?: string | null;
   triggeredBy?: string | null;
+  visionDecisions?: Record<string, "ok" | "ng">;
 }
 
 export interface BlueprintLiveTelemetry {

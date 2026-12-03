@@ -1,5 +1,6 @@
 """Read-only queries shared by HTTP endpoints and the local assistant."""
 
+from contextlib import nullcontext
 import json
 import time
 from math import ceil
@@ -17,13 +18,13 @@ Stage = Literal["infeed", "dispense", "inspect", "cure", "gantry"]
 Resource = Literal["trajectory", "duration", "program", "robot", "plc", "quality", "status"]
 BASE = f'/api/v1/lines/{PROCESS["line"]}/operations'
 RESOURCES = {
-    "trajectory": ("机器人作业轨迹", "ABB TCP 的 X/Y/Z 场景坐标，Y 向上，单位 m。"),
+    "trajectory": ("机器人作业轨迹", "机器人 TCP 的 X/Y/Z 场景坐标，Y 向上，单位 m。"),
     "duration": ("作业时长", "PLC 工件累计秒数、首末采样跨度及配对的工序开始和结束事件耗时。"),
-    "program": ("机器人程序", "ABB 上报的程序名称、当前 RAPID 行号和语句。"),
-    "robot": ("机器人六轴", "ABB J1–J6 角度（°）、负载（%）、夹爪开度比例和运行状态。"),
+    "program": ("机器人程序", "机器人上报的程序名称、当前 RAPID 行号和语句。"),
+    "robot": ("机器人六轴", "机器人 J1–J6 角度（°）、负载（%）、夹爪开度比例和运行状态。"),
     "plc": ("PLC 点位", "PLC 实际上报的位值和运行状态。可按 address 查询单个位。"),
     "quality": ("视觉质检", "拍摄时间、定位状态、质检结果、测量值与单位。使用工件编号关联。"),
-    "status": ("设备接入状态", "最新 PLC、ABB 连接状态与 IO 调试状态，无历史过滤。"),
+    "status": ("设备接入状态", "最新 PLC、机器人连接状态与 IO 调试状态，无历史过滤。"),
 }
 
 
@@ -62,7 +63,7 @@ def catalog():
 
 
 def filter_samples(device, query):
-    clauses, values = ["device = ?"], [device]
+    clauses, values = (["device = ?"], [device]) if device else ([], [])
     for clause, value in (
         ("cycle_id = ?", query.cycleId),
         ("observed_ms >= ?", as_millis(query.start) if query.start else None),
@@ -76,7 +77,7 @@ def filter_samples(device, query):
     if query.stage:
         clauses.append("stage IN (" + ",".join("?" for _ in query.stage) + ")")
         values.extend(query.stage)
-    return " AND ".join(clauses), values
+    return " AND ".join(clauses) or "1", values
 
 
 def sample_fields(resource, row, query):
@@ -134,7 +135,7 @@ class StageEdge(BaseModel):
     elapsedSeconds: FiniteFloat = Field(ge=0)
 
 
-def record_stage_edge(archive, edge):
+def record_stage_edge(archive, edge, *, commit_guard=nullcontext):
     key = (edge.cycleId, edge.stage, edge.visit)
     with archive.database() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -147,8 +148,10 @@ def record_stage_edge(archive, edge):
         times[edge.phase] = edge.elapsedSeconds
         if "start" in times and "end" in times and times["start"] > times["end"]:
             raise HTTPException(409, "工序结束时刻早于开始时刻")
-        db.execute("INSERT INTO stage_edges(cycle_id,stage,visit,phase,elapsed,observed_ms) VALUES (?,?,?,?,?,?)",
-                   (*key, edge.phase, edge.elapsedSeconds, round(time.time() * 1000)))
+        with commit_guard():
+            db.execute("INSERT INTO stage_edges(cycle_id,stage,visit,phase,elapsed,observed_ms) VALUES (?,?,?,?,?,?)",
+                       (*key, edge.phase, edge.elapsedSeconds, round(time.time() * 1000)))
+            db.commit()
 
 
 def cycle_range(row):
@@ -220,6 +223,26 @@ def read_operation(archive, workcell, resource, scope):
             with archive.database() as db:
                 raw = duration_rows(db, where, values, query.limit + 1)
             rows = [cycle_range(row) for row in raw]
+        elif resource == "trajectory":
+            trace_where, trace_values = filter_samples(None, query)
+            with archive.database() as db:
+                trace = db.execute(f"""
+                    SELECT cycle_id, stage, observed_ms, elapsed, x_um, y_um, z_um FROM operation_trace
+                    WHERE {trace_where} ORDER BY observed_ms DESC, id DESC LIMIT ?
+                """, [*trace_values, query.limit + 1]).fetchall()
+                if trace:
+                    rows = [{
+                        "cycleId": row["cycle_id"], "stage": row["stage"],
+                        "observedAt": utc_stamp(row["observed_ms"]), "elapsedSeconds": row["elapsed"],
+                        "tcpM": [row[key] / 1_000_000 for key in ("x_um", "y_um", "z_um")],
+                    } for row in trace]
+                else:
+                    raw = db.execute(f"""
+                        SELECT * FROM operation_samples WHERE {where}
+                        AND json_extract(payload,'$.tcpValid') IS NOT 0
+                        ORDER BY observed_ms DESC, id DESC LIMIT ?
+                    """, [*values, query.limit + 1]).fetchall()
+                    rows = [sample_fields(resource, row, query) for row in raw]
         else:
             with archive.database() as db:
                 raw = db.execute(f"""

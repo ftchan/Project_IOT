@@ -212,16 +212,21 @@
 .ef-tri > i:nth-child(2) { background: var(--ef-tri-b); }
 .ef-tri > i:nth-child(3) { background: var(--ef-tri-c); }
 
-/* Wide geometric Latin eyebrow & field utilities */
+/* Eyebrow & field utilities (widen Latin only, keep Chinese crisp) */
 .ef-eyebrow {
   font-family: var(--ef-font-ui);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1.35;
+  color: var(--ef-ink-2);
+}
+.ef-eyebrow:lang(en) {
   font-size: 0.6875rem;
   font-stretch: var(--ef-wider);
   font-weight: 600;
   letter-spacing: 0.14em;
-  line-height: 1.35;
   text-transform: uppercase;
-  color: var(--ef-ink-2);
 }
 .ef-eyebrow.slash::before {
   content: "// ";

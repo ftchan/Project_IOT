@@ -42,19 +42,18 @@ import { getEffectiveTheme, subscribeTheme } from "./theme";
 import {
   compileWorkspace,
   createDefaultWorkspaceState,
-  defaultBlueprintProgram,
   updateConveyorBlocks,
 } from "../blueprint/compiler";
 import {
   isRobotIoAddress,
   PLC_MEMORY_MAP,
-  REAL_IO_POINT_PRESETS,
+  SIMULATION_IO_POINT_PRESETS,
   ROBOT_IO_MAP,
   type PlcMemoryArea,
   type RobotIoArea,
 } from "../blueprint/plcMemoryMap";
 import type { BlueprintProgram } from "../blueprint/types";
-import { PLC_INPUT, PLC_OUTPUT, type Operation } from "../scene/document";
+import { PLC_PLAN_INPUT, PLC_OUTPUT, type Operation } from "../scene/document";
 import {
   controlBlueprintRun,
   ioActionLabels,
@@ -63,7 +62,7 @@ import {
 } from "../sim/ioDebug";
 import {
   IO_ACTIONS,
-  LINE_API,
+  PLC_START_SIGNAL,
   STEPS,
   type ConveyorDirection,
   type ConveyorDirections,
@@ -108,7 +107,7 @@ export interface BlueprintProps {
   update(plan: Operation[]): void;
   saved: boolean;
   onSave(): void;
-  onSyncAndRun(): void;
+  onOpenSimulation(): void;
 }
 
 export function Blueprint({
@@ -117,14 +116,18 @@ export function Blueprint({
   update,
   saved,
   onSave,
-  onSyncAndRun,
+  onOpenSimulation,
 }: BlueprintProps) {
   const status = useSyncExternalStore(feed.subscribe, feed.getWorkcell);
   const connection = useSyncExternalStore(feed.subscribe, feed.getConnection);
   const online = connection === "online" && status !== null;
   const debugEnabled = status?.ioDebugEnabled ?? false;
-  const directions = status?.conveyorDirections ?? defaultDirections;
-  const points = status?.ioPoints ?? noPoints;
+  const directions = status?.blueprintDirections ?? defaultDirections;
+  const points = status?.blueprintIoPoints ?? noPoints;
+  const startActive = points.find(point => point.address === PLC_START_SIGNAL)?.active ?? false;
+  const simulation = debugEnabled ? status?.blueprintRun : undefined;
+  const awaitingStart = simulation?.state === "waiting";
+  const showSimulationControls = simulation && simulation.state !== "idle";
   const usedActions = useMemo(() => new Set(points.map(point => point.action)), [points]);
 
   const blocklyHost = useRef<HTMLDivElement>(null);
@@ -132,7 +135,6 @@ export function Blueprint({
   const trashButtonRef = useRef<HTMLButtonElement>(null);
   const pointerPos = useRef({ x: -1, y: -1 });
   const initializedFromServer = useRef(false);
-  const suppressChange = useRef(false);
   const updatePlanRef = useRef(update);
   updatePlanRef.current = update;
 
@@ -141,19 +143,16 @@ export function Blueprint({
   const [draggingOverTrash, setDraggingOverTrash] = useState(false);
 
   const [program, setProgram] = useState<BlueprintProgram>(() =>
-    status?.blueprint?.steps?.length
-      ? status.blueprint
-      : defaultBlueprintProgram(createDefaultWorkspaceState()),
+    status?.blueprint ?? { version: 1, loop: false, steps: [] },
   );
   const [dirty, setDirty] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [running, setRunning] = useState(false);
+  const [preparing, setPreparing] = useState(false);
   const [syncMessage, setSyncMessage] = useState("");
   const [syncProblem, setSyncProblem] = useState("");
 
-  // 真实作业控件状态
+  // 蓝图仿真设置
   const [writing, setWriting] = useState(false);
-  const [applyingPlan, setApplyingPlan] = useState(false);
   const [ioAddress, setIoAddress] = useState("");
   const [ioAction, setIoAction] = useState("");
   const [ioProblem, setIoProblem] = useState("");
@@ -169,6 +168,14 @@ export function Blueprint({
     () => program.steps.reduce((sum, step) => sum + Math.max(0.2, step.duration), 0),
     [program.steps],
   );
+  const connectStartMessage = `将动作连接到 PLC ${PLC_START_SIGNAL} 启动积木下方。`;
+  let statusMessage = syncMessage || (saved ? `启动条件为模拟 PLC ${PLC_START_SIGNAL} 上升沿。` : "蓝图有未同步的更改。");
+  if (dirty) statusMessage = "蓝图有未同步的更改。";
+  else if (awaitingStart) statusMessage = startActive
+    ? `${PLC_START_SIGNAL} 已为 1，请先切回 0 再置 1。`
+    : `等待模拟 PLC ${PLC_START_SIGNAL} 从 0 变 1。`;
+  else if (simulation?.state === "running") statusMessage = "蓝图仿真运行中。";
+  if (!program.steps.length) statusMessage = connectStartMessage;
 
   const filteredPlcMemory = useMemo(() => {
     const q = memoryQuery.trim().toLowerCase();
@@ -216,15 +223,15 @@ export function Blueprint({
   function loadWorkspaceState(state: Record<string, unknown>, markDirty: boolean) {
     const ws = workspaceRef.current;
     if (!ws) return;
-    suppressChange.current = true;
+    if (!markDirty) Blockly.Events.disable();
     try {
       ws.clear();
       Blockly.serialization.workspaces.load(state, ws);
       updateConveyorBlocks(ws);
-      ws.scroll(16, 12);
     } finally {
-      suppressChange.current = false;
+      if (!markDirty) Blockly.Events.enable();
     }
+    ws.scroll(16, 12);
     recompileFromWorkspace(markDirty);
   }
 
@@ -298,7 +305,7 @@ export function Blueprint({
         }
         return;
       }
-      if (suppressChange.current || event.isUiEvent) return;
+      if (event.isUiEvent) return;
       recompileFromWorkspace(true);
     };
     workspace.addChangeListener(onWorkspaceChange);
@@ -337,40 +344,39 @@ export function Blueprint({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status?.blueprint?.workspace, dirty]);
 
-  async function saveBlueprintToAll(andRun = false) {
-    if (syncing || running) return;
+  async function saveBlueprintToAll(prepare = false) {
+    if (syncing || preparing) return;
     setSyncProblem("");
     setSyncMessage("");
     const ws = workspaceRef.current;
     let currentProgram = program;
-    let currentPlan = plan;
     if (ws) {
       const savedState = Blockly.serialization.workspaces.save(ws) as Record<string, unknown>;
       const compiled = compileWorkspace(ws, savedState);
       currentProgram = compiled.program;
-      currentPlan = compiled.workPlan;
       setProgram(currentProgram);
-      update(currentPlan);
+      update(compiled.workPlan);
     }
-    if (andRun && !currentProgram.steps.length) {
-      setSyncProblem("请先从左侧拖入至少一个动作积木再运行。");
+    if (prepare && !currentProgram.steps.length) {
+      setSyncProblem(connectStartMessage);
       return;
     }
 
     onSave();
-    if (andRun) setRunning(true);
-    else setSyncing(true);
+    if (prepare) {
+      setPreparing(true);
+      setIoProblem("");
+    } else setSyncing(true);
     try {
       if (online) {
-        await saveRemoteBlueprint(currentProgram, currentPlan);
-        if (andRun) {
+        await saveRemoteBlueprint(currentProgram);
+        if (prepare) {
           await controlBlueprintRun("start", { loop: currentProgram.loop });
           setDirty(false);
-          onSyncAndRun();
           return;
         }
         setDirty(false);
-        setSyncMessage("已保存并同步到全景监控与真实作业点位");
+        setSyncMessage("已保存蓝图及仿真点位");
       } else {
         setSyncProblem("本机服务离线，已保存到浏览器但尚未同步到后端。");
       }
@@ -378,7 +384,7 @@ export function Blueprint({
       setSyncProblem(cause instanceof Error ? cause.message : "无法保存作业蓝图。");
     } finally {
       setSyncing(false);
-      setRunning(false);
+      setPreparing(false);
     }
   }
 
@@ -387,7 +393,9 @@ export function Blueprint({
     setWriting(true);
     setIoProblem("");
     try {
-      await writeIoSetting(path, method, body);
+      const scoped = path === "/io-points" || path === "/conveyor-directions" ||
+        (method === "DELETE" && path.startsWith("/io-points/"));
+      await writeIoSetting(scoped ? path + "?scope=blueprint" : path, method, body);
       return true;
     } catch (cause) {
       setIoProblem(cause instanceof Error ? cause.message : "无法更新 I/O 设置。");
@@ -400,8 +408,8 @@ export function Blueprint({
   async function addPoint(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const pointAddress = ioAddress.trim().toUpperCase();
-    if (!pointAddress || (!PLC_INPUT.test(pointAddress) && !PLC_OUTPUT.test(pointAddress))) {
-      setIoProblem("请输入 I 或 Q 位地址，例如 Q8.6，位号为 0–7。");
+    if (!PLC_PLAN_INPUT.test(pointAddress) && !PLC_OUTPUT.test(pointAddress) && !isRobotIoAddress(pointAddress)) {
+      setIoProblem("请输入 PLC 或机器人位地址，如 Q8.6、M10.4 或 DO10_3。");
       return;
     }
     if (!ioAction || usedActions.has(ioAction)) {
@@ -414,16 +422,17 @@ export function Blueprint({
     }
   }
 
-  async function applyRealIoPresets() {
+  async function loadSimulationPoints() {
     if (!online || writing) return;
     setWriting(true);
     setIoProblem("");
     try {
       for (const existing of points) {
-        await writeIoSetting("/io-points/" + existing.address, "DELETE");
+        if (existing.address === PLC_START_SIGNAL) continue;
+        await writeIoSetting("/io-points/" + existing.address + "?scope=blueprint", "DELETE");
       }
-      for (const preset of REAL_IO_POINT_PRESETS) {
-        await writeIoSetting("/io-points", "POST", {
+      for (const preset of SIMULATION_IO_POINT_PRESETS) {
+        await writeIoSetting("/io-points?scope=blueprint", "POST", {
           address: preset.address,
           action: preset.action,
         });
@@ -432,26 +441,6 @@ export function Blueprint({
       setIoProblem(cause instanceof Error ? cause.message : "载入点表预设失败。");
     } finally {
       setWriting(false);
-    }
-  }
-
-  async function applyPlanToBackend() {
-    if (!online || applyingPlan) return;
-    setApplyingPlan(true);
-    setIoProblem("");
-    try {
-      const response = await fetch(LINE_API + "/operation-mode", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ plan }),
-        signal: AbortSignal.timeout(5000),
-      });
-      if (!response.ok) throw new Error();
-      setSyncMessage("已应用工序 PLC 点位绑定");
-    } catch {
-      setIoProblem("无法应用工序点位，请检查本机服务。");
-    } finally {
-      setApplyingPlan(false);
     }
   }
 
@@ -523,7 +512,7 @@ export function Blueprint({
                 icon={<Sparkles size={14} />}
                 onClick={() => loadWorkspaceState(createDefaultWorkspaceState(), true)}
               >
-                标准全流程
+                标准仿真流程
               </Button>
               <Button tone="plain" icon={<RotateCcw size={14} />} onClick={clearCanvas}>
                 清空
@@ -534,7 +523,7 @@ export function Blueprint({
               <Button
                 tone="soft"
                 icon={<Check size={14} />}
-                disabled={syncing || running}
+                disabled={syncing || preparing}
                 onClick={() => void saveBlueprintToAll(false)}
               >
                 {syncing ? "同步中…" : "保存并同步"}
@@ -542,11 +531,11 @@ export function Blueprint({
               <Button
                 tone="accent"
                 icon={<Play size={14} />}
-                disabled={syncing || running || !program.steps.length || !debugEnabled}
-                title={debugEnabled ? "保存并立即在全景监控中模拟运行" : "请先在右侧开启「IO 调试模式」后再模拟运行"}
+                disabled={syncing || preparing || !program.steps.length || !debugEnabled || !online}
+                title={debugEnabled ? `保存后等待模拟 PLC ${PLC_START_SIGNAL} 上升沿` : "请先开启 I/O 调试模式"}
                 onClick={() => void saveBlueprintToAll(true)}
               >
-                {running ? "启动中…" : "同步并运行"}
+                {preparing ? "准备中…" : `保存并等待 ${PLC_START_SIGNAL}`}
               </Button>
             </div>
             <span className="blueprint-toolbar-divider" aria-hidden="true" />
@@ -618,15 +607,19 @@ export function Blueprint({
           </div>
         </div>
 
-        <div className="blueprint-footer-status" role="status">
-          <span>
-            {syncProblem ||
-              syncMessage ||
-              (dirty || !saved
-                ? "有未同步更改，点击「保存并同步」或「同步并运行」生效。"
-                : "点击左侧分类拖出积木后浮窗会自动收起，也可收起右侧栏获得更大拼搭画布。")}
+        <div className="blueprint-footer-status">
+          <span id="blueprint-start-status" role="status">
+            {syncProblem || (awaitingStart && ioProblem) || statusMessage}
           </span>
-          {syncProblem && <span className="text-review">请检查服务连接</span>}
+          {showSimulationControls && <div className="blueprint-start-controls">
+            {awaitingStart && <>
+              <code>PLC {PLC_START_SIGNAL}</code>
+              <IoSwitch label={`模拟 PLC ${PLC_START_SIGNAL} 启动输入`} description="blueprint-start-status"
+                enabled={startActive} disabled={!online || writing || syncing || preparing || dirty}
+                onChange={value => void writeIo(`/io-points/${PLC_START_SIGNAL}/override`, "PUT", { value })} />
+            </>}
+            <Button tone="soft" onClick={onOpenSimulation}>查看仿真</Button>
+          </div>}
         </div>
       </Panel>
 
@@ -657,8 +650,8 @@ export function Blueprint({
               </div>
               <p className="blueprint-section-note">
                 {debugEnabled
-                  ? "已开启单点模拟调试，同时支持在全景监控运行蓝图流程。"
-                  : "开启后可在全景监控右侧手动切换单点 I/O 信号。"}
+                  ? "实时采集已暂停。可在全景监控切换模拟信号并运行蓝图。"
+                  : "开启后会暂停实时采集，并启用全景监控的模拟信号。"}
               </p>
               {debugEnabled && (
                 <a className="blueprint-monitor-link" href="#monitor?panel=io-debug">
@@ -720,7 +713,7 @@ export function Blueprint({
                   tone="soft"
                   icon={<Database size={13} />}
                   disabled={!online || writing}
-                  onClick={() => void applyRealIoPresets()}
+                  onClick={() => void loadSimulationPoints()}
                 >
                   载入点表
                 </Button>
@@ -779,13 +772,13 @@ export function Blueprint({
                             <code>{point.address}</code>
                             <span>{ioActionLabels.get(point.action) ?? point.action}</span>
                           </div>
-                          <Button
+                          {point.address !== PLC_START_SIGNAL && <Button
                             tone="plain"
                             disabled={!online || writing}
                             aria-label={"移除 " + point.address}
                             icon={<Trash2 size={14} />}
                             onClick={() => void writeIo("/io-points/" + point.address, "DELETE")}
-                          />
+                          />}
                         </li>
                       ))}
                     </ul>
@@ -799,9 +792,6 @@ export function Blueprint({
             <section className="blueprint-section" aria-label="现场设备接入">
               <div className="blueprint-section-head">
                 <h3>现场接入状态</h3>
-                <Button tone="soft" disabled={!online || applyingPlan} onClick={() => void applyPlanToBackend()}>
-                  {applyingPlan ? "应用中…" : "应用点位"}
-                </Button>
               </div>
               <dl className="blueprint-status-grid">
                 <div>
@@ -812,7 +802,7 @@ export function Blueprint({
                   </dd>
                 </div>
                 <div>
-                  <dt>ABB Robot</dt>
+                  <dt>机器人</dt>
                   <dd data-state={status?.abb}>
                     <i aria-hidden="true" />
                     {status ? deviceLabels[status.abb] : "—"}
@@ -904,7 +894,7 @@ export function Blueprint({
                     ))}
                   </div>
                   <div className="blueprint-memory-meta">
-                    <span>ABB DSQC652 · 点击联线项可填入对应 PLC I/Q</span>
+                    <span>DSQC652 · 点击联线项可填入对应 PLC I/Q</span>
                     <span>共 {filteredRobotIo.length} 项</span>
                   </div>
                 </>
@@ -1026,17 +1016,23 @@ export function Blueprint({
                   {program.steps.length} 步 · {totalDuration.toFixed(1)}s
                 </span>
               </div>
+              {program.steps.length > 0 && <p className="blueprint-section-note">
+                模拟 PLC <code>{PLC_START_SIGNAL}</code> 从 0 变 1 后开始执行。
+              </p>}
               {program.steps.length ? (
                 <ol className="blueprint-step-list">
                   {program.steps.map((step, index) => {
-                    const signals = [step.outputAddress, step.inputAddress, step.address].filter(
+                    const signals = [...new Set([step.outputAddress, step.inputAddress, step.address, ...(step.feedbackAddresses ?? [])].filter(
                       (item): item is string => Boolean(item),
-                    );
+                    ))];
                     return (
                       <li key={step.id} className="blueprint-step-item">
                         <span className="blueprint-step-index">{index + 1}</span>
                         <div className="blueprint-step-copy">
                           <strong>{step.label}</strong>
+                          {step.inspectionMode && <span className="blueprint-section-note">
+                            {step.inspectionMode === "io" ? "等待模拟 I/O" : `模拟 ${step.inspectionMode.toUpperCase()}`}
+                          </span>}
                           {!!signals.length && (
                             <div className="blueprint-step-signals">
                               {signals.map(sig => {
@@ -1056,14 +1052,14 @@ export function Blueprint({
                   })}
                 </ol>
               ) : (
-                <p className="blueprint-section-note">当前画布暂无可执行步骤，请从左侧积木箱拖入动作块并连接到启动块下方。</p>
+                <p className="blueprint-section-note">{connectStartMessage}</p>
               )}
             </section>
 
-            <section className="blueprint-section" aria-label="工序 PLC 点位映射汇总">
+            <section className="blueprint-section" aria-label="工序 I/O 点位映射汇总">
               <div className="blueprint-section-head">
-                <h3>工序 PLC 点位映射</h3>
-                <span className="blueprint-count-badge">PLC I → Q</span>
+                <h3>工序 I/O 点位映射</h3>
+                <span className="blueprint-count-badge">I / M → Q / DO</span>
               </div>
               <ul className="blueprint-stage-map-list">
                 {STEPS.map(step => {

@@ -1,5 +1,5 @@
 import { strFromU8, strToU8, unzip, zip, type Zippable } from "fflate";
-import { getAssetFile, ID, modelUrl, validateDocument, type Asset, type SceneBundle, type SceneDocument } from "./document";
+import { getAssetFile, ID, MAX_SCENE_ASSETS, modelUrl, referencedModels, upgradeModelBundle, validateDocument, type Asset, type SceneBundle, type SceneDocument } from "./document";
 
 const LIMIT = 256 * 1024 * 1024;
 const MANIFEST_LIMIT = 1024 * 1024;
@@ -33,9 +33,9 @@ export async function validateGlb(bytes: Blob, asset: Asset) {
 }
 
 export async function exportScene(bundle: SceneBundle): Promise<Blob> {
+  bundle = await upgradeModelBundle(bundle);
   const original = validateDocument(bundle.document);
-  const references = new Set(original.instances.map(i => i.assetId));
-  const document: SceneDocument = { ...original, assets: original.assets.filter(a => references.has(a.id)) };
+  const document: SceneDocument = { ...original, assets: referencedModels(original.assets, original.instances, bundle.files) };
   const data: Zippable = { "scene.json": strToU8(JSON.stringify(document, null, 2)) };
   let total = 0;
 
@@ -71,7 +71,8 @@ export async function importScene(file: File): Promise<SceneBundle> {
         if (entry.name === "assets/") return false;
         const id = entry.name.startsWith("assets/") && entry.name.endsWith(".glb") ? entry.name.slice(7, -4) : "";
         if (entry.name !== "scene.json" && !ID.test(id)) throw new Error("ZIP 包含不支持的文件路径");
-        if (names.has(entry.name) || ++count > 65) throw new Error("ZIP 包含重复文件或文件数量超限");
+        // A full scene may also include the attached robot tool and its manifest.
+        if (names.has(entry.name) || ++count > MAX_SCENE_ASSETS + 2) throw new Error("ZIP 包含重复文件或文件数量超限");
         names.add(entry.name);
         size += entry.originalSize;
         if (size > LIMIT + MANIFEST_LIMIT || (entry.name === "scene.json" && entry.originalSize > MANIFEST_LIMIT)) {
@@ -98,5 +99,5 @@ export async function importScene(file: File): Promise<SceneBundle> {
     await validateGlb(glb, asset);
     entries.push([asset.id, glb]);
   }
-  return { document, files: Object.fromEntries(entries) };
+  return upgradeModelBundle({ document, files: Object.fromEntries(entries) });
 }

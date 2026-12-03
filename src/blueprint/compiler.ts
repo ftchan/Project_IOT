@@ -1,11 +1,14 @@
 import type * as Blockly from "blockly";
-import { PLC_OUTPUT, PLC_PLAN_INPUT, type Operation } from "../scene/document";
+import { PLC_PLAN_INPUT, WORK_PLAN_OUTPUT, type Operation } from "../scene/document";
 import { CONVEYOR_ARRIVAL } from "../sim/conveyorFeedback";
-import { STEPS } from "../sim/types";
+import { PROCESS, STEPS } from "../sim/types";
 import { describePlcAddress, describeRobotIoAddress, REAL_WORK_PLAN } from "./plcMemoryMap";
 import type { BlueprintProgram, BlueprintStep } from "./types";
 
 const MAX_EXPANDED_STEPS = 200;
+const READY = PROCESS.blueprintAutoReady;
+const FEEDBACK = PROCESS.blueprintFeedback;
+const UV = PROCESS.blueprintUv;
 
 function conveyorArrivalInput(block: Blockly.Block, conveyor: keyof typeof CONVEYOR_ARRIVAL) {
   const arrival = CONVEYOR_ARRIVAL[conveyor];
@@ -73,7 +76,7 @@ export function compileWorkspace(
   savedState: Record<string, unknown>,
 ): CompiledBlueprint {
   const topBlocks = workspace.getTopBlocks(true);
-  const startBlock = topBlocks.find(block => block.type === "workcell_start");
+  const startBlock = topBlocks.find(block => block.type === "workcell_start" && block.isEnabled());
   const loop = startBlock ? fieldString(startBlock, "MODE", "ONCE") === "LOOP" : false;
   const steps: BlueprintStep[] = [];
   const planMap = new Map<string, Operation>();
@@ -84,7 +87,7 @@ export function compileWorkspace(
     planMap.set(stage, {
       stage,
       input: input && PLC_PLAN_INPUT.test(input) ? input : prev.input,
-      output: output && PLC_OUTPUT.test(output) ? output : prev.output,
+      output: output && WORK_PLAN_OUTPUT.test(output) ? output : prev.output,
     });
   }
 
@@ -116,6 +119,9 @@ export function compileWorkspace(
         case "workcell_reset":
           pushStep({ blockId, kind: "workcell_reset", label: "工作站全部复位", stage: "infeed", duration: 1.0 });
           break;
+        case "step_automatic_ready":
+          pushStep({ ...READY, blockId, kind: "automatic_ready", stage: "infeed", feedbackAddresses: FEEDBACK.automatic_ready });
+          break;
         case "step_infeed_to_infrared": {
           const outputAddress = fieldString(block, "OUT", "Q8.6");
           const inputAddress = conveyorArrivalInput(block, "infeed");
@@ -128,46 +134,53 @@ export function compileWorkspace(
             duration: 3.2,
             inputAddress,
             outputAddress,
+            feedbackAddresses: FEEDBACK.infeed_to_infrared,
           });
           break;
         }
         case "step_abb_pick_and_dispense": {
           const duration = fieldNumber(block, "SECONDS", 5.5, 2, 20);
           const outputAddress = fieldString(block, "OUT", "DO10_3");
-          recordBinding("dispense", "I1.3", outputAddress.startsWith("Q") ? outputAddress : "Q1.6");
+          recordBinding("dispense", "I1.3", outputAddress);
           pushStep({
             blockId,
             kind: "abb_pick_and_dispense",
-            label: "ABB 抓取 PCB 到 UV 胶筒涂胶",
+            label: "机器人抓取 PCB 到 UV 胶筒涂胶",
             stage: "dispense",
             duration: Math.max(3.6, duration + 2.8),
             outputAddress,
+            feedbackAddresses: FEEDBACK.abb_pick_and_dispense,
           });
           break;
         }
         case "step_abb_inspect_camera": {
           const flashSeconds = fieldNumber(block, "SECONDS", 1.8, 0.5, 10);
           const outputAddress = fieldString(block, "OUT", "Q1.5");
-          recordBinding("inspect", "I1.4", outputAddress);
+          recordBinding("inspect", "M10.7", outputAddress);
           pushStep({
             blockId,
             kind: "abb_inspect_camera",
-            label: "ABB 抓板到质检相机拍照补光",
+            label: "机器人送板到相机补光拍照",
             stage: "inspect",
             duration: Math.max(2.4, flashSeconds + 1.4),
             outputAddress,
+            inputAddress: "M10.7",
           });
           break;
         }
-        case "step_abb_place_to_uv": {
+        case "step_abb_place_to_uv":
+        case "step_abb_route_after_inspection": {
           const inputAddress = fieldString(block, "IN", "I3.6");
+          const mode = fieldString(block, "RESULT", "ok");
           pushStep({
             blockId,
-            kind: "abb_place_to_uv",
-            label: "ABB 将 PCB 送到 UV 传送带上料位",
+            kind: "abb_route_after_inspection",
+            label: UV.routeLabel,
             stage: "inspect",
-            duration: 3.4,
+            duration: mode === "ng" ? UV.rejectDuration : UV.routeDuration,
             inputAddress,
+            feedbackAddresses: FEEDBACK.abb_route_after_inspection,
+            inspectionMode: mode === "ng" || mode === "io" ? mode : "ok",
           });
           break;
         }
@@ -178,10 +191,11 @@ export function compileWorkspace(
           pushStep({
             blockId,
             kind: "uv_convey_and_cure",
-            label: "UV 传送带送至固化灯下光固化",
+            label: UV.cureLabel,
             stage: "cure",
-            duration: Math.max(2.8, cureSeconds + 1.6),
+            duration: cureSeconds,
             outputAddress,
+            feedbackAddresses: FEEDBACK.uv_convey_and_cure,
           });
           break;
         }
@@ -197,6 +211,7 @@ export function compileWorkspace(
             duration: 3.6,
             inputAddress,
             outputAddress,
+            feedbackAddresses: FEEDBACK.uv_convey_to_infrared,
           });
           break;
         }
@@ -210,6 +225,7 @@ export function compileWorkspace(
             stage: "gantry",
             duration: 3.0,
             outputAddress,
+            feedbackAddresses: FEEDBACK.gantry_pick_pcb,
           });
           break;
         }
@@ -223,6 +239,7 @@ export function compileWorkspace(
             stage: "gantry",
             duration: 3.4,
             outputAddress,
+            feedbackAddresses: FEEDBACK.gantry_place_finished,
           });
           break;
         }
@@ -253,12 +270,12 @@ export function compileWorkspace(
         }
         case "io_robot_move": {
           const target = fieldString(block, "POSE", "park");
-          pushStep({ blockId, kind: "abb_move_to", label: `ABB 移至${abbPoseLabel(target)}`, stage: "dispense", duration: 1.5, target });
+          pushStep({ blockId, kind: "abb_move_to", label: `机器人移至${abbPoseLabel(target)}`, stage: "dispense", duration: 1.5, target });
           break;
         }
         case "io_robot_gripper": {
           const active = fieldOn(block);
-          pushStep({ blockId, kind: "set_robot_gripper", label: `ABB 夹爪${active ? "闭合" : "打开"}`, stage: "dispense", duration: 0.6, active, outputAddress: "DO10_4" });
+          pushStep({ blockId, kind: "set_robot_gripper", label: `机器人夹爪${active ? "闭合" : "打开"}`, stage: "dispense", duration: 0.6, active, outputAddress: "DO10_4" });
           break;
         }
         case "io_dispense_needle": {
@@ -351,8 +368,6 @@ export function compileWorkspace(
 
   if (startBlock) {
     walkChain(startBlock.getNextBlock());
-  } else {
-    for (const top of topBlocks) walkChain(top);
   }
 
   // Also collect any standalone plc_bind_stage blocks placed anywhere in the workspace.
@@ -387,6 +402,25 @@ export function compileWorkspace(
 }
 
 export function createDefaultWorkspaceState(): Record<string, unknown> {
+  const throughInspection = [
+    { type: "step_infeed_to_infrared", id: "step-infeed", fields: { OUT: "Q8.6", IN: CONVEYOR_ARRIVAL.infeed } },
+    { type: "step_abb_pick_and_dispense", id: "step-dispense", fields: { SECONDS: 5.5, OUT: "DO10_3" } },
+    { type: "step_abb_inspect_camera", id: "step-inspect", fields: { SECONDS: 1.8, OUT: "Q1.5" } },
+  ];
+  const sequence = [
+    { type: "step_automatic_ready", id: READY.blockId },
+    ...throughInspection.map(step => ({ ...step, id: step.id + "-ng" })),
+    { type: "step_abb_route_after_inspection", id: "step-uv-place-ng", fields: { RESULT: "ng", IN: "I3.6" } },
+    ...throughInspection,
+    { type: "step_abb_route_after_inspection", id: "step-uv-place", fields: { RESULT: "ok", IN: "I3.6" } },
+    { type: "step_uv_convey_and_cure", id: "step-uv-cure", fields: { SECONDS: 3.5, OUT: "Q8.4" } },
+    { type: "step_uv_convey_to_infrared", id: "step-uv-sensor", fields: { OUT: "Q8.7", IN: CONVEYOR_ARRIVAL.uv } },
+    { type: "step_gantry_pick_pcb", id: "step-gantry-pick", fields: { OUT: "Q1.7" } },
+    { type: "step_gantry_place_finished", id: "step-gantry-drop", fields: { OUT: "Q1.7" } },
+  ];
+  const next = sequence.reduceRight<{ block: Record<string, unknown> } | undefined>((child, block) => ({
+    block: child ? { ...block, next: child } : block,
+  }), undefined);
   return {
     blocks: {
       languageVersion: 0,
@@ -397,83 +431,22 @@ export function createDefaultWorkspaceState(): Record<string, unknown> {
           x: 310,
           y: 24,
           fields: { MODE: "ONCE" },
-          next: {
-            block: {
-              type: "step_infeed_to_infrared",
-              id: "step-infeed",
-              fields: { OUT: "Q8.6", IN: CONVEYOR_ARRIVAL.infeed },
-              next: {
-                block: {
-                  type: "step_abb_pick_and_dispense",
-                  id: "step-dispense",
-                  fields: { SECONDS: 5.5, OUT: "DO10_3" },
-                  next: {
-                    block: {
-                      type: "step_abb_inspect_camera",
-                      id: "step-inspect",
-                      fields: { SECONDS: 1.8, OUT: "Q1.5" },
-                      next: {
-                        block: {
-                          type: "step_abb_place_to_uv",
-                          id: "step-uv-place",
-                          fields: { IN: "I3.6" },
-                          next: {
-                            block: {
-                              type: "step_uv_convey_and_cure",
-                              id: "step-uv-cure",
-                              fields: { SECONDS: 3.5, OUT: "Q8.4" },
-                              next: {
-                                block: {
-                                  type: "step_uv_convey_to_infrared",
-                                  id: "step-uv-sensor",
-                                  fields: { OUT: "Q8.7", IN: CONVEYOR_ARRIVAL.uv },
-                                  next: {
-                                    block: {
-                                      type: "step_gantry_pick_pcb",
-                                      id: "step-gantry-pick",
-                                      fields: { OUT: "Q1.7" },
-                                      next: {
-                                        block: {
-                                          type: "step_gantry_place_finished",
-                                          id: "step-gantry-drop",
-                                          fields: { OUT: "Q1.7" },
-                                        },
-                                      },
-                                    },
-                                  },
-                                },
-                              },
-                            },
-                          },
-                        },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
+          next,
         },
       ],
     },
   };
 }
 
-export function defaultBlueprintProgram(workspaceState: Record<string, unknown>): BlueprintProgram {
-  return {
-    version: 1,
-    loop: false,
-    workspace: workspaceState,
-    updatedAt: Date.now(),
-    steps: [
-      { id: "s-1", blockId: "step-infeed", kind: "infeed_to_infrared", label: "普通传送带进料至黄色红外停位", stage: "infeed", duration: 3.2, inputAddress: CONVEYOR_ARRIVAL.infeed, outputAddress: "Q8.6" },
-      { id: "s-2", blockId: "step-dispense", kind: "abb_pick_and_dispense", label: "ABB 抓取 PCB 到 UV 胶筒涂胶", stage: "dispense", duration: 8.3, outputAddress: "DO10_3" },
-      { id: "s-3", blockId: "step-inspect", kind: "abb_inspect_camera", label: "ABB 抓板到质检相机拍照补光", stage: "inspect", duration: 3.2, outputAddress: "Q1.5" },
-      { id: "s-4", blockId: "step-uv-place", kind: "abb_place_to_uv", label: "ABB 将 PCB 送到 UV 传送带上料位", stage: "inspect", duration: 3.4, inputAddress: "I3.6" },
-      { id: "s-5", blockId: "step-uv-cure", kind: "uv_convey_and_cure", label: "UV 传送带送至固化灯下光固化", stage: "cure", duration: 5.1, outputAddress: "Q8.4" },
-      { id: "s-6", blockId: "step-uv-sensor", kind: "uv_convey_to_infrared", label: "UV 传送带输送至黄色红外停位", stage: "cure", duration: 3.6, inputAddress: CONVEYOR_ARRIVAL.uv, outputAddress: "Q8.7" },
-      { id: "s-7", blockId: "step-gantry-pick", kind: "gantry_pick_pcb", label: "龙门架移至 UV 红外位置抓取 PCB", stage: "gantry", duration: 3.0, outputAddress: "Q1.7" },
-      { id: "s-8", blockId: "step-gantry-drop", kind: "gantry_place_finished", label: "龙门架将 PCB 放置到成品区", stage: "gantry", duration: 3.4, outputAddress: "Q1.7" },
-    ],
-  };
+export async function defaultBlueprintProgram(): Promise<BlueprintProgram> {
+  const [blockly, { registerWorkcellBlocks }] = await Promise.all([import("blockly"), import("./blocklyBlocks")]);
+  registerWorkcellBlocks();
+  const workspace = new blockly.Workspace();
+  const state = createDefaultWorkspaceState();
+  try {
+    blockly.serialization.workspaces.load(state, workspace);
+    return compileWorkspace(workspace, state).program;
+  } finally {
+    workspace.dispose();
+  }
 }

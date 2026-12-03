@@ -36,7 +36,7 @@ export function ReferenceMeasurement({ doc, item, save }: {
       if (controller.signal.aborted) return;
       const sample = snapshot.abbTcp;
       if (!sample || snapshot.workcell?.ioDebugEnabled)
-        throw new Error("需要有效的 ABB 实时 TCP 读数，并退出 IO 调试。");
+        throw new Error("需要有效的机器人实时 TCP 读数，并退出 IO 调试。");
       save({ ...check, actualMm: sample.tcpM.map(v => v * 1000) as Vec3, source: "abb", readAt: new Date(sample.observedAtMs).toISOString() });
       setMeasured(null);
     } catch (e) {
@@ -77,7 +77,7 @@ export function ReferenceMeasurement({ doc, item, save }: {
         <Button type="submit" disabled={fetching}>保存实测值</Button>
         <Button onClick={() => void readTcp()} disabled={fetching}>{fetching ? "读取中…" : "读取现场 TCP"}</Button>
       </form>
-      {check.source && !measured && <p>{check.source === "abb" ? "ABB 实时 TCP" : "人工测量"} ·
+      {check.source && !measured && <p>{check.source === "abb" ? "机器人实时 TCP" : "人工测量"} ·
         {check.readAt && new Date(check.readAt).toLocaleString("zh-CN")}
         {diff?.every(v => v !== null) && " · 空间偏差 " + Math.hypot(...diff as number[]).toFixed(2) + " mm"}</p>}
     </>}

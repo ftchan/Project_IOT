@@ -1,4 +1,4 @@
-import { LINE_API, type Capture } from "../sim/types";
+import { LINE_API, type Capture, type InspectionEvidence, type QualityAnnouncement } from "../sim/types";
 import { replyError, type OperationAnswer, type OperationSource, type ReplyAudioResult, type TokenUsage } from "./speechReplies";
 
 export type ReplySpeech = ReplyAudioResult & { text: string; voice?: string; systemRate?: number };
@@ -17,9 +17,16 @@ export type AssistantTurn = {
   conversationId: string;
   sentAt: number;
   text: string;
-  source: "text" | "voice";
+  source: "text" | "voice" | "inspection";
   preview?: string;
   reply?: AssistantReply;
+  inspection?: InspectionEvidence;
+  inspectionRef?: {
+    id: string;
+    source: InspectionEvidence["source"];
+    preset?: "ok" | "ng";
+    analysisSource?: InspectionEvidence["analysisSource"];
+  };
 };
 
 export type AssistantConversation = {
@@ -47,6 +54,7 @@ const interrupted: AssistantReply = { text: "回复已中断。" };
 const listeners = new Set<() => void>();
 const pendingWrites = new Map<string, AssistantTurn>();
 const turnsByConversation = new Map<string, AssistantTurn[]>();
+const deletedConversations = new Set<string>();
 let restoring: Promise<void> | undefined;
 let conversationRequestSeq = 0;
 
@@ -113,6 +121,7 @@ function upsertConversationFromTurn(turn: AssistantTurn, isNewTurn: boolean) {
 }
 
 function setTurn(turn: AssistantTurn) {
+  if (deletedConversations.has(turn.conversationId)) return;
   const list = turnsByConversation.get(turn.conversationId) ?? [];
   const exists = list.some(current => current.id === turn.id);
   const nextTurns = exists
@@ -145,7 +154,7 @@ async function fetchConversationList(): Promise<AssistantConversation[]> {
       });
     }
   }
-  return sortConversations([...merged.values()]);
+  return sortConversations([...merged.values()].filter(item => !deletedConversations.has(item.id)));
 }
 
 async function fetchConversationTurns(conversationId: string): Promise<AssistantTurn[]> {
@@ -153,12 +162,13 @@ async function fetchConversationTurns(conversationId: string): Promise<Assistant
   const response = await fetch(url, { cache: "no-store" });
   if (!response.ok) throw await replyError(response, "无法读取产线助手聊天记录。");
   const saved: AssistantTurn[] = await response.json();
+  if (deletedConversations.has(conversationId)) return [];
   const inMemory = turnsByConversation.get(conversationId) ?? [];
   const merged = new Map(inMemory.map(turn => [turn.id, turn]));
   for (const turn of saved) {
     const normalized: AssistantTurn = { ...turn, conversationId: turn.conversationId || conversationId };
     const existing = merged.get(normalized.id);
-    if (!existing || (existing.reply === interrupted && normalized.reply)) {
+    if (!existing || normalized.inspection || (existing.reply === interrupted && normalized.reply)) {
       merged.set(normalized.id, { ...normalized, reply: normalized.reply ?? interrupted });
     }
   }
@@ -239,6 +249,7 @@ export function startNewConversation() {
 }
 
 export async function selectConversation(conversationId: string) {
+  if (deletedConversations.has(conversationId)) return;
   const seq = ++conversationRequestSeq;
   const cached = turnsByConversation.get(conversationId) ?? [];
   updateHistory({
@@ -260,6 +271,27 @@ export async function selectConversation(conversationId: string) {
   }
 }
 
+export async function deleteConversation(conversationId: string) {
+  const response = await fetch(conversationsApi + "/" + encodeURIComponent(conversationId), { method: "DELETE" });
+  if (!response.ok) throw await replyError(response, "无法删除产线助手对话。");
+  deletedConversations.add(conversationId);
+  turnsByConversation.delete(conversationId);
+  for (const [id, turn] of pendingWrites) {
+    if (turn.conversationId === conversationId) pendingWrites.delete(id);
+  }
+  const conversations = history.conversations.filter(item => item.id !== conversationId);
+  const saveError = pendingWrites.size ? history.saveError : "";
+  if (history.activeConversationId !== conversationId) {
+    updateHistory({ conversations, saveError });
+  } else if (conversations[0]) {
+    updateHistory({ conversations, saveError });
+    await selectConversation(conversations[0].id);
+  } else {
+    conversationRequestSeq++;
+    updateHistory({ conversations, activeConversationId: crypto.randomUUID(), turns: [], loadingTurns: false, saveError });
+  }
+}
+
 async function persistTurn(turn: AssistantTurn) {
   const { reply } = turn;
   const speech = reply?.speech;
@@ -278,9 +310,20 @@ async function persistTurn(turn: AssistantTurn) {
         text: turn.text,
         source: turn.source,
         reply: savedReply,
+        inspectionRef: turn.inspectionRef,
       }),
       keepalive: true,
     });
+    if (response.status === 410 || (response.status === 409 && turn.source === "inspection")) {
+      if (pendingWrites.get(turn.id) === turn) pendingWrites.delete(turn.id);
+      if (!deletedConversations.has(turn.conversationId)) {
+        const remaining = (turnsByConversation.get(turn.conversationId) ?? []).filter(item => item.id !== turn.id);
+        turnsByConversation.set(turn.conversationId, remaining);
+        if (history.activeConversationId === turn.conversationId) updateHistory({ turns: remaining });
+        await refreshAssistantConversations();
+      }
+      return;
+    }
     if (!response.ok) throw await replyError(response, "无法保存产线助手聊天记录。");
     if (pendingWrites.get(turn.id) === turn) pendingWrites.delete(turn.id);
     if (!pendingWrites.size && history.saveError) updateHistory({ saveError: "" });
@@ -316,6 +359,19 @@ export function addAssistantTurn(text: string, source: AssistantTurn["source"]) 
   saveTurn(turn);
   setTurn(turn);
   return turn.id;
+}
+
+export function addInspectionTurn(event: QualityAnnouncement, sentAt: number) {
+  if (!event.text || findTurn(event.turnId)) return;
+  const preset = event.imageUrl.match(/\/simulation-evidence\/(ok|ng)\/image$/)?.[1];
+  const turn: AssistantTurn = {
+    id: event.turnId, conversationId: ensureActiveConversationId(), sentAt, text: event.cycleId,
+    source: "inspection", reply: { title: "拍照质检", text: event.text }, inspection: event,
+    inspectionRef: { id: event.id, source: event.source, analysisSource: event.analysisSource,
+      preset: preset === "ok" || preset === "ng" ? preset : undefined },
+  };
+  saveTurn(turn);
+  setTurn(turn);
 }
 
 export function previewAssistantTurn(id: string, preview: string) {

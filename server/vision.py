@@ -236,7 +236,17 @@ def measure_glue(image, outline, config, *, with_mask=False):
     for sample in centers[width_outliers]:
         cv2.circle(marked, tuple(np.rint(sample).astype(int)), 2, (191, 87, 35), -1, cv2.LINE_AA)
     if present and gaps > config["maxGapPx"]:
-        cv2.circle(marked, tuple(np.rint(centers[gap_center]).astype(int)), 8, (24, 135, 255), 2, cv2.LINE_AA)
+        x, y = np.rint(centers[gap_center]).astype(int)
+        callout = f"GAP {gaps:.0f} px"
+        (width, height), baseline = cv2.getTextSize(callout, cv2.FONT_HERSHEY_SIMPLEX, .65, 2)
+        label_x = max(4, min(marked.shape[1] - width - 9, x + 20))
+        label_y = max(height + 7, y - 16)
+        color = (24, 135, 255)
+        cv2.circle(marked, (x, y), 8, color, 2, cv2.LINE_AA)
+        cv2.line(marked, (x, y), (label_x, label_y), color, 2, cv2.LINE_AA)
+        cv2.rectangle(marked, (label_x - 4, label_y - height - 4),
+                      (label_x + width + 4, label_y + baseline), (22, 26, 32), cv2.FILLED)
+        cv2.putText(marked, callout, (label_x, label_y), cv2.FONT_HERSHEY_SIMPLEX, .65, color, 2, cv2.LINE_AA)
     return (measurements, marked, clean) if with_mask else (measurements, marked)
 
 
@@ -339,7 +349,7 @@ def draw_position(image, board, target):
     cv2.drawMarker(image, center, (250, 204, 55), cv2.MARKER_CROSS, 22, 2, cv2.LINE_AA)
 
 
-def combined_overlay(raw: bytes, overlay: bytes, pose):
+def combined_overlay(raw: bytes, overlay: bytes, pose, *, detail=False):
     if not pose or not all(key in pose for key in ("imageSizePx", "boardCornersPx", "targetCornersPx")):
         return overlay
 
@@ -357,6 +367,13 @@ def combined_overlay(raw: bytes, overlay: bytes, pose):
     projection = cv2.getPerspectiveTransform(corners, board)
     cv2.warpPerspective(rectified, projection, image.shape[1::-1], dst=image, borderMode=cv2.BORDER_TRANSPARENT)
     draw_position(image, board, target)
+    if detail:
+        x, y, width, height = cv2.boundingRect(target)
+        padding = max(width, height)
+        right = x + width + round(padding * 1.3)
+        crop = image[max(0, y - padding): y + height + padding, max(0, x - padding): right]
+        if crop.size:
+            image = crop
     return jpeg(image)
 
 

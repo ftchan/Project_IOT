@@ -8,18 +8,20 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import cv2
 import numpy as np
-from fastapi import HTTPException
+from fastapi import BackgroundTasks, HTTPException
 from starlette.requests import Request
 
-from server.cycle_history import RoutingFeedback, cycle_list, read_cycle, record_feedback
-from server.operation import AbbObservation, PlcObservation, Workcell
+from server.cycle_history import RoutingFeedback, cycle_list, history_router, read_cycle, record_feedback
+from server.operation import AbbObservation, BlueprintRunRequest, BlueprintSaveRequest, PlcObservation, Workcell, start_signal
 from server.operation_archive import OperationArchive
+from server.operation_queries import StageEdge
+from server.speech_reply_config import AISettings, Configuration
 from server.vision import MAX_EDGE, SAMPLES, image_from_bytes, locate, recipe, resized
-from server.vision_api import camera_capture, database, evidence, list_sessions
+from server.vision_api import announce_simulated_capture, camera_capture, database, evidence, list_sessions, simulation_evidence
 
 
 def in_range_fixture():
@@ -47,15 +49,21 @@ class QualityTraceTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.archive = OperationArchive(root / "operations.sqlite3")
+        self.addCleanup(self.archive.close)
         self.cell = Workcell(root / "settings.json", self.archive)
 
     def plc(self, board, stage, elapsed):
-        self.cell.observe("plc", PlcObservation(io={"Q0.0": 1}, running=True, cycleId=board, stage=stage, elapsed=elapsed))
+        if self.cell.plc is None:
+            self.abb(1)
+            self.cell.observe("plc", PlcObservation(io={start_signal: 0}, running=False))
+        self.cell.observe("plc", PlcObservation(io={"Q0.0": 1, start_signal: 1}, running=True,
+                                                cycleId=board, stage=stage, elapsed=elapsed))
 
     def abb(self, line):
-        self.cell.observe("abb", AbbObservation(running=True, joints=[line] * 6, tcpM=[0, 1, 0], line=line, program="PCB"))
+        self.cell.observe("abb", AbbObservation(running=True, joints=[line] * 6, tcpM=[0, 1, 0],
+                                                line=line, program="PCB", opMode="AUTO"))
 
-    def snap(self, image, binding=None, request_id=None, during_upload=None):
+    def snap(self, image, binding=None, request_id=None, during_upload=None, trigger_id=None, announce=False):
         async def receive():
             if during_upload:
                 during_upload()
@@ -63,12 +71,133 @@ class QualityTraceTests(unittest.TestCase):
 
         scope = {"type": "http", "app": SimpleNamespace(state=SimpleNamespace(workcell=self.cell)),
                  "headers": [(b"content-type", b"image/png" if image.startswith(b"\x89PNG") else b"image/jpeg")]}
-        return asyncio.run(camera_capture(Request(scope, receive), binding, request_id))
+        async def capture():
+            background = BackgroundTasks()
+            saved = await camera_capture(Request(scope, receive), background, binding, request_id, trigger_id)
+            if announce:
+                await background()
+            return saved
+        return asyncio.run(capture())
+
+    def test_automatic_and_manual_photos_only_send_matching_trace(self):
+        self.plc("A", "dispense", 1)
+        self.abb(21)
+        sample = self.cell.plc[0]
+        def light(on, output=False):
+            io = {start_signal: 1, "M10.7": int(on), "Q1.5": int(output)}
+            self.cell.observe("plc", sample.model_copy(update={"io": io, "stage": "inspect"}))
+
+        config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="test"))
+        with patch("server.quality_announcement.read_config", return_value=config), patch(
+            "server.quality_announcement.request_completion",
+            return_value=('{"qualityAdvice":"检查胶路","robotFinding":"拍照前已记录点胶轨迹","robotAdvice":"核对相机位走位"}', "stop"),
+        ) as completion:
+            light(True)
+            first = self.cell.snapshot()["liveCaptureId"]
+            light(True, True)
+            self.assertEqual(self.cell.snapshot()["liveCaptureId"], first)
+            auto = self.snap(self.good, trigger_id=UUID(first), announce=True)
+            self.assertEqual(self.snap(self.bad, trigger_id=UUID(first), announce=True)["id"], auto["id"])
+            payload = json.loads(completion.call_args.args[2])
+            self.assertEqual(payload["inspection"]["status"], "ok")
+            self.assertEqual(payload["trajectory"]["points"][0]["line"], 21)
+            self.assertEqual(completion.call_count, 1)
+
+            light(False)
+            self.cell.observe("abb", self.cell.abb[0].model_copy(update={"opMode": "MANR"}))
+            light(False, True)
+            second = self.cell.snapshot()["liveCaptureId"]
+            self.assertNotEqual(first, second)
+            self.snap(self.bad, trigger_id=UUID(second), announce=True)
+            payload = json.loads(completion.call_args.args[2])
+            self.assertEqual(set(payload), {"inspection"})
+        automatic, manual = self.cell.snapshot()["qualityAnnouncements"]
+        self.assertIn("拍照前已记录点胶轨迹", automatic["text"])
+        self.assertNotIn("机器人", manual["text"])
+        self.assertNotIn("走位", manual["text"])
+        self.assertTrue(manual["imageUrl"].endswith("/2/image"))
+        self.assertTrue(manual["annotationUrl"].endswith("/2/overlay?combined=true"))
+        self.assertEqual(manual["analysisSource"], "deepseek")
+
+    def test_simulation_publishes_each_photo_with_its_opencv_verdict(self):
+        ordered = [("abb_inspect_camera", None), ("abb_route_after_inspection", "ng"),
+                   ("abb_inspect_camera", None), ("abb_route_after_inspection", "ok")]
+        self.cell.set_io_debug(True)
+        self.cell.save_blueprint(BlueprintSaveRequest(blueprint={"steps": [
+            {"id": str(i), "kind": kind, "label": kind, "duration": 1, "inspectionMode": mode}
+            for i, (kind, mode) in enumerate(ordered)]}))
+        with patch("server.operation.time.monotonic", return_value=100) as clock:
+            self.cell.control_blueprint_run(BlueprintRunRequest(action="start"))
+            self.cell.pulse_simulated_start()
+            clock.return_value = 100.8
+            first = self.cell.take_simulated_inspections()
+            clock.return_value = 102.8
+            second = self.cell.take_simulated_inspections()
+            clock.return_value = 104.1
+            self.assertEqual(self.cell.take_simulated_inspections(), [])
+        self.assertEqual([job["decision"] for job in first + second], ["ng", "ok"])
+        with patch("server.quality_announcement.read_config", return_value=Configuration()):
+            for job in first + second:
+                announce_simulated_capture(self.cell, job)
+        events = self.cell.snapshot()["qualityAnnouncements"]
+        self.assertEqual([event["result"] for event in events], ["ng", "ok"])
+        self.assertEqual(simulation_evidence("ng", "image").body, SAMPLES[2].read_bytes())
+        for event in events:
+            self.assertTrue(event["annotationUrl"].endswith("/overlay?combined=true"))
+            self.assertEqual(len(event["checks"]), 10)
+            self.assertNotEqual(simulation_evidence(event["result"], "overlay", combined=True).body,
+                                simulation_evidence(event["result"], "image").body)
+        full = image_from_bytes(simulation_evidence("ng", "overlay", combined=True).body)
+        detail = image_from_bytes(simulation_evidence("ng", "overlay", combined=True, detail=True).body)
+        self.assertLess(detail.shape[0] * detail.shape[1], full.shape[0] * full.shape[1] / 3)
+        self.assertIn("22像素", events[0]["text"])
+        self.assertIn("质检合格", events[1]["text"])
 
     def feedback(self, session, destination, phase):
         return RoutingFeedback(eventId=uuid4().hex, cycleId=session["workpiece"], inspectionId=session["id"],
                                source="plc" if phase == "accepted" else "abb", phase=phase,
                                destination=destination, observedAt=datetime.now(timezone.utc))
+
+    def test_external_events_require_the_current_started_automatic_run(self):
+        routes = {route.path.rsplit("/", 1)[-1]: route.endpoint
+                  for route in history_router(self.archive, self.cell).routes if "POST" in route.methods}
+        self.abb(1)
+        idle_plc = PlcObservation(io={start_signal: 0}, running=False)
+        self.cell.observe("plc", idle_plc)
+        edge = StageEdge(cycleId="A", stage="inspect", phase="start", elapsedSeconds=1)
+        with self.assertRaises(HTTPException) as awaiting_start:
+            routes["stage-events"](edge)
+        self.assertEqual(awaiting_start.exception.status_code, 412)
+
+        self.plc("A", "inspect", 1)
+        first_run = self.cell.live_access()["productionRun"]
+        self.assertIsNotNone(first_run)
+        shot = self.snap(self.bad)
+        receipt = self.feedback(shot, "reject", "accepted")
+        routes["stage-events"](edge, first_run)
+        routes["routing"](receipt, first_run)
+
+        self.cell.observe("abb", self.cell.abb[0].model_copy(update={"opMode": "MANR"}))
+        self.assertIsNone(self.cell.live_access()["productionRun"])
+        self.assertEqual(self.cell.snapshot()["abbLive"]["opMode"], "MANR")
+        end = edge.model_copy(update={"phase": "end", "elapsedSeconds": 2})
+        arrival = self.feedback(shot, "reject", "completed")
+        for key, event in (("stage-events", end), ("routing", arrival)):
+            with self.assertRaises(HTTPException) as manual:
+                routes[key](event, first_run)
+            self.assertEqual(manual.exception.status_code, 412)
+
+        self.abb(2)
+        self.cell.observe("plc", idle_plc)
+        self.plc("A", "inspect", 2)
+        self.assertNotEqual(self.cell.live_access()["productionRun"], first_run)
+        for key, event in (("stage-events", end), ("routing", arrival)):
+            with self.assertRaises(HTTPException) as expired:
+                routes[key](event, first_run)
+            self.assertEqual(expired.exception.status_code, 412)
+        with self.archive.database() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM stage_edges").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM routing_events").fetchone()[0], 1)
 
     def test_two_boards_and_restart(self):
         for board, photo, verdict, destination in [("板-A", self.good, "ok", "finished"), ("板-B", self.bad, "ng", "reject")]:

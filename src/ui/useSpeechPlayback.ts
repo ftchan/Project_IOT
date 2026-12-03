@@ -9,6 +9,8 @@ type Playback = {
   resumeDelayMs?: number;
   afterMode?: ResumeMode;
   silentOnError?: boolean;
+  inspection?: boolean;
+  onFinished?: SpeechFinished;
   stop?: () => void;
 };
 type SystemRequest = {
@@ -19,7 +21,7 @@ type SystemRequest = {
   silentOnError?: boolean;
   cancel(): void;
 };
-type AudioRequest =
+type AudioRequest = (
   | {
     url: string;
     body: object;
@@ -37,7 +39,9 @@ type AudioRequest =
     silentOnError?: boolean;
   }
   | { audio: string; afterMode?: ResumeMode; silentOnError?: boolean }
-  | SystemRequest;
+  | SystemRequest
+) & { inspection?: boolean; onFinished?: SpeechFinished };
+type SpeechFinished = (played: boolean, problem?: string) => void;
 const storageKey = "iot.speech.voice";
 const volumeStorageKey = "iot.speech.volume";
 const defaultVolume = 1.8;
@@ -77,6 +81,23 @@ function chineseSystemVoice(voices: SpeechSynthesisVoice[]) {
   const chinese = voices.filter(voice => voice.localService && /^zh(?:[-_]|$)/i.test(voice.lang));
   const simplified = chinese.filter(voice => /^zh[-_](?:CN|Hans)(?:[-_]|$)/i.test(voice.lang));
   return simplified.find(voice => voice.default) ?? simplified[0] ?? chinese.find(voice => voice.default) ?? chinese[0];
+}
+
+function waitForSystemVoice(synthesis: SpeechSynthesis, signal: AbortSignal) {
+  const available = chineseSystemVoice(synthesis.getVoices());
+  if (available || signal.aborted) return Promise.resolve(available);
+  return new Promise<SpeechSynthesisVoice | undefined>(resolve => {
+    const finish = () => {
+      window.clearTimeout(timer);
+      synthesis.removeEventListener("voiceschanged", findVoice);
+      signal.removeEventListener("abort", finish);
+      resolve(signal.aborted ? undefined : chineseSystemVoice(synthesis.getVoices()));
+    };
+    const findVoice = () => { if (chineseSystemVoice(synthesis.getVoices())) finish(); };
+    const timer = window.setTimeout(finish, 1600);
+    synthesis.addEventListener("voiceschanged", findVoice);
+    signal.addEventListener("abort", finish, { once: true });
+  });
 }
 
 export function useSpeechPlayback(
@@ -206,9 +227,18 @@ export function useSpeechPlayback(
   }
 
   function stop() {
+    const stopped = [active.current, ...queue.current];
     queue.current = [];
     finishPlayback();
     for (const cancel of pendingSystem.current) cancel();
+    for (const item of stopped) item?.onFinished?.(false, "播报已停止。");
+  }
+
+  function interruptReplies(suppressResume = false) {
+    queue.current = queue.current.filter(item => item.inspection);
+    if (!active.current?.inspection) finishPlayback(suppressResume);
+    for (const cancel of pendingSystem.current) cancel();
+    if (!suppressResume) playNext();
   }
 
   function warmWakeReply(text: string, voiceId = voice?.id) {
@@ -233,9 +263,7 @@ export function useSpeechPlayback(
     options: { engine: "backend" | "system"; speed: number; voiceId?: string },
   ) {
     const phrase = text.trim() || "我在，请说";
-    queue.current = [];
-    finishPlayback(true);
-    for (const cancel of pendingSystem.current) cancel();
+    interruptReplies(true);
 
     if (options.engine === "system") {
       const stream = streamSystem(options.speed, { afterMode: "listening", silentOnError: true });
@@ -292,9 +320,9 @@ export function useSpeechPlayback(
 
   function enqueue(text: string, voiceId = voice?.id ?? "3") {
     const chunks = text.trim().match(/[\s\S]{1,600}/gu) ?? [];
-    for (const chunk of chunks) {
+    chunks.forEach(chunk => {
       if (chunk.trim()) queue.current.push({ url: speechApi + "/synthesis", body: { voice: voiceId, text: chunk } });
-    }
+    });
     playNext();
   }
 
@@ -308,18 +336,25 @@ export function useSpeechPlayback(
     playNext();
   }
 
-  function streamSystem(rate: number, options?: { afterMode?: ResumeMode; silentOnError?: boolean }) {
+  function streamSystem(rate: number, options?: {
+    afterMode?: ResumeMode;
+    silentOnError?: boolean;
+    inspection?: boolean;
+    onFinished?: SpeechFinished;
+  }) {
     let pending = "";
     let queued = false;
     let closed = false;
     let writer!: ReadableStreamDefaultController<string>;
     const controller = new AbortController();
-    const request: SystemRequest = {
+    const request: Extract<AudioRequest, SystemRequest> = {
       phrases: new ReadableStream({ start(value) { writer = value; } }),
       rate,
       signal: controller.signal,
       afterMode: options?.afterMode,
       silentOnError: options?.silentOnError,
+      inspection: options?.inspection,
+      onFinished: options?.onFinished,
       cancel: () => controller.abort(),
     };
     pendingSystem.current.add(request.cancel);
@@ -367,11 +402,27 @@ export function useSpeechPlayback(
       close();
     }
 
-    return { append, finish, cancel: request.cancel };
+    return { append, finish, cancel: request.cancel, send, close };
   }
 
   function enqueueSystem(text: string, rate: number) {
     streamSystem(rate).finish(text);
+  }
+
+  function enqueueInspection(text: string, settings: { engine: "system" | "backend"; speed: number }, onFinished: SpeechFinished) {
+    if (volumeRef.current === 0) {
+      onFinished(false, "语音已静音。调高产线助手的音量后可重播。");
+      return;
+    }
+    if (settings.engine === "system") {
+      const stream = streamSystem(settings.speed, { inspection: true, onFinished });
+      stream.send(text);
+      stream.close();
+      return;
+    }
+    queue.current.push({ url: speechApi + "/synthesis", body: { voice: voice?.id ?? "3", text, waitForTurn: true },
+      inspection: true, onFinished });
+    playNext();
   }
 
   function speakPhrase(synthesis: SpeechSynthesis, text: string, voice: SpeechSynthesisVoice, rate: number, job: Playback) {
@@ -388,24 +439,23 @@ export function useSpeechPlayback(
         utterance.onstart = utterance.onend = utterance.onerror = null;
         job.stop = undefined;
       };
-      utterance.onstart = () => { if (active.current === job) setStatus("playing"); };
-      utterance.onend = () => { reset(); resolve(); };
-      utterance.onerror = () => { reset(); reject(new Error("系统语音播放失败，请点击「播报回复」重试。")); };
-      job.stop = () => { reset(); synthesis.cancel(); resolve(); };
-      const start = () => {
-        if (active.current !== job) {
-          reset();
-          resolve();
-          return;
-        }
-        synthesis.speak(utterance);
+      utterance.onstart = () => {
+        window.clearTimeout(startTimer);
+        if (active.current === job) setStatus("playing");
       };
-      if (synthesis.speaking || synthesis.pending) {
+      utterance.onend = () => { reset(); resolve(); };
+      utterance.onerror = event => {
+        reset();
+        reject(new Error(event.error === "not-allowed" ? "请点击重播，允许浏览器播放系统语音。" : "系统语音播放失败，请点击重播。"));
+      };
+      job.stop = () => { reset(); synthesis.cancel(); resolve(); };
+      startTimer = window.setTimeout(() => {
+        reset();
         synthesis.cancel();
-        startTimer = window.setTimeout(start, 40);
-      } else {
-        start();
-      }
+        reject(new Error("系统语音未开始播放，请点击重播。"));
+      }, 3000);
+      if (synthesis.paused) synthesis.resume();
+      synthesis.speak(utterance);
     });
   }
 
@@ -416,19 +466,19 @@ export function useSpeechPlayback(
     window.clearTimeout(resumeTimer.current);
     job.pauseRequested = true;
     job.resumeDelayMs = job.afterMode === "listening" ? 160 : 120;
-    if (!await suspend({ allowBargeIn: job.afterMode !== "listening" })) throw new Error("暂时无法暂停监听，请重试播报。");
+    if (!await suspend({ allowBargeIn: !job.inspection && job.afterMode !== "listening" })) throw new Error("暂时无法暂停监听，请重试播报。");
     if (active.current !== job) return;
     await speakPhrase(synthesis, text, systemVoice, rate, job);
   }
 
   async function playSystem(request: SystemRequest, job: Playback) {
     const synthesis = window.speechSynthesis;
-    const voice = synthesis && chineseSystemVoice(synthesis.getVoices());
+    const voice = synthesis && await waitForSystemVoice(synthesis, job.controller.signal);
     if (!voice) throw new Error("当前浏览器未提供系统中文语音。");
     window.clearTimeout(resumeTimer.current);
     job.pauseRequested = true;
     job.resumeDelayMs = job.afterMode === "listening" ? 160 : 120;
-    if (!await suspend({ allowBargeIn: job.afterMode !== "listening" })) throw new Error("暂时无法暂停监听，请重试播报。");
+    if (!await suspend({ allowBargeIn: !job.inspection && job.afterMode !== "listening" })) throw new Error("暂时无法暂停监听，请重试播报。");
     if (active.current !== job) return;
 
     const reader = request.phrases.getReader();
@@ -463,25 +513,29 @@ export function useSpeechPlayback(
       controller: new AbortController(),
       afterMode: request.afterMode,
       silentOnError: request.silentOnError,
+      inspection: request.inspection,
+      onFinished: request.onFinished,
     };
     active.current = job;
     setStatus("preparing");
     setWakeSpeaking(request.afterMode === "listening");
-    const complete = () => {
+    const complete = (played: boolean, problem?: string) => {
       if (active.current !== job) return;
       finishPlayback();
+      request.onFinished?.(played, problem);
       playNext();
     };
 
     try {
       if ("phrases" in request) {
-        request.signal.addEventListener("abort", complete, { once: true });
+        const cancel = () => complete(false);
+        request.signal.addEventListener("abort", cancel, { once: true });
         try {
           await playSystem(request, job);
-          complete();
+          complete(true);
           return true;
         } finally {
-          request.signal.removeEventListener("abort", complete);
+          request.signal.removeEventListener("abort", cancel);
         }
       }
       const fallbackText = "fallbackText" in request ? request.fallbackText : undefined;
@@ -508,7 +562,7 @@ export function useSpeechPlayback(
         // Keep listening while the reply is generated and decoded.
         window.clearTimeout(resumeTimer.current);
         job.pauseRequested = true;
-        if (!await suspend({ allowBargeIn: job.afterMode !== "listening" })) {
+        if (!await suspend({ allowBargeIn: !job.inspection && job.afterMode !== "listening" })) {
           throw new Error("暂时无法暂停监听，请重试播报。");
         }
         if (active.current !== job) return false;
@@ -518,7 +572,7 @@ export function useSpeechPlayback(
         source.onended = () => {
           source.disconnect();
           job.stop = undefined;
-          complete();
+          complete(true);
         };
         job.stop = () => {
           source.onended = null;
@@ -534,17 +588,16 @@ export function useSpeechPlayback(
       } catch (audioError) {
         if (fallbackText && active.current === job && !job.controller.signal.aborted) {
           await playSystemText(fallbackText, fallbackRate, job);
-          complete();
+          complete(true);
           return true;
         }
         throw audioError;
       }
     } catch (error) {
       if (active.current === job) {
-        if (!job.silentOnError) {
-          setMessage(error instanceof Error ? error.message : "语音播报未完成，请重试。");
-        }
-        complete();
+        const problem = error instanceof Error ? error.message : "语音播报未完成，请重试。";
+        if (!job.silentOnError) setMessage(problem);
+        complete(false, problem);
       }
       if ("phrases" in request) request.cancel();
       return false;
@@ -554,6 +607,6 @@ export function useSpeechPlayback(
   return {
     voices, voice, loading, catalogProblem, select, volume, setVolume, status, wakeSpeaking, message,
     play, playRule, playAudio, enqueue, enqueueRule, enqueueAudio, enqueueSystem, streamSystem,
-    warmWakeReply, speakWakeReply, stop, prepareOutput,
+    warmWakeReply, speakWakeReply, stop, interruptReplies, enqueueInspection, prepareOutput,
   };
 }

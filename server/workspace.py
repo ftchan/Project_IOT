@@ -30,14 +30,14 @@ class Scene(BaseModel):
     name: str = Field(min_length=1, max_length=90)
     units: Literal["m"]
     coordinateSystem: Literal["Y_UP"]
-    assets: list[dict] = Field(max_length=64)
+    assets: list[dict] = Field(max_length=65)  # 64 scene assets plus the robot wrist tool
     instances: list[dict] = Field(max_length=128)
     anchors: list[dict] = Field(max_length=128)
 
 
 class Bundle(BaseModel):
     document: Scene
-    files: dict[AssetId, Digest] = Field(max_length=64)
+    files: dict[AssetId, Digest] = Field(max_length=65)
 
 
 class Revisions(BaseModel):

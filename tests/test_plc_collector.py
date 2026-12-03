@@ -121,14 +121,14 @@ class PlcCollectorTests(unittest.TestCase):
         self.assertEqual(bits["Q12.5"], 1)
         self.assertEqual(bits["Q12.0"], 0)
         self.assertEqual(infer_plc_stage({"Q8.6": 1}), "infeed")
-        self.assertEqual(infer_plc_stage({"Q1.6": 1}), "dispense")
+        self.assertEqual(infer_plc_stage({"I1.3": 1}), "dispense")
         self.assertEqual(infer_plc_stage({"Q1.5": 1}), "inspect")
         self.assertEqual(infer_plc_stage({"Q8.4": 1}), "cure")
-        self.assertEqual(infer_plc_stage({"Q1.7": 1}), "gantry")
+        self.assertEqual(infer_plc_stage({"M12.2": 1}), "gantry")
 
     def test_s7_client_poll_and_workcell_integration(self):
-        # I0.0=1 (e-stop closed), Q12.5=1 (gripper put), M0.1=1 (auto) + M0.2=1 (running), Q1.6=1 (dispense)
-        i_mem = bytes([0x01, 0x00, 0x04, 0x00, 0x00])
+        # I0.2=start, I1.3=robot gripper closed. Q1.6 is the glue syringe clamp.
+        i_mem = bytes([0x05, 0x08, 0x04, 0x00, 0x00])
         q_mem = bytearray(13)
         q_mem[1] = 0x40   # Q1.6 = 1
         q_mem[12] = 0x20  # Q12.5 = 1
@@ -164,6 +164,7 @@ class PlcCollectorTests(unittest.TestCase):
             self.assertEqual(obs.stage, "dispense")
             self.assertTrue(obs.cycleId.startswith("LIVE-"))
             self.assertEqual(obs.io["I0.0"], 1)
+            self.assertEqual(obs.io["I0.2"], 1)
             self.assertEqual(obs.io["Q1.6"], 1)
             self.assertEqual(obs.io["Q12.5"], 1)
             self.assertEqual(obs.io["M0.1"], 1)

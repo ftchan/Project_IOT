@@ -255,6 +255,8 @@ export function InspectionPanel({
   const savedShot = saved?.captures.at(-1);
   const archivedShot = selection.kind === "saved" ? savedShot : undefined;
   const archivedRows = measurements(archivedShot, true);
+  const showLatestCard = selection.kind === "latest" && Boolean(saved && savedShot);
+  const plcBound = Boolean(saved?.captures.some(shot => shot.bindingSource === "plc"));
   const options = records ?? [];
   const missingOption =
     selection.kind === "saved" &&
@@ -346,12 +348,72 @@ export function InspectionPanel({
         setLatest(session);
         setLatestError(false);
       }} />}
-      {selection.kind === "latest" && saved && savedShot?.sequence === 2 && <div>
-        <strong>{saved.workpiece}</strong> <ResultBadge result={statusTone(savedShot)} />
-        <small> {saved.recipe.name} · v{saved.recipe.revision}</small>
-      </div>}
-      {saved && saved.captures.some(shot => shot.bindingSource === "plc") &&
-        <LiveRoutingEvidence key={saved.id} workpiece={saved.workpiece} inspectionId={saved.id} />}
+      {showLatestCard && saved && savedShot && (
+        <article className="inspection-record-card" aria-label="最近一次质检记录">
+          <header className="inspection-record-head">
+            <div className="inspection-record-id-group">
+              <span className="inspection-record-label">作业编号</span>
+              <strong className="inspection-record-id ef-field">{saved.workpiece}</strong>
+            </div>
+            <div className="inspection-record-status">
+              <ResultBadge
+                result={statusTone(savedShot)}
+                label={savedShot.sequence === 2 ? undefined : status(savedShot)}
+              />
+            </div>
+          </header>
+          <dl className="inspection-record-meta">
+            <div className="inspection-record-meta-row">
+              <dt>检测配方</dt>
+              <dd className="inspection-record-recipe">
+                <span className="inspection-recipe-name">{saved.recipe.name}</span>
+                <span className="inspection-version-tag ef-field">v{saved.recipe.revision}</span>
+              </dd>
+            </div>
+            <div className="inspection-record-meta-row">
+              <dt>采图时间</dt>
+              <dd className="ef-field">
+                <time dateTime={savedShot.capturedAt}>{time(savedShot.capturedAt)}</time>
+              </dd>
+            </div>
+          </dl>
+          {savedShot.reason && (
+            <p className="inspection-record-reason">{savedShot.reason}</p>
+          )}
+          {plcBound && (
+            <div className="inspection-record-routing">
+              <LiveRoutingEvidence
+                key={saved.id}
+                workpiece={saved.workpiece}
+                inspectionId={saved.id}
+              />
+            </div>
+          )}
+          <footer className="inspection-record-footer">
+            <VisionRecordDialog
+              record={openRecord ? { id: openRecord.id, session: openRecord } : null}
+              trigger={
+                <Button
+                  className="camera-action inspection-record-trigger"
+                  icon={<Clock3 size={16} />}
+                >
+                  查看质检记录
+                </Button>
+              }
+              onOpenChange={(open) => setOpenRecord(open ? saved : null)}
+            />
+          </footer>
+        </article>
+      )}
+      {!showLatestCard && saved && plcBound && (
+        <div className="inspection-routing-box">
+          <LiveRoutingEvidence
+            key={saved.id}
+            workpiece={saved.workpiece}
+            inspectionId={saved.id}
+          />
+        </div>
+      )}
       {operation && <OperationShot
         sequence={operationShot?.captureSeq ?? 2}
         workpiece={operationLabel}
@@ -368,7 +430,7 @@ export function InspectionPanel({
           <ResultBadge result={statusTone(archivedShot)} label={status(archivedShot)} />
         </>}
       />}
-      {(saved || (operation && operationLabel)) && <div className="inspection-actions">
+      {!showLatestCard && (saved || (operation && operationLabel)) && <div className="inspection-actions">
         <VisionRecordDialog record={openRecord ? { id: openRecord.id, session: openRecord } : null}
           trigger={saved ? <Button className="camera-action" icon={<Clock3 size={16} />}>查看质检记录</Button> : undefined}
           onOpenChange={open => setOpenRecord(open ? (saved ?? null) : null)} />

@@ -1,9 +1,11 @@
 import asyncio
 from contextlib import asynccontextmanager
+import logging
 import os
 from pathlib import Path
+from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -14,15 +16,16 @@ from .local_access import require_local
 from .operation import (
     PROCESS, AbbObservation, BlueprintRunRequest, BlueprintSaveRequest, ConveyorDirectionRequest,
     IoDebugRequest, IoOverride, IoPoint, PlanRequest, PlcObservation, Workcell,
+    production_run_header,
 )
 from .operation_archive import OperationArchive
 from .operation_assistant import assistant_router
-from .operation_queries import StageEdge, operation_router, record_stage_edge
+from .operation_queries import operation_router
 from .plc_collector import PlcCollectorManager, plc_router
 from .speech_api import router as speech_router
 from .speech_replies import router as reply_router
 from .speech_synthesis import router as synthesis_router
-from .vision_api import router as vision_router
+from .vision_api import announce_simulated_capture, router as vision_router
 from .vision_comparison import router as vision_comparison_router
 from .vision_camera import router as camera_router
 from .vision_profiles import recipe
@@ -36,9 +39,24 @@ workcell = Workcell(os.environ.get("IOT_WORKCELL_MODE", ROOT / "var/workcell-mod
 abb_collector = AbbCollectorManager(workcell, os.environ.get("IOT_ABB_COLLECTOR_CONFIG", ROOT / "var/abb-collector.json"))
 plc_collector = PlcCollectorManager(workcell, os.environ.get("IOT_PLC_COLLECTOR_CONFIG", ROOT / "var/plc-collector.json"))
 
+async def process_simulated_inspections(stop):
+    async def announce(job):
+        try:
+            await asyncio.to_thread(announce_simulated_capture, workcell, job)
+        except (OSError, ValueError):
+            logging.getLogger(__name__).exception("Could not inspect the simulation sample")
+
+    async with asyncio.TaskGroup() as tasks:
+        while not stop.is_set():
+            for job in workcell.take_simulated_inspections():
+                tasks.create_task(announce(job))
+            await asyncio.sleep(0.1)
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    stop = asyncio.Event()
+    simulated = asyncio.create_task(process_simulated_inspections(stop))
     if os.environ.get("IOT_DISABLE_ABB_COLLECTOR") != "1":
         abb_collector.start()
     if os.environ.get("IOT_DISABLE_PLC_COLLECTOR") != "1":
@@ -46,8 +64,11 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
+        stop.set()
         plc_collector.stop()
         abb_collector.stop()
+        await simulated
+        await asyncio.to_thread(archive.close)
 
 
 app = FastAPI(title="PCB 数字孪生工作站", version="0.2.0", lifespan=lifespan)
@@ -65,7 +86,7 @@ app.include_router(plc_router(workcell, plc_collector))
 app.include_router(operation_router(archive, workcell))
 app.include_router(assistant_router(archive, workcell))
 app.include_router(history_router(archive))
-app.include_router(cycle_history_router(archive))
+app.include_router(cycle_history_router(archive, workcell))
 app.include_router(workspace_router(WorkspaceStore(
     os.environ.get("IOT_WORKSPACE_DB", ROOT / "var/workspace.sqlite3"),
     os.environ.get("IOT_WORKSPACE_MODELS", ROOT / "var/workspace-models"),
@@ -96,9 +117,9 @@ def apply_work_plan(body: PlanRequest):
 
 
 @app.post(f"/api/v1/lines/{LINE}/io-points", status_code=204, dependencies=[Depends(require_local)])
-def add_io_point(body: IoPoint):
+def add_io_point(body: IoPoint, scope: Literal["live", "blueprint"] = "live"):
     try:
-        workcell.add_io_point(body)
+        workcell.add_io_point(body, scope)
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
     except OSError as error:
@@ -106,15 +127,21 @@ def add_io_point(body: IoPoint):
 
 
 @app.put(f"/api/v1/lines/{LINE}/io-debug", status_code=204, dependencies=[Depends(require_local)])
-async def set_io_debug(body: IoDebugRequest):
-    workcell.set_io_debug(body.enabled)
+def set_io_debug(body: IoDebugRequest):
+    try:
+        changed = workcell.set_io_debug(body.enabled)
+    except OSError as error:
+        raise HTTPException(503, "无法保存 IO 调试设置。") from error
+    if changed:
+        plc_collector.refresh_access()
+        abb_collector.refresh_access()
 
 
 @app.put(f"/api/v1/lines/{LINE}/conveyor-directions", status_code=204,
          dependencies=[Depends(require_local)])
-def set_conveyor_directions(body: ConveyorDirectionRequest):
+def set_conveyor_directions(body: ConveyorDirectionRequest, scope: Literal["live", "blueprint"] = "live"):
     try:
-        workcell.set_conveyor_directions(body)
+        workcell.set_conveyor_directions(body, scope)
     except OSError as error:
         raise HTTPException(503, "无法保存传送带方向设置。") from error
 
@@ -135,6 +162,14 @@ def control_blueprint_run(body: BlueprintRunRequest):
         raise HTTPException(409, str(error)) from error
 
 
+@app.post(f"/api/v1/lines/{LINE}/blueprint/start-pulse", dependencies=[Depends(require_local)])
+def pulse_blueprint_start():
+    try:
+        return workcell.pulse_simulated_start()
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+
+
 @app.put(f"/api/v1/lines/{LINE}/io-points/{{address}}/override", status_code=204,
          dependencies=[Depends(require_local)])
 async def set_io_override(address: str, body: IoOverride):
@@ -148,26 +183,31 @@ async def set_io_override(address: str, body: IoOverride):
 
 @app.delete(f"/api/v1/lines/{LINE}/io-points/{{address}}", status_code=204,
             dependencies=[Depends(require_local)])
-def remove_io_point(address: str):
+def remove_io_point(address: str, scope: Literal["live", "blueprint"] = "live"):
     try:
-        workcell.remove_io_point(address)
+        workcell.remove_io_point(address, scope)
     except OSError as error:
         raise HTTPException(503, "无法移除 IO 点。") from error
 
 
+@app.get(f"/api/v1/lines/{LINE}/live/access", dependencies=[Depends(require_local)])
+def live_access():
+    return workcell.live_access()
+
+
 @app.post(f"/api/v1/lines/{LINE}/live/plc", status_code=204, dependencies=[Depends(require_local)])
-def observe_plc(body: PlcObservation):
-    workcell.observe("plc", body)
+def observe_plc(body: PlcObservation, response: Response, access: str | None = None):
+    accepted, run = workcell.observe_with_production_run("plc", body, access=access)
+    if not accepted:
+        raise HTTPException(409, "实时接入已暂停或采集会话已切换。")
+    if run:
+        response.headers[production_run_header] = run
 
 
 @app.post(f"/api/v1/lines/{LINE}/live/abb", status_code=204, dependencies=[Depends(require_local)])
-def observe_abb(body: AbbObservation):
-    workcell.observe("abb", body)
-
-
-@app.post(f"/api/v1/lines/{LINE}/live/stage-events", status_code=204, dependencies=[Depends(require_local)])
-def receive_stage_edge(body: StageEdge):
-    record_stage_edge(archive, body)
+def observe_abb(body: AbbObservation, access: str | None = None):
+    if not workcell.observe("abb", body, access=access):
+        raise HTTPException(409, "实时接入已暂停或采集会话已切换。")
 
 
 @app.websocket(f"/ws/v1/lines/{LINE}")

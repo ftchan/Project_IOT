@@ -13,15 +13,15 @@ import sys
 from threading import Event, Thread
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import urlsplit
 from urllib.request import (HTTPCookieProcessor, HTTPDigestAuthHandler, HTTPPasswordMgrWithDefaultRealm,
                             ProxyHandler, Request, build_opener)
 from xml.etree import ElementTree
 
 import numpy as np
 
-from server.abb_collector import default_base_transform, rws_optional_state, rws_signals
-from server.operation import AbbObservation, PlcObservation, PROCESS, sample_timeout
+from server.abb_collector import IDLE_MOTION_INTERVAL, MIN_MOTION_INTERVAL, RwsPollingCache, default_base_transform, poll_abb_once
+from server.operation import PlcObservation, PROCESS, production_run_header, sample_timeout
 from server.operation_queries import StageEdge
 from server.cycle_history import RoutingFeedback
 
@@ -48,12 +48,16 @@ def get(client, url):
     return data
 
 
-def post(client, base, route, model):
+def post(client, base, route, model, *, production_run=None):
+    headers = {"Content-Type": "application/json"}
+    if production_run:
+        headers[production_run_header] = production_run
     request = Request(base + route, data=model.model_dump_json(exclude_none=True).encode(),
-                      headers={"Content-Type": "application/json"}, method="POST")
+                      headers=headers, method="POST")
     with client.open(request, timeout=sample_timeout) as response:
         if response.status != 204:
             raise ValueError("工作站未确认接收")
+        return response.headers.get(production_run_header)
 
 
 def base_transform(path):
@@ -67,78 +71,8 @@ def base_transform(path):
     return rotation, origin
 
 
-def rws_state(client, url, kind, title=None):
-    root = ElementTree.fromstring(get(client, url))
-    for row in root.findall(".//{*}li"):
-        if row.get("class") == kind and (title is None or row.get("title") == title):
-            return {el.get("class"): el.text or "" for el in row.findall("{*}span")}
-    raise ValueError("控制器未返回 " + kind)
-
-
-def abb_sample(client, args, transform):
-    base_url = args.url.rstrip("/")
-    unit = base_url + "/rw/motionsystem/mechunits/" + quote(args.unit, safe="")
-    joints = rws_state(client, unit + "/jointtarget", "ms-jointtarget")
-    tcp = rws_state(client, unit + "/robtarget?" + urlencode({"coordinate": "Base", "tool": args.tool}), "ms-robtargets")
-    state = rws_state(client, base_url + "/rw/rapid/execution", "rap-execution")["ctrlexecstate"]
-    if state not in {"running", "stopped"}:
-        raise ValueError("RAPID 运行状态不可用")
-    module_name, routine_name, program, line = None, None, "", None
-    if args.task:
-        try:
-            pointer = rws_state(client, base_url + "/rw/rapid/tasks/" + quote(args.task, safe="") +
-                                "/pcp", "pcp-info", "progpointer")
-        except HTTPError as error:
-            if error.code not in (400, 403, 404):
-                raise
-        except ValueError:
-            pass
-        else:
-            module_name = (pointer.get("modulename") or pointer.get("modulemame") or "").strip() or None
-            routine_name = (pointer.get("routinename") or "").strip() or None
-            program = "/".join(v for v in (module_name, routine_name) if v)
-            row = pointer.get("beginposition", "").partition(",")[0].strip()
-            line = int(row) if row.isdecimal() and int(row) > 0 else None
-    opmode_row = rws_optional_state(client, base_url + "/rw/panel/opmode", "pnl-opmode")
-    op_mode = (opmode_row.get("opmode") or "").strip().upper() if opmode_row else None
-    ctrl_row = rws_optional_state(client, base_url + "/rw/panel/ctrlstate", "pnl-ctrlstate")
-    ctrl_state = (ctrl_row.get("ctrlstate") or "").strip().lower() if ctrl_row else None
-    speed_row = rws_optional_state(client, base_url + "/rw/panel/speedratio", "pnl-speedratio")
-    speed_ratio = None
-    if speed_row and (raw_speed := (speed_row.get("speedratio") or "").strip()):
-        try:
-            speed_ratio = max(0, min(100, int(round(float(raw_speed)))))
-        except ValueError:
-            speed_ratio = None
-    signals, robot_io = (None, None)
-    try:
-        fetched_signals, fetched_io = rws_signals(client, base_url)
-        if fetched_signals:
-            signals = fetched_signals
-        if fetched_io:
-            robot_io = fetched_io
-    except (HTTPError, URLError, OSError, ValueError, ElementTree.ParseError, json.JSONDecodeError):
-        pass
-    rotation, origin = transform
-    position = rotation @ (np.array([float(tcp[axis]) for axis in "xyz"]) / 1000) + origin
-    return AbbObservation(
-        running=state == "running",
-        joints=[float(joints[f"rax_{i}"]) for i in range(1, 7)],
-        tcpM=position.tolist(),
-        io=robot_io,
-        signals=signals,
-        opMode=op_mode or None,
-        ctrlState=ctrl_state or None,
-        execState=state,
-        speedRatio=speed_ratio,
-        mechUnit=args.unit,
-        tool=args.tool or None,
-        task=args.task or None,
-        module=module_name,
-        routine=routine_name,
-        program=program,
-        line=line,
-    )
+def abb_sample(client, args, transform, cache=None):
+    return poll_abb_once(client, args.url, args.unit, args.task, args.tool, transform=transform, cache=cache)
 
 
 class PlcQueue:
@@ -153,10 +87,15 @@ class PlcQueue:
                 CREATE TABLE IF NOT EXISTS samples (source TEXT PRIMARY KEY, stamp TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS events (
                     source TEXT NOT NULL, route TEXT NOT NULL, payload TEXT NOT NULL, next_try REAL NOT NULL DEFAULT 0,
+                    production_run TEXT,
                     UNIQUE(source,route,payload));
             """)
+            db.execute("BEGIN IMMEDIATE")
+            if not any(column[1] == "production_run" for column in db.execute("PRAGMA table_info(events)")):
+                db.execute("ALTER TABLE events ADD COLUMN production_run TEXT")
+            db.commit()
 
-    def acquire(self, stamp, edges, receipts):
+    def acquire(self, stamp, acknowledge, body):
         current = stamp.astimezone(timezone.utc).isoformat(timespec="microseconds")
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -165,27 +104,39 @@ class PlcQueue:
                 raise ValueError("PLC 采样时间倒退")
             if last and current == last[0]:
                 return False
-            for route, items in (("stage-events", edges), ("routing", receipts)):
-                db.executemany("INSERT OR IGNORE INTO events(source,route,payload) VALUES (?,?,?)",
-                               ((self.source, route, item.model_dump_json()) for item in items))
+            # The acknowledgement is taken after the workstation applies this PLC sample.
+            # It includes the run opened by this sample and drops authorization on a stop sample.
+            production_run = acknowledge()
+            if production_run:
+                for route, key, model in (("stage-events", "stageEvents", StageEdge),
+                                          ("routing", "routingEvents", RoutingFeedback)):
+                    db.executemany("INSERT OR IGNORE INTO events(source,route,payload,production_run) VALUES (?,?,?,?)",
+                                   ((self.source, route, model.model_validate(item).model_dump_json(), production_run)
+                                    for item in body.get(key, [])))
             db.execute("INSERT OR REPLACE INTO samples VALUES (?,?)", (self.source, current))
             return True
 
     def flush(self, client, base, *, once=False):
         # Read events independently so a delayed receipt cannot hold up current PLC telemetry.
         with closing(sqlite3.connect(self.path)) as db:
-            rows = db.execute("SELECT rowid,route,payload FROM events WHERE source=? AND next_try<=? ORDER BY rowid LIMIT ?",
-                              (self.source, float("inf") if once else time.time(), -1 if once else 32)).fetchall()
+            rows = db.execute("""
+                SELECT rowid,route,payload,production_run FROM events WHERE source=? AND next_try<=?
+                ORDER BY rowid LIMIT ?
+            """, (self.source, float("inf") if once else time.time(), -1 if once else 32)).fetchall()
             failed = 0
-            for key, route, raw in rows:
+            for key, route, raw, production_run in rows:
                 model = StageEdge if route == "stage-events" else RoutingFeedback
                 try:
-                    post(client, base, route, model.model_validate_json(raw))
-                except (OSError, ValueError):
-                    db.execute("UPDATE events SET next_try=? WHERE rowid=?", (time.time() + 5, key))
-                    failed += 1
-                else:
-                    db.execute("DELETE FROM events WHERE rowid=?", (key,))
+                    if production_run:
+                        post(client, base, route, model.model_validate_json(raw), production_run=production_run)
+                except (OSError, ValueError) as error:
+                    if not (isinstance(error, HTTPError) and error.code == 412):
+                        db.execute("UPDATE events SET next_try=? WHERE rowid=?", (time.time() + 5, key))
+                        db.commit()
+                        failed += 1
+                        continue
+                # An expired run, or a legacy entry without a run, cannot be replayed into another run.
+                db.execute("DELETE FROM events WHERE rowid=?", (key,))
                 db.commit()
         return failed
 
@@ -227,30 +178,53 @@ def run(args):
 
 def poll(args, client, workstation, base, transform, queue):
     previous_status = None
+    cache = RwsPollingCache() if args.device == "abb" else None
+    failures = 0
+    previous_access = None
     while True:
         started = time.monotonic()
         try:
+            gate = json.loads(get(workstation, base + "access"))
+            if not isinstance(gate, dict) or not isinstance(gate.get("enabled"), bool):
+                raise ValueError("工作站未返回有效的实时接入状态")
+            if not gate["enabled"]:
+                status = "IO 调试已开启，暂停现场采集"
+                if previous_status != status:
+                    print(status, file=sys.stderr, flush=True)
+                    previous_status = status
+                if args.once:
+                    return
+                time.sleep(0.5)
+                continue
+            access = gate["token"]
+            if not isinstance(access, str) or len(access) != 32 or not access.isalnum():
+                raise ValueError("工作站未返回有效的实时接入会话")
+            if cache is not None and access != previous_access:
+                cache = RwsPollingCache()
+            previous_access = access
+            route = f"{args.device}?access={access}"
             if args.device == "plc":
                 body = json.loads(get(client, args.url))
                 stamp = datetime.fromisoformat(body["sampledAt"].replace("Z", "+00:00"))
                 if stamp.tzinfo is None or not 0 <= (datetime.now(timezone.utc) - stamp).total_seconds() <= sample_timeout:
                     raise ValueError("PLC 采样时间过期或时钟未同步")
                 observation = PlcObservation.model_validate(body["observation"])
-                edges = [StageEdge.model_validate(event) for event in body.get("stageEvents", [])]
-                receipts = [RoutingFeedback.model_validate(event) for event in body.get("routingEvents", [])]
-                if queue.acquire(stamp, edges, receipts):
-                    post(workstation, base, "plc", observation)
+                queue.acquire(stamp, lambda: post(workstation, base, route, observation), body)
                 if args.once and queue.flush(workstation, base, once=True):
                     raise ValueError("部分工序事件或分流反馈尚未确认，已保留待重试")
             else:
-                observation = abb_sample(client, args, transform)
+                observation = abb_sample(client, args, transform, cache)
                 if time.monotonic() - started > sample_timeout:
                     raise ValueError("本轮控制器读数耗时超过工作站时效阈值")
-                post(workstation, base, "abb", observation)
+                post(workstation, base, route, observation)
             status = "采集正常"
+            failures = 0
         except (HTTPError, URLError, OSError, sqlite3.Error, ValueError, KeyError, TypeError, ElementTree.ParseError) as error:
             # Validation errors may contain input data. Only log their first line.
             status = "读取或上报失败 · " + str(error).splitlines()[0]
+            failures += 1
+            if cache:
+                cache = RwsPollingCache()
             if args.once:
                 raise RuntimeError(status) from None
         if status != previous_status:
@@ -258,7 +232,12 @@ def poll(args, client, workstation, base, transform, queue):
             previous_status = status
         if args.once:
             return
-        time.sleep(max(0.05, args.interval - (time.monotonic() - started)))
+        interval = args.interval
+        if cache:
+            interval = max(interval, MIN_MOTION_INTERVAL if cache.running else IDLE_MOTION_INTERVAL)
+            if failures:
+                interval = max(interval, min(30.0, 1.5 * 2 ** min(failures - 1, 5)))
+        time.sleep(max(0.05, interval - (time.monotonic() - started)))
 
 
 def main():
@@ -271,7 +250,7 @@ def main():
     plc.add_argument("--url", required=True)
     plc.add_argument("--queue", default=str(Path(__file__).resolve().parents[1] / "var/plc-collector.sqlite3"),
                      help="采样时间及待送达事件的本机 SQLite 文件")
-    abb = modes.add_parser("abb", help="ABB Robot Web Services 1.0")
+    abb = modes.add_parser("abb", help="Robot Web Services 1.0")
     abb.add_argument("--url", required=True)
     abb.add_argument("--unit", default="ROB_1")
     abb.add_argument("--task", help="提供任务名时一并读取 RAPID 程序指针")

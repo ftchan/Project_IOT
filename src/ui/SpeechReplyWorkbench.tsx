@@ -55,7 +55,7 @@ function PlaybackForm({ settings, busy, onSave }: {
         </Select>
         <small className="speech-settings-note" id="speech-engine-help">{engine === "system"
           ? "DeepSeek 流式显示正文，自动播报按完整句子开始。"
-          : "DeepSeek 的正文和后端合成的语音一起返回。"}</small>
+          : "DeepSeek 的正文和后端合成的语音一起返回。"}拍照质检播报也使用此引擎。</small>
       </div>
       <div className="speech-settings-field">
         <Label htmlFor="speech-playback-speed">语音倍速（×）</Label>

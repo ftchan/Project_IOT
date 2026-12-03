@@ -23,7 +23,7 @@ export interface SceneEditorProps {
   workPlan: Operation[];
   setWorkPlan(plan: Operation[]): void;
   savePlan(): void;
-  onSyncAndRun(): void;
+  onOpenSimulation(): void;
   planSaved: boolean;
   savingPlan: boolean;
   ready: boolean;
@@ -44,6 +44,7 @@ export interface SceneEditorProps {
   redo(): void;
   reset(): void;
   preview(): void;
+  motionBindings(id: string): Record<string, string> | undefined;
   exchange(action: "import" | "export"): void;
   publish(): void;
 }
@@ -103,7 +104,7 @@ export function SceneEditor(props: SceneEditorProps) {
           update={props.setWorkPlan}
           saved={props.planSaved}
           onSave={props.savePlan}
-          onSyncAndRun={props.onSyncAndRun}
+          onOpenSimulation={props.onOpenSimulation}
         />
       </Suspense>
     </TabsContent>

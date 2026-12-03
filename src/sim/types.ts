@@ -6,6 +6,7 @@ export const PROCESS = process;
 export const STEPS = process.steps;
 export const DURATION = process.duration;
 export const IO_ACTIONS = process.ioActions;
+export const PLC_START_SIGNAL = process.startSignal;
 export const IO_DEBUG_URL = "#developer?tool=operation&section=io";
 export const LINE_API = "/api/v1/lines/" + process.line;
 export type Vec3 = [number, number, number];
@@ -82,6 +83,7 @@ export interface AbbCollectorStatus {
   tool: string;
   interval: number;
   connected: boolean;
+  paused?: boolean;
   lastSampleAtMs: number | null;
   latencyMs: number | null;
   error: string;
@@ -113,6 +115,7 @@ export interface PlcCollectorStatus {
   remoteTsap: string;
   interval: number;
   connected: boolean;
+  paused?: boolean;
   lastSampleAtMs: number | null;
   latencyMs: number | null;
   error: string;
@@ -124,6 +127,7 @@ interface AbbFrame {
   program: string;
   joints: JointAngles;
   tcpM: Vec3;
+  tcpValid?: boolean;
   io?: PlcBits;
   signals?: AbbSignal[];
   opMode?: string;
@@ -194,6 +198,7 @@ export interface IoPointStatus {
   address: string;
   action: string;
   plcValue: boolean | null;
+  robotValue?: boolean | null;
   override: boolean | null;
   active: boolean;
 }
@@ -211,12 +216,40 @@ export interface WorkcellStatus {
   missingPoints: string[];
   unlinkedStage: string | null;
   liveReady: boolean;
+  liveCycleId?: string | null;
+  liveStage?: string | null;
   liveRunning: boolean;
+  robotMode?: "auto" | "manual" | "unknown";
+  liveStartLatched?: boolean;
   ioDebugEnabled: boolean;
   ioPoints: IoPointStatus[];
+  liveIoPoints?: IoPointStatus[];
+  blueprintIoPoints?: IoPointStatus[];
   conveyorDirections?: ConveyorDirections;
+  blueprintDirections?: ConveyorDirections;
   blueprint?: BlueprintProgram | null;
   blueprintRun?: BlueprintRunStatus;
+}
+
+export interface InspectionEvidence {
+  cycleId: string;
+  imageUrl: string;
+  annotationUrl?: string;
+  detailUrl?: string;
+  checks?: import("../vision/api").QualityCheck[];
+  located?: boolean;
+  reason?: string;
+  pose?: import("../vision/api").VisionCapture["pose"];
+  source: "live" | "simulation";
+  analysisSource?: "deepseek" | "local";
+  result: Result;
+}
+
+export interface QualityAnnouncement extends InspectionEvidence {
+  id: string;
+  turnId: string;
+  capturedAt: string;
+  text: string | null;
 }
 
 export interface Snapshot {
@@ -228,6 +261,8 @@ export interface Snapshot {
   frame: Frame | null;
   statistics: Statistics | null;
   workcell?: WorkcellStatus;
+  qualityAnnouncements?: QualityAnnouncement[];
+  liveCaptureId?: string | null;
   plcIO?: PlcBits | null;
   plcRegisters?: PlcRegisters | null;
   abbTcp?: { tcpM: Vec3; observedAtMs: number } | null;
@@ -256,10 +291,18 @@ export interface RoutingEvent {
   receivedAt: string;
 }
 
+export interface TracePoint {
+  stage: string;
+  at: number;
+  tcpM: Vec3;
+  program?: string | null;
+  line?: number | null;
+}
+
 export interface Cycle extends CycleSummary {
-  tracePoints?: Array<{ stage: string; at: number; tcpM: Vec3; program?: string | null; line?: number | null }>;
+  tracePoints?: TracePoint[];
   traceTruncated?: boolean;
-  stageTimings?: Array<{ stage: string; visit: number; startElapsed: number | null; endElapsed: number | null }>;
+  stageTimings?: Array<{ stage: string; visit: number; startElapsed: number | null; endElapsed: number | null; source?: "io" }>;
   captures: Capture[];
   frames: Frame[];
   events: Array<{ at: number; label: string; type: "stage" | "capture"; stage?: string; captureSeq?: 1 | 2; result?: Result }>;

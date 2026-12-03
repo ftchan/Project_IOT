@@ -1,12 +1,12 @@
 import { Box, Copy, Eye, EyeOff, Focus, Lock, Magnet, Move, Play, Plus, RotateCcw, Scale, Trash2, Unlock } from "lucide-react";
 import { useState } from "react";
-import { Euler, MathUtils, Quaternion } from "three";
+import { Euler, MathUtils, Quaternion, Vector3 } from "three";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import type { Vec3 } from "../sim/types";
-import { ASSETS, type AssetKind, type Instance, type SceneDocument } from "../scene/document";
+import { PROCESS, type JointAngles, type Vec3 } from "../sim/types";
+import { ASSETS, DEFAULT_ROBOT_JOINTS, MAX_EDITOR_JOINT_ANGLE, usesRobotTool, type AssetKind, type Instance, type SceneDocument } from "../scene/document";
 import type { Transform } from "../scene/Runtime";
 import { copyInstances, moveToParent, removeInstances } from "../scene/edits";
 import type { SceneEditorProps } from "./Editor";
@@ -51,6 +51,9 @@ function parentCandidates(doc: SceneDocument, selected: Instance) {
 }
 
 const axes = ["X", "Y", "Z"] as const;
+const robotAxes = ["J1", "J2", "J3", "J4", "J5", "J6"] as const;
+const robotZero = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), PROCESS.robotBase.yaw);
+const inverseRobotZero = robotZero.clone().invert();
 const noMount = ":none"; // Scene IDs cannot contain a colon.
 const fields = [
   { key: "position", label: "位置", unit: "mm", step: 0.1 },
@@ -58,17 +61,21 @@ const fields = [
   { key: "scale", label: "缩放", unit: "", step: 0.01 },
 ] as const;
 
-function angles(instance: Instance) {
-  const euler = new Euler().setFromQuaternion(new Quaternion().fromArray(instance.rotation), "XYZ");
+function angles(instance: Instance, robot: boolean) {
+  const rotation = new Quaternion().fromArray(instance.rotation);
+  if (robot) rotation.multiply(inverseRobotZero);
+  const euler = new Euler().setFromQuaternion(rotation, robot ? "YXZ" : "XYZ");
   return [euler.x, euler.y, euler.z].map(MathUtils.radToDeg) as Vec3;
 }
 
-function transformField(item: Instance, field: keyof Transform, index: number, value: number, uniform: boolean): Partial<Instance> {
+function transformField(item: Instance, field: keyof Transform, index: number, value: number, uniform: boolean, robot: boolean): Partial<Instance> {
   if (field === "rotation") {
-    const adjusted = angles(item);
+    const adjusted = angles(item, robot);
     adjusted[index] = MathUtils.euclideanModulo(value + 180, 360) - 180;
     const rad = adjusted.map(MathUtils.degToRad) as Vec3;
-    return { rotation: new Quaternion().setFromEuler(new Euler(...rad, "XYZ")).normalize().toArray() };
+    const rotation = new Quaternion().setFromEuler(new Euler(...rad, robot ? "YXZ" : "XYZ"));
+    if (robot) rotation.multiply(robotZero);
+    return { rotation: rotation.normalize().toArray() };
   }
   if (field === "scale") {
     const next = MathUtils.clamp(value, 0.005, 100);
@@ -86,8 +93,11 @@ function Properties({ props, selected }: { props: SceneEditorProps; selected: In
   const [uniform, setUniform] = useState(true);
   const first = selected[0];
   const single = selected.length === 1 ? first : undefined;
-  const turns = selected.map(angles);
-  const bindings = selected.flatMap(instance => Object.entries(doc.assets.find(asset => asset.id === instance.assetId)?.nodeBindings ?? {})
+  const kind = doc.assets.find(asset => asset.id === single?.assetId)?.kind;
+  const builtInRobot = (instance: Instance) => doc.assets.some(asset => asset.id === instance.assetId && usesRobotTool(asset));
+  const turns = selected.map(instance => angles(instance, builtInRobot(instance)));
+  const bindings = selected.flatMap(instance => Object.entries(props.motionBindings(instance.id) ??
+    doc.assets.find(asset => asset.id === instance.assetId)?.nodeBindings ?? {})
     .map(([role, name]) => ({ id: instance.id + ":" + role, label: instance.label, role, name })));
   const byId = new Map(doc.instances.map(item => [item.id, item]));
   const anchors = doc.anchors.filter(item => item.ownerId === single?.parentId);
@@ -124,7 +134,7 @@ function Properties({ props, selected }: { props: SceneEditorProps; selected: In
           </div>
           <div className="axis-fields">{axes.map((axis, index) =>
             <NumberField key={axis} axis={axis} label={label} step={step} value={axisValue(key, index, step)}
-              update={value => props.patchSelection(item => transformField(item, key, index, value, uniform))} />)}</div>
+              update={value => props.patchSelection(item => transformField(item, key, index, value, uniform, builtInRobot(item)))} />)}</div>
         </section>)}
       </TabsContent>
       <TabsContent value="mount" className="editor-panel-content mount-fields">
@@ -166,6 +176,25 @@ function Properties({ props, selected }: { props: SceneEditorProps; selected: In
           doc={doc} item={single} save={referenceCheck => props.patch(single.id, { referenceCheck })} />
       </TabsContent>}
       <TabsContent value="motion" className="editor-panel-content node-list">
+        {single && kind === "robot" && <section className="mb-4">
+          <div className="transform-heading"><h3>机器人轴角度 <small>°</small></h3></div>
+          <div className="axis-fields">{robotAxes.map((axis, index) =>
+            <NumberField key={axis} axis={axis} label="轴角度" step={.1} value={(single.robotJoints ?? DEFAULT_ROBOT_JOINTS)[index]}
+              update={value => props.patchSelection(item => {
+                const robotJoints: JointAngles = [...(item.robotJoints ?? DEFAULT_ROBOT_JOINTS)];
+                robotJoints[index] = MathUtils.clamp(value, -MAX_EDITOR_JOINT_ANGLE, MAX_EDITOR_JOINT_ANGLE);
+                return { robotJoints };
+              })} />)}</div>
+        </section>}
+        {single && kind === "gantry" && <section className="mb-4">
+          <div className="transform-heading"><h3>龙门架夹爪</h3></div>
+          <div className="flex gap-2" role="group" aria-label="龙门架夹爪">
+            <Button tone="plain" aria-pressed={single.gantryGripperOpen !== false}
+              onClick={() => props.patch(single.id, { gantryGripperOpen: true })}>张开</Button>
+            <Button tone="plain" aria-pressed={single.gantryGripperOpen === false}
+              onClick={() => props.patch(single.id, { gantryGripperOpen: false })}>闭合</Button>
+          </div>
+        </section>}
         <div className="node-list-heading"><h3>可动节点绑定</h3>
           <Button icon={<Play size={14} />} disabled={!bindings.length} onClick={props.preview}>预览动作</Button>
         </div>
@@ -184,7 +213,7 @@ const tools = [
 ] as const;
 
 const libraryGroups: { label: string; kinds: readonly AssetKind[] }[] = [
-  { label: "工位与输送", kinds: ["table", "belt", "uv", "gantry"] },
+  { label: "工位与输送", kinds: ["table", "belt", "uv", "gantry", "tray"] },
   { label: "工艺设备", kinds: ["robot", "camera", "glue"] },
   { label: "工件", kinds: ["pcb"] },
 ];

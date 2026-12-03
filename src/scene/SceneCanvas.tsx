@@ -1,7 +1,7 @@
 import { AlertTriangle, LoaderCircle } from "lucide-react";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { BlueprintLiveTelemetry } from "../blueprint/types";
-import type { AbbLiveData, Cycle, Frame, PlcBits, PlcRegisters, Vec3, WorkcellStatus } from "../sim/types";
+import type { AbbLiveData, Cycle, Frame, PlcBits, PlcRegisters, Vec3, WorkcellStatus, TracePoint } from "../sim/types";
 import type { SceneBundle } from "./document";
 import { Runtime, type Framing, type Tool, type Transform } from "./Runtime";
 import { Button, Panel } from "../ui/common";
@@ -25,6 +25,7 @@ interface Props {
   onBlueprintTelemetry?(telemetry: BlueprintLiveTelemetry | null): void;
   history: Cycle | null;
   stageSamples: readonly Frame[];
+  stageTracePoints: readonly TracePoint[];
   onSelect(id: string | null, multiple: boolean): void;
   onTransform(id: string, value: Transform): void;
   onAsset(id: string, spot?: Vec3): void;
@@ -40,7 +41,7 @@ export function SceneCanvas(props: Props) {
   latest.current = props;
   const [status, setStatus] = useState({ loaded: 0, total: 0, error: "" });
   const [attempt, setAttempt] = useState(0);
-  const { runtime, bundle, editing, framing, framingRail, selected, tool, snap, trace, readFrame, history, stageSamples } = props;
+  const { runtime, bundle, editing, framing, framingRail, selected, tool, snap, trace, readFrame, history, stageSamples, stageTracePoints } = props;
   const robotOnly = framing === "trace";
   const matteFinish = framing !== "default";
   useEffect(() => {
@@ -52,8 +53,13 @@ export function SceneCanvas(props: Props) {
         onAsset: (id, spot) => latest.current.onAsset(id, spot),
         onReferencePoint: (id, point) => latest.current.onReferencePoint(id, point),
         readIo: () => latest.current.readIo()?.ioPoints,
-        readConveyorDirections: () => latest.current.readIo()?.conveyorDirections,
+        readConveyorDirections: () => {
+          const workcell = latest.current.readIo();
+          return workcell?.ioDebugEnabled ? workcell.blueprintDirections : workcell?.conveyorDirections;
+        },
         readAbbLive: () => latest.current.readAbbLive?.() ?? null,
+        readAutomaticActive: () => latest.current.readIo()?.liveRunning ?? false,
+        readLiveCycleId: () => latest.current.readIo()?.liveCycleId ?? null,
         readPlcRegisters: () => latest.current.readPlcRegisters?.() ?? null,
         readPlcIo: () => latest.current.readPlcIo?.() ?? null,
         readBlueprint: () => {
@@ -94,7 +100,7 @@ export function SceneCanvas(props: Props) {
   useEffect(() => { void runtime.current?.setBundle(bundle, robotOnly, matteFinish); }, [runtime, bundle, robotOnly, matteFinish, attempt]);
   useEffect(() => { runtime.current?.setFramingRail(framingRail); }, [runtime, framingRail, attempt]);
   useEffect(() => { runtime.current?.setPresentation(readFrame, history, trace); }, [runtime, readFrame, history, trace, attempt]);
-  useEffect(() => { runtime.current?.setStageSamples(stageSamples); }, [runtime, stageSamples, attempt]);
+  useEffect(() => { runtime.current?.setStageSamples(stageSamples, stageTracePoints); }, [runtime, stageSamples, stageTracePoints, attempt]);
 
   const loading = status.loaded < status.total && !props.monitorLoading;
   function retry() {

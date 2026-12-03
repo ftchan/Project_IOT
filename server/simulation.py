@@ -7,12 +7,14 @@ from pathlib import Path
 
 PROCESS = json.loads((Path(__file__).resolve().parents[1] / "shared/process.json").read_text(encoding="utf-8"))
 STEPS = PROCESS["steps"]
+INSPECTION_STAGE = next(index for index, step in enumerate(STEPS) if step["id"] == "inspect")
 DURATION = PROCESS["duration"]
 HZ = PROCESS["sampleHz"]
 TIMELINE = PROCESS["timeline"]
 PART = PROCESS["workpiece"]
 GLUE = PROCESS["glue"]
 GANTRY = PROCESS["gantry"]
+VISION_SIGNALS = PROCESS["visionSignals"]
 FIRST_CYCLE = 247
 
 
@@ -79,7 +81,7 @@ def glue_progress(seconds):
 
 
 def glue_board_position(fraction):
-    """Keep the active glue point under the nozzle while ABB holds the PCB level."""
+    """Keep the active glue point under the nozzle while the robot holds the PCB level."""
     path = GLUE["path"]
     offset = clamp(fraction) * (len(path) - 1)
     index = min(int(offset), len(path) - 2)
@@ -129,6 +131,12 @@ ROBOT_DELIVERY = (
     (22.57, UV_EXIT), (TIMELINE["robotUvClear"], (0.32, 0.855, 0.414)),
     (23.15, (0.37, 1.12, 0.34)), (TIMELINE["robotParked"], PARK),
 )
+WASTE_ABOVE = behind_board(PART["waste"], 0, 0.15)
+ROBOT_REJECT = ROBOT_DELIVERY[:6] + (
+    (TIMELINE["inspectionExit"], WASTE_ABOVE),
+    (TIMELINE["robotRelease"], PART["waste"]), (TIMELINE["robotOpen"], PART["waste"]),
+    (TIMELINE["robotUvClear"], WASTE_ABOVE), (TIMELINE["robotParked"], PARK),
+)
 
 
 def follow_points(seconds, points):
@@ -139,14 +147,15 @@ def follow_points(seconds, points):
     return points[-1][1]
 
 
-def robot_angles(seconds):
+def robot_angles(seconds, decision="ok"):
     start, end = TIMELINE["dispenseStart"], TIMELINE["dispenseEnd"]
     if seconds < start:
         x, y, z = follow_points(seconds, ROBOT_APPROACH)
     elif seconds <= end:
         x, y, z = glue_board_position(glue_progress(seconds))
     else:
-        x, y, z = follow_points(seconds, ROBOT_DELIVERY)
+        delivery = ROBOT_DELIVERY if decision == "ok" else ROBOT_REJECT if decision == "ng" else ROBOT_DELIVERY[:6]
+        x, y, z = follow_points(seconds, delivery)
     y += PROCESS["robotGripDrop"]
 
     # Solve the two arm links in the radial plane. The wrist stays horizontal
@@ -210,21 +219,26 @@ def gantry_pose(seconds):
 
 def frame(number, seconds):
     seconds = round(clamp(seconds, 0, DURATION), 3)
-    index = stage_index(seconds)
+    result = inspection_result(number)
+    index = stage_index(seconds) if result == "ok" else min(stage_index(seconds), INSPECTION_STAGE)
     identifier = cycle_id(number)
     phase = STEPS[index]["id"]
-    joints = robot_angles(seconds)
+    joints = robot_angles(seconds, result)
     tcp = robot_tcp(joints)
     t = TIMELINE
-    gantry_x, gantry_y, gantry_opening = gantry_pose(seconds)
+    accepted = result == "ok"
+    gantry_x, gantry_y, gantry_opening = gantry_pose(seconds) if accepted else (GANTRY["dropX"], GANTRY["raisedY"], .9)
     infeed_travel = math.dist(PART["infeed"], PART["infrared"]) * ease(progress(seconds, 0, t["infrared"]))
     belt_travel = (math.dist(PART["uvIn"], PART["uvDwell"]) * ease(progress(seconds, t["uvMove"], t["uvStop"]))
                    + math.dist(PART["uvDwell"], PART["gantryIn"]) * ease(progress(seconds, t["uvResume"], t["uvEnd"])))
-    robot_opening = follow_points(seconds, (
+    gripper = (
         (t["robotAtPick"], (0.90,)), (t["robotGrasp"], (PROCESS["robotClosedOpening"],)),
-        (t["robotRelease"], (PROCESS["robotClosedOpening"],)), (t["robotOpen"], (0.90,)),
-    ))[0]
+    )
+    if result != "review":
+        gripper += ((t["robotRelease"], (PROCESS["robotClosedOpening"],)), (t["robotOpen"], (0.90,)))
+    robot_opening = follow_points(seconds, gripper)[0]
     captures = [shot for shot in camera_records(number) if shot["at"] <= seconds]
+    verdict_ready = bool(captures and result != "review")
 
     return {
         "cycleId": identifier, "sequence": int(round(seconds * HZ)), "elapsed": seconds,
@@ -234,14 +248,21 @@ def frame(number, seconds):
         "source": "simulation",
         "plc": {
             "step": index + 1, "captureSeq": len(captures),
+            "io": {
+                VISION_SIGNALS["ok"]: verdict_ready and accepted,
+                VISION_SIGNALS["ng"]: verdict_ready and result == "ng",
+                VISION_SIGNALS["done"]: verdict_ready,
+                VISION_SIGNALS["internalDone"]: verdict_ready,
+                VISION_SIGNALS["internalOk"]: verdict_ready and accepted,
+            },
             "infrared": t["infrared"] <= seconds < t["robotGrasp"],
             "infeedTravel": round(infeed_travel, 5),
             "dispensing": t["dispenseStart"] <= seconds < t["dispenseEnd"],
-            "uvLampOn": t["uvStop"] <= seconds < t["uvResume"],
-            "beltTravel": round(belt_travel, 5),
+            "uvLampOn": accepted and t["uvStop"] <= seconds < t["uvResume"],
+            "beltTravel": round(belt_travel, 5) if accepted else 0,
             "gantryX": gantry_x, "gantryY": gantry_y, "gantryOpening": gantry_opening,
             "glueProgress": round(glue_progress(seconds), 6),
-            "glueGap": inspection_result(number) == "ng",
+            "glueGap": result == "ng",
         },
         "abb": {
             "program": "PCB_Dispense", "joints": joints, "tcpM": tcp,
@@ -252,17 +273,20 @@ def frame(number, seconds):
 
 
 def summary(number):
+    result = inspection_result(number)
     return {
         "cycleId": cycle_id(number), "duration": DURATION,
-        "result": inspection_result(number), "captureCount": len(camera_records(number)),
+        "result": result, "captureCount": len(camera_records(number)),
+        "destination": "finished" if result == "ok" else "reject" if result == "ng" else None,
     }
 
 
 def cycle_details(number):
     captures = camera_records(number)
+    steps = STEPS if inspection_result(number) == "ok" else STEPS[:INSPECTION_STAGE + 1]
     events = [
         {"at": step["at"], "label": step["label"], "type": "stage"}
-        for step in STEPS
+        for step in steps
     ] + [
         {"at": shot["at"], "label": shot["reason"], "type": "capture",
          "captureSeq": shot["captureSeq"], "result": shot["result"]}

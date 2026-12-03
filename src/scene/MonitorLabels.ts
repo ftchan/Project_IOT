@@ -14,7 +14,7 @@ const directions = [
   [-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0],
 ] as const;
 const preferredDirection: Record<AssetKind, number> = {
-  table: 6, robot: 0, camera: 2, glue: 3, uv: 6, belt: 4, gantry: 0, pcb: 4,
+  table: 6, robot: 0, camera: 2, glue: 3, uv: 6, belt: 4, gantry: 0, pcb: 4, tray: 6, gripper: 2,
 };
 const turns = [0, -1, 1, -2, 2, -3, 3, 4];
 const compactDistances = [16, 36, 60, 86];

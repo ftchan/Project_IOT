@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 from .local_access import require_local
 from .operation import PROCESS, PlcObservation
+from .workcell_stages import high, infer_stage
 
 LINE = PROCESS["line"]
 
@@ -349,17 +350,7 @@ def _read_registers(m_raw: bytes, v_memory: dict[int, int]) -> dict[str, int | f
 
 
 def infer_plc_stage(io: dict[str, int]) -> str:
-    if io.get("Q1.7") or io.get("M12.2") or io.get("M10.3"):
-        return "gantry"
-    if io.get("Q8.4") or io.get("Q8.7") or io.get("M12.0") or io.get("M12.1"):
-        return "cure"
-    if io.get("Q1.5") or io.get("Q2.0") or io.get("M10.0") or io.get("M10.4"):
-        return "inspect"
-    if io.get("Q1.6") or io.get("I1.3"):
-        return "dispense"
-    if io.get("Q8.6") or io.get("M11.0") or io.get("I2.2"):
-        return "infeed"
-    return "infeed"
+    return infer_stage(io, {})
 
 
 def poll_plc_once(client: S7Client, cycle_state: dict[str, Any] | None = None) -> tuple[PlcObservation, dict[str, Any]]:
@@ -379,12 +370,30 @@ def poll_plc_once(client: S7Client, cycle_state: dict[str, Any] | None = None) -
     now = time.monotonic()
     state = cycle_state if cycle_state is not None else {}
     if running:
-        if not state.get("cycleId"):
-            state["cycleId"] = "LIVE-" + datetime.now().strftime("%Y%m%d-%H%M%S")
+        previous = state.get("io", {})
+        stage = state.get("stage")
+        new_feed = any(io.get(point) and not previous.get(point) for point in ("Q8.6", "M11.0", "I2.2", "M4.7"))
+        next_board = new_feed and state.get("finished", False)
+        if not state.get("cycleId") or next_board:
+            state["cycleId"] = "LIVE-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3]
             state["startedAt"] = now
+            state["finished"] = state["gantryHasGripped"] = False
+            state["rejectPending"] = False
+            stage = "infeed" if next_board else None
         cycle_id = state["cycleId"]
         elapsed = round(max(0.0, now - float(state.get("startedAt", now))), 2)
-        stage: str | None = infer_plc_stage(io)
+        if not next_board:
+            stage = infer_stage(io, {}, stage, previous)
+        if stage == "gantry" and high(io, "I2.0", "M4.1"):
+            state["gantryHasGripped"] = True
+        if stage == "inspect" and io.get("M10.4") and io.get("M10.6") and not io.get("M10.5"):
+            state["rejectPending"] = True
+        if ((stage == "gantry" and state.get("gantryHasGripped") and
+                high(io, "I2.1", "M4.0") and not high(io, "I2.0", "M4.1")) or
+                (stage == "inspect" and state.get("rejectPending") and
+                 high(io, "I1.4", "M4.2") and not high(io, "I1.3", "M4.3"))):
+            state["finished"] = True
+        state.update(io=io, stage=stage)
     else:
         state.clear()
         cycle_id = ""
@@ -480,9 +489,17 @@ class PlcCollectorManager:
         if thread and thread.is_alive():
             thread.join(timeout=2.5)
 
+    def refresh_access(self):
+        with self.lock:
+            self.connected = False
+            self.last_summary = None
+            self.error = ""
+        self._wake.set()
+
     def status(self) -> dict[str, Any]:
         with self.lock:
             cfg = self.config
+            paused = self.workcell.io_debug_enabled
             return {
                 "enabled": cfg.enabled,
                 "host": cfg.host,
@@ -490,12 +507,13 @@ class PlcCollectorManager:
                 "localTsap": cfg.localTsap,
                 "remoteTsap": cfg.remoteTsap,
                 "interval": cfg.interval,
-                "connected": self.connected,
+                "connected": self.connected and not paused,
+                "paused": paused,
                 "lastSampleAtMs": self.last_sample_ms,
                 "latencyMs": self.latency_ms,
-                "error": self.error,
+                "error": "" if paused else self.error,
                 "sampleCount": self.sample_count,
-                "summary": self.last_summary,
+                "summary": None if paused else self.last_summary,
             }
 
     def update(self, patch: PlcCollectorUpdate) -> dict[str, Any]:
@@ -512,6 +530,9 @@ class PlcCollectorManager:
         return self.status()
 
     def test(self, patch: PlcCollectorUpdate | None = None) -> dict[str, Any]:
+        access = self.workcell.live_access_token()
+        if access is None:
+            raise HTTPException(409, "IO 调试期间暂停 PLC 连接测试。")
         with self.lock:
             cfg = self.config
             if patch is not None:
@@ -525,6 +546,8 @@ class PlcCollectorManager:
             timeout=2.5,
         ) as client:
             obs, summary = poll_plc_once(client)
+        if access != self.workcell.live_access_token():
+            raise HTTPException(409, "实时接入已切换，请重试。")
         latency_ms = round((time.monotonic() - started) * 1000)
         return {
             "ok": True,
@@ -541,13 +564,14 @@ class PlcCollectorManager:
             self._wake.clear()
             with self.lock:
                 cfg = self.config
-            if not cfg.enabled:
+            access = self.workcell.live_access_token()
+            if not cfg.enabled or access is None:
                 if client is not None:
                     client.close()
                     client = None
                 self._wake.wait(0.5)
                 continue
-            sig = (cfg.host, cfg.port, cfg.localTsap, cfg.remoteTsap)
+            sig = (cfg.host, cfg.port, cfg.localTsap, cfg.remoteTsap, access)
             if client is None or sig != client_sig:
                 if client is not None:
                     client.close()
@@ -559,10 +583,12 @@ class PlcCollectorManager:
                     timeout=2.5,
                 )
                 client_sig = sig
+                self._cycle_state.clear()
             started = time.monotonic()
             try:
                 obs, summary = poll_plc_once(client, self._cycle_state)
-                self.workcell.observe("plc", obs)
+                if cfg is not self.config or not self.workcell.observe("plc", obs, access=access):
+                    continue
                 elapsed_ms = round((time.monotonic() - started) * 1000)
                 with self.lock:
                     self.connected = True

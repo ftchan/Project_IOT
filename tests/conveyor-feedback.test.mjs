@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import * as Blockly from "blockly";
-import { Group } from "three";
+import { Group, Quaternion, Vector3 } from "three";
 import { createServer } from "vite";
 
 let vite, BlueprintRunner, infeedRuns, readInfeedSignals, compiler, validateWorkPlan;
@@ -23,12 +23,12 @@ after(async () => { await vite?.close(); });
 
 function conveyor() {
   return {
-    travel: 0, opening: 0, infrared: false, infraredStopX: -0.35,
+    travel: 0, opening: 0, infrared: false, lamp: false, infraredStopX: -0.35,
     setTravel(value) { this.travel = value; },
     setGuideOpening(value) { this.opening = value; },
     setInfrared(value) { this.infrared = value; },
     setDirection() {},
-    setActive() {},
+    setActive(value) { this.lamp = value; },
     getBeltPoint(x, out) { return out.set(x, 0, 0); },
   };
 }
@@ -162,4 +162,116 @@ test("Blockly presets and legacy conveyor blocks compile to the new PLC arrival 
   } finally {
     ws.dispose();
   }
+});
+
+test("Blockly compiles only the flow connected to the enabled PLC startup block", () => {
+  const ws = new Blockly.Workspace();
+  try {
+    Blockly.serialization.workspaces.load(compiler.createDefaultWorkspaceState(), ws);
+    const start = ws.getBlockById("start-main");
+    assert.match(start.toString(), /I0\.2 从 0 变 1/);
+    assert.ok(compiler.compileWorkspace(ws, {}).program.steps.length > 0);
+    start.setDisabledReason(true, "test");
+    assert.deepEqual(compiler.compileWorkspace(ws, {}).program.steps, []);
+    start.setDisabledReason(false, "test");
+    start.nextConnection.disconnect();
+    assert.deepEqual(compiler.compileWorkspace(ws, {}).program.steps, []);
+    start.dispose();
+    assert.deepEqual(compiler.compileWorkspace(ws, {}).program.steps, []);
+  } finally {
+    ws.dispose();
+  }
+});
+
+test("Blockly debug does not begin the first action while waiting for the startup input", () => {
+  const { scene, belt } = createScene();
+  const runner = new BlueprintRunner();
+  const program = { version: 1, loop: false, steps: [
+    { kind: "set_infeed_belt", active: true, duration: 1 },
+  ] };
+  const run = { mode: "debug", state: "waiting", runId: 1, loop: false, speed: 1, elapsed: 0 };
+  assert.equal(runner.apply(scene, program, run, undefined, 1000), null);
+  assert.equal(belt.opening, 0);
+  assert.equal(belt.travel, 0);
+  const active = runner.apply(scene, program, { ...run, state: "running", elapsed: 0.5 }, undefined, 1100);
+  assert.equal(active.state, "running");
+  assert.ok(belt.opening > 0);
+});
+
+test("standard automatic blueprint shows both complete PLC-controlled branches", async () => {
+  const { BoardTrayContents } = await vite.ssrLoadModule("/src/scene/workpiecePlacement.ts");
+  const program = await compiler.defaultBlueprintProgram();
+  assert.deepEqual(program.steps.map(step => step.kind), [
+    "automatic_ready", "infeed_to_infrared", "abb_pick_and_dispense", "abb_inspect_camera",
+    "abb_route_after_inspection", "infeed_to_infrared", "abb_pick_and_dispense", "abb_inspect_camera",
+    "abb_route_after_inspection", "uv_convey_and_cure", "uv_convey_to_infrared",
+    "gantry_pick_pcb", "gantry_place_finished",
+  ]);
+  const { scene, belt, uv, board } = createScene();
+  const robot = new Group();
+  scene.parent.add(robot);
+  const aim = new Vector3();
+  scene.robot = { group: robot, action: {
+    tcp: robot, aimWorkpiece(target) { aim.copy(target); robot.position.copy(target); },
+    levelWorkpieceAngles() {},
+    setOpening() {}, getJointAngles() { return [0, 0, 0, 0, 0, 0]; },
+  } };
+  const bin = (x, z) => ({ position: new Vector3(x, .75, z), rotation: new Quaternion() });
+  scene.waste = { ...bin(-.25, -.34), approachLift: .15 };
+  const finished = bin(-.78, -.08);
+  scene.finishedBox = new BoardTrayContents([finished]);
+  scene.motion = {
+    infeed: new Vector3(.4, 0, 0), pickup: new Vector3(-.35, 0, 0),
+    uvEntry: new Vector3(.283, .84, .48), uvDwell: new Vector3(.12, .84, .48), uvExit: new Vector3(-.78, .84, .48),
+    beltYaw: 0,
+  };
+  const runner = new BlueprintRunner();
+  const [reject, accept] = program.steps.flatMap((step, index) =>
+    step.kind === "abb_route_after_inspection" ? [index] : []);
+  assert.equal(program.steps[reject].inspectionMode, "ng");
+  assert.equal(program.steps[accept].inspectionMode, "ok");
+  const draw = (kind, progress, visionDecisions = {}) => {
+    const index = typeof kind === "number" ? kind : program.steps.findIndex(step => step.kind === kind);
+    const elapsed = program.steps.slice(0, index).reduce((total, step) => total + step.duration, 0) +
+      program.steps[index].duration * progress;
+    return runner.apply(scene, program, {
+      mode: "debug", state: "paused", runId: 1, loop: false, speed: 1, elapsed,
+      visionDecisions,
+    }, undefined, elapsed * 1000);
+  };
+  assert.ok(draw("automatic_ready", .9).activeSignals.some(signal => signal.includes("DI10_10")));
+  assert.equal(belt.travel, 0);
+  assert.ok(draw("infeed_to_infrared", .95).activeSignals.some(signal => signal.includes("DI10_6")));
+  assert.equal(belt.infrared, true);
+  assert.equal(belt.opening, 0);
+  assert.ok(draw("abb_pick_and_dispense", .7).activeSignals.some(signal => signal.includes("DO10_3")));
+  assert.ok(draw("abb_inspect_camera", .75).activeSignals.includes("相机采图"));
+
+  const pending = draw(reject, .8);
+  assert.equal(pending.stepLabel, "等待相机判定");
+  assert.ok(aim.distanceTo(scene.waste.position) > .1);
+  const rejected = draw(reject, .99, { [reject]: "ng" });
+  assert.ok(rejected.activeSignals.includes("Q2.1 / DI10_15 = 0"));
+  assert.equal(uv.travel, 0);
+  assert.equal(uv.lamp, false);
+  assert.ok(board.position.equals(scene.waste.position));
+  assert.ok(draw(accept - 1, .75, { [reject]: "ng" }).activeSignals.includes("相机采图"));
+
+  const decisions = { [reject]: "ng", [accept]: "ok" };
+  const handoff = draw(accept, .72, decisions);
+  assert.ok(handoff.activeSignals.some(signal => signal.includes("I3.6")));
+  assert.ok(handoff.activeSignals.includes("Q2.1 / DI10_15 = 1"));
+  assert.ok(board.position.equals(scene.motion.uvDwell));
+  draw("uv_convey_and_cure", .5, decisions);
+  assert.ok(board.position.equals(scene.motion.uvDwell));
+  assert.equal(uv.travel, 0);
+  assert.equal(uv.lamp, true);
+  assert.equal(uv.opening, 0);
+  draw("uv_convey_to_infrared", .96, decisions);
+  assert.equal(uv.lamp, false);
+  assert.equal(uv.infrared, true);
+  assert.ok(draw("gantry_pick_pcb", .95, decisions).activeSignals.some(signal => signal.includes("I2.0")));
+  draw("gantry_place_finished", 1, decisions);
+  assert.ok(board.position.equals(finished.position));
+  scene.finishedBox.clear();
 });

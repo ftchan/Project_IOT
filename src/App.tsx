@@ -5,8 +5,8 @@ import { ASSETS, DEFAULT_BUNDLE, DEFAULT_WORK_PLAN, newInstance, validateDocumen
 import type { Runtime, Tool, Transform } from "./scene/Runtime";
 import { controlBlueprintRun } from "./sim/ioDebug";
 import { useTelemetry } from "./sim/useTelemetry";
-import { getCycles, usePlayer } from "./sim/usePlayer";
-import { clamp, STEPS, type CycleSummary, type Frame, type Vec3 } from "./sim/types";
+import { getCycles, getStageTrace, usePlayer } from "./sim/usePlayer";
+import { clamp, PLC_START_SIGNAL, STEPS, type CycleSummary, type Frame, type TracePoint, type Vec3 } from "./sim/types";
 import { developerTools, Header, Notice, workspaceTabs, type DeveloperTool, type Mode, type Route, type Workspace } from "./ui/common";
 import { LoadBoundary, LoadingPanel, MonitorLoading, StartSceneAfterPaint } from "./ui/Loading";
 import { applyTheme, toggleTheme } from "./ui/theme";
@@ -15,6 +15,7 @@ import type { BlueprintLiveTelemetry } from "./blueprint/types";
 import type { SceneEditorProps } from "./ui/Editor";
 import type { MonitorEntry, MonitorTab } from "./ui/Monitor";
 import type { InspectionSelection } from "./ui/InspectionPanel";
+import { CameraSystem } from "./vision/CameraSystem";
 
 const Monitor = lazy(() => import("./ui/Monitor").then(module => ({ default: module.Monitor })));
 const MonitorAssistant = lazy(() => import("./ui/MonitorAssistant").then(module => ({ default: module.MonitorAssistant })));
@@ -28,6 +29,7 @@ const SceneCanvas = lazy(() => import("./scene/SceneCanvas").then(module => ({ d
 type Draft = { present: SceneBundle; past: SceneBundle[]; future: SceneBundle[] };
 const draftAt = (present: SceneBundle): Draft => ({ present, past: [], future: [] });
 const noFrames: Frame[] = [];
+const noTracePoints: TracePoint[] = [];
 const noSelection: string[] = [];
 const noSnapshot = () => null;
 const ignoreUpdates = () => () => {};
@@ -71,6 +73,7 @@ export function App() {
   const [trace, setTrace] = useState(true);
   const [traceRecord, setTraceRecord] = useState<string | null>(null);
   const [traceStage, setTraceStage] = useState<number | null>(null);
+  const [liveStageTrace, setLiveStageTrace] = useState<{ cycle: string; stage: string; points: TracePoint[] } | null>(null);
   const [cycles, setCycles] = useState<CycleSummary[]>([]);
   const [historyResult, setHistoryResult] = useState<"loading" | "ready" | "error">("loading");
   const [historyAttempt, retryHistory] = useState(0);
@@ -103,6 +106,8 @@ export function App() {
   const connection = useSyncExternalStore(subscribe, getConnection);
   const workcell = useSyncExternalStore(subscribe, getWorkcell);
   const abbLive = useSyncExternalStore(subscribe, getAbbLive);
+  const qualityAnnouncements = useSyncExternalStore(subscribe, feed.getQualityAnnouncements);
+  const liveCaptureId = useSyncExternalStore(subscribe, feed.getLiveCaptureId);
   const ioDebugEnabled = workcell?.ioDebugEnabled ?? false;
   const openIoDebug = route === "monitor" && query.get("panel") === "io-debug";
   const telemetry = useSyncExternalStore(usesFrameUi ? subscribe : ignoreUpdates, usesFrameUi ? getSnapshot : noSnapshot);
@@ -110,7 +115,7 @@ export function App() {
   const pin = player.pin;
   const followLive = player.follow;
   const liveFrame = telemetry?.frame ?? null;
-  const liveId = liveFrame?.cycleId;
+  const liveId = liveFrame?.cycleId || workcell?.liveCycleId || undefined;
   const playback = player.playback;
   const showScene = route === "monitor" || route === "replay" || (route === "editor" && editorView === "scene");
   const startScene = useCallback(() => setSceneRequested(true), []);
@@ -188,7 +193,7 @@ export function App() {
 
   useEffect(() => {
     if (route !== "replay" || traceRecord !== null) return;
-    if (latestReplayId) void pin(latestReplayId, 0);
+    if (latestReplayId) void pin(latestReplayId, 0, false, 1, true);
     else followLive();
   }, [route, traceRecord, latestReplayId, pin, followLive]);
 
@@ -201,7 +206,35 @@ export function App() {
     ? playback?.cycle : undefined;
   const traceFrame = showHistory ? traceCycle ? readPlayback() : null : liveFrame;
   const historicalStage = traceCycle?.events.filter(event => event.type === "stage" && event.at <= player.elapsed).at(-1)?.stage;
-  const stageIndex = showHistory ? STEPS.findIndex(step => step.id === historicalStage) : traceStage ?? traceFrame?.stageIndex ?? 0;
+  const liveStage = STEPS.findIndex(step => step.id === workcell?.liveStage);
+  const stageIndex = showHistory ? STEPS.findIndex(step => step.id === historicalStage)
+    : traceStage ?? traceFrame?.stageIndex ?? Math.max(0, liveStage);
+  const stageName = STEPS[stageIndex]?.id;
+  useEffect(() => {
+    if (route !== "replay" || showHistory || !liveId || !stageName) return;
+    const controller = new AbortController();
+    let loading = false;
+    const readTrace = async () => {
+      if (loading) return;
+      loading = true;
+      try {
+        const points = await getStageTrace(liveId, stageName, controller.signal);
+        if (!controller.signal.aborted) setLiveStageTrace({ cycle: liveId, stage: stageName, points });
+      } catch { /* Current samples remain available during an archive interruption. */ }
+      finally { loading = false; }
+    };
+    void readTrace();
+    const timer = window.setInterval(readTrace, 10000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [route, showHistory, liveId, stageName]);
+  const stageTracePoints = useMemo(() => {
+    if (route !== "replay" || !stageName) return noTracePoints;
+    if (showHistory) return traceCycle?.tracePoints?.filter(point => point.stage === stageName) ?? noTracePoints;
+    return liveStageTrace?.cycle === liveId && liveStageTrace?.stage === stageName ? liveStageTrace.points : noTracePoints;
+  }, [route, stageName, showHistory, traceCycle, liveStageTrace, liveId]);
   const stageSamples = route !== "replay" ? noFrames : (showHistory ? traceCycle?.frames ?? noFrames : samples.current)
     .filter(sample => sample.stageIndex === stageIndex && (showHistory || sample.cycleId === liveId && sample.elapsed <= (liveFrame?.elapsed ?? -1)));
   const sectionFrame = traceFrame?.stageIndex === stageIndex ? traceFrame : showHistory ? null : stageSamples.at(-1) ?? null;
@@ -317,7 +350,7 @@ export function App() {
         return "已展开监控面板";
       case "blueprint_start":
         await controlBlueprintRun("start");
-        return "已启动作业蓝图运行";
+        return `作业蓝图已就绪，等待模拟 PLC ${PLC_START_SIGNAL} 启动`;
       case "blueprint_pause":
         await controlBlueprintRun("pause");
         return "已暂停作业蓝图运行";
@@ -362,7 +395,7 @@ export function App() {
     setTraceRecord(cycleId);
     setTraceStage(null);
     followLive();
-    if (cycleId !== null) void pin(cycleId, 0);
+    if (cycleId !== null) void pin(cycleId, 0, false, 1, true);
   }
 
   function showCapture(seq: 1 | 2, cycleId?: string) {
@@ -547,7 +580,7 @@ export function App() {
         readPlcRegisters={() => (playback ? null : feed.getPlcRegisters())}
         readPlcIo={() => (playback ? null : feed.getPlcIO())}
         onBlueprintTelemetry={setBlueprintTelemetry}
-        history={history} stageSamples={stageSamples} onSelect={select}
+        history={history} stageSamples={stageSamples} stageTracePoints={stageTracePoints} onSelect={select}
         onTransform={(id: string, value: Transform) => patch(id, value)} onAsset={addAsset}
         onMonitorEntry={finishMonitorEntry} onMonitorProgress={reportMonitorProgress}
         onMonitorRetry={resetMonitorEntry} />
@@ -555,12 +588,13 @@ export function App() {
   </LoadBoundary> : !monitorLoading && <LoadingPanel message="正在读取场景版本…" scene />);
 
   const content = inspectionPage ? <DeveloperWorkbench view={visionView} query={query} onToolChange={openDeveloper}
-      feed={feed} plan={savedPlan} onBlueprint={() => { setEditorView("blueprint"); navigate("editor"); }} /> :
+      feed={feed} onBlueprint={() => { setEditorView("blueprint"); navigate("editor"); }} /> :
       route === "communication" ? <Communication connection={connection} feed={feed}
         plan={workcell?.plan ?? null} /> :
       route === "editor" ? <SceneEditor feed={feed} scene={draft.present} viewport={scene} selected={selected} tool={tool} snap={snap}
+      motionBindings={id => runtime.current?.motionBindings(id)}
       view={editorView} setView={setEditorView} workPlan={workPlan} setWorkPlan={updatePlan} savePlan={() => void persistPlan()}
-      onSyncAndRun={() => { setMonitorTab("production"); setMonitorPanelOpen(true); navigate("monitor"); }}
+      onOpenSimulation={() => { followLive(); openMonitorTab("production"); }}
       planSaved={savedPlan === workPlan} savingPlan={savingPlan} loading={publishing} ready={sceneReady}
       canUndo={Boolean(draft.past.length)} canRedo={Boolean(draft.future.length)}
       select={select} selectAll={() => setSelected(instances.map(item => item.id))} editSelection={editSelection}
@@ -571,6 +605,7 @@ export function App() {
       route === "exchange" ? <Exchange bundle={draft.present} focus={exchange} onApply={swapScene} back={() => navigate("editor")}
         canRollback={Boolean(previous)} rollback={rollback} /> :
       route === "replay" ? <TraceWorkbench registerRail={setTraceRail} frame={sectionFrame} stage={stageIndex} samples={stageSamples}
+        archivedPoints={stageTracePoints.length}
         reviewing={showHistory} following={traceStage === null} recordId={traceRecord}
         historyResult={historyResult} cycles={cycles} cycle={traceCycle}
         elapsed={player.elapsed} playing={player.playing} loading={player.loading} speed={player.playback?.speed ?? 1} trace={trace}
@@ -610,6 +645,9 @@ export function App() {
     if (destination) nav(destination.id);
   }}>
     <main data-monitor-entry={route === "monitor" ? monitorEntry : undefined}>
+      <CameraSystem enabled={(!ioDebugEnabled && workcell?.plc === "online") ||
+        (inspectionPage && visionView === "camera") || (route === "monitor" && monitorTab === "inspection" && inspectionSelection.kind === "latest")}
+        triggerId={liveCaptureId}>
       {!editing && scene}
       <div className="world-gradient" />
       <Header workspace={workspace} connection={connection} workcell={workcell} abbLive={abbLive} inert={monitorLoading && !headerShown} />
@@ -622,6 +660,7 @@ export function App() {
             active={!monitorLoading || hasMonitorVoice}
             visible={!monitorLoading}
             frame={route === "replay" ? sectionFrame : frame}
+            qualityAnnouncements={qualityAnnouncements}
             onEvidence={showCapture}
             onCommand={handleVoiceCommand}
             answerQuestion={route === "replay" ? text => answerTraceQuestion(text, sectionFrame, stageSamples, traceCycle) : undefined}
@@ -631,6 +670,7 @@ export function App() {
       {monitorLoading && <MonitorLoading {...monitorProgress} revealing={monitorEntry === "revealing"}
         onDismissed={dismissMonitorLoading} />}
       {(problem || player.error) && <div className="app-notice"><Notice>{problem || player.error}</Notice></div>}
+      </CameraSystem>
     </main>
   </Tabs>;
 }

@@ -32,6 +32,7 @@ voices = {
 class SpeechRequest(BaseModel):
     voice: str = Field(default="3", min_length=1, max_length=3)
     text: str = Field(min_length=1, max_length=600)
+    waitForTurn: bool = False
 
 
 def installed_kokoro():
@@ -80,7 +81,8 @@ def list_voices():
 
 @router.post("/synthesis")
 def synthesize(body: SpeechRequest):
-    return wav_response(generate_wav(body.text, body.voice, read_playback_settings().speed))
+    return wav_response(generate_wav(body.text, body.voice, read_playback_settings().speed,
+                                     wait_for_turn=body.waitForTurn))
 
 
 def wav_response(audio):

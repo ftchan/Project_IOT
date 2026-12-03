@@ -1,17 +1,71 @@
 from contextlib import closing
 from pathlib import Path
+import os
 import sqlite3
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from uuid import uuid4
+from unittest.mock import patch
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from fastapi import Response
+from fastapi import HTTPException, Response
 
 from server.assistant_history import CreateConversation, SavedTurn, history_router
 from server.operation_archive import OperationArchive
+from server.vision_api import save_camera_capture, simulated_capture
 
 
 class AssistantHistoryTest(TestCase):
+    def test_inspection_images_are_archived_and_deleted_with_only_their_conversation(self):
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {"IOT_VISION_DB": str(Path(directory) / "vision.db")}):
+            archive = OperationArchive(Path(directory) / "operations.db")
+            routes = history_router(archive).routes
+            get_history, save, list_conversations, _, remove, photo = [route.endpoint for route in routes]
+            target, kept = uuid4(), uuid4()
+            live_capture = save_camera_capture(simulated_capture("ng").image)
+            raw = live_capture["captures"][0]
+            sample_cases = [
+                ({"id": str(uuid4()), "source": "simulation", "preset": "ng"}, "ng", target),
+                ({"id": str(uuid4()), "source": "simulation", "preset": "ok"}, "ok", kept),
+                ({"id": live_capture["id"], "source": "live"}, raw["status"], target),
+            ]
+            conversations = {target: [], kept: []}
+            for index, (reference, expected, conversation) in enumerate(sample_cases):
+                turn_id = uuid5(NAMESPACE_URL, f'pcba-inspection/{reference["id"]}')
+                body = SavedTurn(conversationId=conversation, sentAt=index + 1000, source="inspection",
+                                 text=f"PCB-{index}", reply={"text": "质检播报", "title": "拍照质检"},
+                                 inspectionRef=reference)
+                save(turn_id, body)
+                turn = get_history(Response(), conversation)[-1]
+                self.assertEqual(turn["reply"]["text"], "质检播报")
+                inspection = turn["inspection"]
+                self.assertEqual(inspection["result"], expected)
+                self.assertTrue(inspection["checks"])
+                urls = [inspection[key] for key in ("imageUrl", "annotationUrl", "detailUrl") if key in inspection]
+                kinds = [url.rsplit("/", 1)[-1] for url in urls]
+                for kind in kinds:
+                    response = photo(turn_id, kind)
+                    self.assertTrue(response.headers["content-type"].startswith("image/"))
+                    self.assertGreater(len(response.body), 1000)
+                conversations[conversation].append((turn_id, body, kinds))
+
+            remove(target)
+            self.assertEqual(get_history(Response(), target), [])
+            self.assertEqual([item["id"] for item in list_conversations(Response())], [str(kept)])
+            for turn_id, body, kinds in conversations[target]:
+                for kind in kinds:
+                    with self.assertRaises(HTTPException) as error:
+                        photo(turn_id, kind)
+                    self.assertEqual(error.exception.status_code, 404)
+                for conversation in (target, kept):
+                    with self.assertRaises(HTTPException) as error:
+                        save(turn_id, body.model_copy(update={"conversationId": conversation}))
+                    self.assertEqual(error.exception.status_code, 410)
+            self.assertEqual(photo(conversations[kept][0][0], "original").status_code, 200)
+            with archive.database() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM assistant_inspection_evidence").fetchone()[0], 1)
+            with closing(sqlite3.connect(os.environ["IOT_VISION_DB"])) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM captures").fetchone()[0], 1)
+
     def test_completed_turn_survives_reopening_database_and_late_pending_write(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "operations.sqlite3"

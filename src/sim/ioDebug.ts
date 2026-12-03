@@ -1,5 +1,4 @@
 import type { BlueprintProgram } from "../blueprint/types";
-import type { Operation } from "../scene/document";
 import { IO_ACTIONS, LINE_API } from "./types";
 
 export const ioActionLabels = new Map(IO_ACTIONS.map(({ id, label }) => [id, label]));
@@ -17,8 +16,8 @@ export async function writeIoSetting(path: string, method: "POST" | "PUT" | "DEL
   throw new Error(typeof error?.detail === "string" ? error.detail : unavailable);
 }
 
-export async function saveRemoteBlueprint(blueprint: BlueprintProgram, plan?: readonly Operation[]) {
-  await writeIoSetting("/blueprint", "PUT", { blueprint, plan });
+export async function saveRemoteBlueprint(blueprint: BlueprintProgram) {
+  await writeIoSetting("/blueprint", "PUT", { blueprint });
 }
 
 export async function controlBlueprintRun(
@@ -26,4 +25,8 @@ export async function controlBlueprintRun(
   options?: { loop?: boolean; speed?: number },
 ) {
   await writeIoSetting("/blueprint/run", "PUT", { action, ...options });
+}
+
+export async function pulseBlueprintStart() {
+  await writeIoSetting("/blueprint/start-pulse", "POST");
 }

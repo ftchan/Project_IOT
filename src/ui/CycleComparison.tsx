@@ -12,6 +12,7 @@ export function StageTimings({ cycle }: { cycle: Cycle }) {
   return <section><h4>PLC 工序事件计时</h4>{cycle.stageTimings?.length ? <ul>
     {cycle.stageTimings.map(item => <li key={item.stage + item.visit}>
       {STEPS.find(step => step.id === item.stage)?.label ?? item.stage} · 第 {item.visit} 次 ·
+      {item.source === "io" && " I/O 识别 · "}
       起 {item.startElapsed ?? "—"} s / 止 {item.endElapsed ?? "—"} s ·
       {item.startElapsed !== null && item.endElapsed !== null ? " 耗时 " + Number((item.endElapsed - item.startElapsed).toFixed(3)) + " s" : " 起止事件未齐"}
     </li>)}

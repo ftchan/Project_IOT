@@ -5,7 +5,7 @@ import {
 import { getEffectiveTheme } from "../ui/theme";
 import { MonitorLabels, type DeviceLabel } from "./MonitorLabels";
 
-const haloOpacity = .68;
+const haloOpacity = .84;
 
 const floorMaterial = (isDark: boolean) => new ShaderMaterial({
   transparent: true, depthWrite: false,
@@ -169,7 +169,7 @@ export class MonitorEffects {
       transparent: true, depthWrite: false,
       uniforms: {
         uFillColor: { value: new Color("#fffa00") },
-        uRingColor: { value: new Color(isDark ? "#fffa00" : "#161616") },
+        uCornerColor: { value: new Color(isDark ? "#fff85a" : "#aa8206") },
         uOpacity: { value: haloOpacity },
       },
       vertexShader: `
@@ -181,16 +181,19 @@ export class MonitorEffects {
       `,
       fragmentShader: `
         uniform vec3 uFillColor;
-        uniform vec3 uRingColor;
+        uniform vec3 uCornerColor;
         uniform float uOpacity;
         varying vec2 vUv;
         void main() {
-          vec2 box = abs(vUv * 2.0 - 1.0);
-          float d = max(box.x, box.y);
-          float core = (1.0 - smoothstep(.20, .86, d)) * .46;
-          float ring = smoothstep(.78, .82, d) * (1.0 - smoothstep(.86, .90, d)) * .92;
-          float alpha = uOpacity * clamp(core + ring, 0.0, 1.0);
-          vec3 color = (uFillColor * core + uRingColor * ring) / max(core + ring, 0.0001);
+          vec2 p = abs(vUv * 2.0 - 1.0);
+          float extent = max(p.x, p.y);
+          float wash = (1.0 - smoothstep(.24, .94, extent)) * .19;
+          float edge = abs(extent - .82);
+          float line = 1.0 - smoothstep(.012, .012 + fwidth(extent), edge);
+          float tips = smoothstep(.58, .63, min(p.x, p.y));
+          float corner = line * tips * .78;
+          float alpha = uOpacity * clamp(wash + corner, 0.0, 1.0);
+          vec3 color = (uFillColor * wash + uCornerColor * corner) / max(wash + corner, 0.0001);
           gl_FragColor = vec4(color, alpha);
           #include <colorspace_fragment>
         }
@@ -209,7 +212,7 @@ export class MonitorEffects {
   setTheme(isDark: boolean) {
     this.floor.material.uniforms.uDark.value = isDark ? 1.0 : 0.0;
     this.contactShadow.material.uniforms.uColor.value.set(isDark ? "#000000" : "#161616");
-    this.stageHalo.material.uniforms.uRingColor.value.set(isDark ? "#fffa00" : "#161616");
+    this.stageHalo.material.uniforms.uCornerColor.value.set(isDark ? "#fff85a" : "#aa8206");
   }
 
   setLayout(table: Object3D | null, devices: readonly DeviceLabel[]) {
@@ -284,7 +287,7 @@ export class MonitorEffects {
     this.floor.material.uniforms.uTime.value = reduceMotion ? 0 : clockSeconds;
     this.stageHalo.material.uniforms.uOpacity.value = reduceMotion
       ? haloOpacity
-      : haloOpacity - .12 * Math.cos(haloPhase);
+      : haloOpacity - .05 * Math.cos(haloPhase);
     this.labels.update(camera);
   }
 

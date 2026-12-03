@@ -1,4 +1,4 @@
-"""Live ABB Robot Web Services (RWS 1.0) collector and RAPID source synchronizer."""
+"""Live Robot Web Services (RWS 1.0) collector and RAPID source synchronizer."""
 
 from hashlib import sha256
 from http.cookiejar import CookieJar
@@ -32,7 +32,7 @@ from .operation import (
     AbbProgramSource,
     AbbSignal,
     PROCESS,
-    robot_signal_pattern,
+    robot_io_from_signals,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,6 +40,8 @@ LINE = PROCESS["line"]
 DEFAULT_ABB_URL = "http://192.168.125.1"
 RWS_TIMEOUT = 2.2
 MAX_RWS_BYTES = 2 * 1024 * 1024
+MIN_MOTION_INTERVAL = 0.4
+IDLE_MOTION_INTERVAL = 1.2
 
 
 class AbbCollectorConfig(BaseModel):
@@ -52,7 +54,7 @@ class AbbCollectorConfig(BaseModel):
     unit: str = Field(default="ROB_1", min_length=1, max_length=64)
     task: str = Field(default="T_ROB1", max_length=64)
     tool: str = Field(default="tool0", max_length=64)
-    interval: FiniteFloat = Field(default=0.2, ge=0.08, le=2.0)
+    interval: FiniteFloat = Field(default=MIN_MOTION_INTERVAL, ge=0.08, le=2.0)
 
 
 class AbbCollectorUpdate(BaseModel):
@@ -69,30 +71,20 @@ class AbbCollectorUpdate(BaseModel):
 
 
 def default_base_transform():
-    """Map ABB Z-up base coordinates (m) to the Three.js Y-up robot mount in shared/process.json."""
+    """Map robot Z-up base coordinates (m) to the Three.js Y-up robot mount in shared/process.json."""
     base = PROCESS.get("robotBase", {})
     pos = base.get("position", [0.18, 0.718, -0.105])
     yaw = float(base.get("yaw", 0.0))
     c, s = math.cos(yaw), math.sin(yaw)
-    # ABB (X_fwd, Y_left, Z_up) -> Scene (X, Y_up, Z) rotated around scene Y by yaw; det = +1.
+    # Map the controller's Z-up basis to Y-up, then apply the scene's mounting yaw.
     rotation = np.array(
         [
-            [c, s, 0.0],
+            [c, -s, 0.0],
             [0.0, 0.0, 1.0],
-            [s, -c, 0.0],
+            [-s, -c, 0.0],
         ],
         dtype=float,
     )
-    # Ensure right-handed orthonormal determinant (+1): swap Y/Z sign if needed.
-    if np.linalg.det(rotation) < 0:
-        rotation = np.array(
-            [
-                [c, -s, 0.0],
-                [0.0, 0.0, 1.0],
-                [-s, -c, 0.0],
-            ],
-            dtype=float,
-        )
     origin = np.asarray(pos, dtype=float)
     return rotation, origin
 
@@ -100,7 +92,7 @@ def default_base_transform():
 def build_rws_client(url: str, user: str = "", password: str = ""):
     parts = urlsplit(url)
     if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username:
-        raise ValueError("ABB 地址须为合法的 HTTP(S) URL，账号密码请在对应字段填写")
+        raise ValueError("机器人地址须为合法的 HTTP(S) URL，账号密码请在对应字段填写")
     handlers = [ProxyHandler({}), HTTPCookieProcessor(CookieJar())]
     if user:
         manager = HTTPPasswordMgrWithDefaultRealm()
@@ -114,7 +106,7 @@ def rws_get(client, url: str, timeout: float = RWS_TIMEOUT) -> bytes:
     with client.open(request, timeout=timeout) as response:
         data = response.read(MAX_RWS_BYTES + 1)
     if len(data) > MAX_RWS_BYTES:
-        raise ValueError("ABB RWS 响应超过 2 MiB 限制")
+        raise ValueError("机器人 RWS 响应超过 2 MiB 限制")
     return data
 
 
@@ -175,7 +167,6 @@ def rws_signals(client, base_url: str, timeout: float = RWS_TIMEOUT) -> tuple[li
     raw = rws_get(client, base_url + "/rw/iosystem/signals?json=1", timeout=timeout)
     rows = _parse_rws_items(raw)
     signals: list[AbbSignal] = []
-    robot_io: dict[str, int] = {}
     seen = set()
     for row in rows:
         sig_type = (row.get("type") or "").upper()
@@ -190,10 +181,8 @@ def rws_signals(client, base_url: str, timeout: float = RWS_TIMEOUT) -> tuple[li
         bit = 1 if numeric else 0
         seen.add(name)
         signals.append(AbbSignal(name=name, type=sig_type, value=bit, category=(row.get("category") or "")[:80]))
-        if robot_signal_pattern.fullmatch(name) and len(robot_io) < 128:
-            robot_io[name] = bit
     signals.sort(key=lambda item: (0 if item.type == "DI" else 1, item.name.lower()))
-    return signals[:512], robot_io
+    return signals[:512], robot_io_from_signals(signals)
 
 
 def _extract_rapid_text(raw: bytes) -> str | None:
@@ -304,6 +293,24 @@ def rws_primary_module_name(client, base_url: str, task: str) -> str:
     return prog_mods[0] if prog_mods else ""
 
 
+class RwsPollingCache:
+    """Bounded, per-controller cache for slower RWS resources."""
+
+    def __init__(self):
+        self.resources = {}
+        self.running = False
+        self.use_default_tcp = False
+
+    def read(self, key, interval, fetch):
+        now = time.monotonic()
+        item = self.resources.get(key)
+        if item is not None and now - item[0] < interval:
+            return item[1]
+        value = fetch()
+        self.resources[key] = time.monotonic(), value
+        return value
+
+
 def poll_abb_once(
     client,
     base_url: str,
@@ -312,14 +319,18 @@ def poll_abb_once(
     tool: str = "tool0",
     transform=None,
     include_signals: bool = True,
+    cache: RwsPollingCache | None = None,
 ) -> AbbObservation:
     base = base_url.rstrip("/")
     unit_url = f"{base}/rw/motionsystem/mechunits/{quote(unit, safe='')}"
     joints_row = rws_state(client, unit_url + "/jointtarget", "ms-jointtarget")
     joints = [float(joints_row[f"rax_{i}"]) for i in range(1, 7)]
 
+    def read(key, interval, fetch):
+        return cache.read(key, interval, fetch) if cache else fetch()
+
     tcp_row = None
-    if tool:
+    if tool and not (cache and cache.use_default_tcp):
         tcp_row = rws_optional_state(
             client,
             unit_url + "/robtarget?" + urlencode({"coordinate": "Base", "tool": tool}),
@@ -331,24 +342,35 @@ def poll_abb_once(
             unit_url + "/robtarget?" + urlencode({"coordinate": "Base"}),
             "ms-robtargets",
         )
+        if tcp_row is not None and cache:
+            cache.use_default_tcp = True
     rotation, origin = transform if transform is not None else default_base_transform()
-    if tcp_row and all(axis in tcp_row for axis in ("x", "y", "z")):
+    tcp_valid = bool(tcp_row and all(axis in tcp_row for axis in ("x", "y", "z")))
+    if tcp_valid:
         position = (rotation @ (np.array([float(tcp_row[axis]) for axis in "xyz"]) / 1000.0) + origin).tolist()
     else:
         position = origin.tolist()
 
-    exec_row = rws_state(client, base + "/rw/rapid/execution", "rap-execution")
+    exec_row = read("execution", 1.0, lambda: rws_state(client, base + "/rw/rapid/execution", "rap-execution"))
     exec_state = (exec_row.get("ctrlexecstate") or "").strip().lower()
     if exec_state not in {"running", "stopped"}:
         raise ValueError("RAPID 运行状态不可用")
 
-    opmode_row = rws_optional_state(client, base + "/rw/panel/opmode", "pnl-opmode")
+    running = exec_state == "running"
+    if cache:
+        if running != cache.running:
+            cache.resources.pop("signals", None)
+            cache.resources.pop("pointer", None)
+            cache.resources.pop("opmode", None)
+        cache.running = running
+
+    opmode_row = read("opmode", 8.0, lambda: rws_optional_state(client, base + "/rw/panel/opmode", "pnl-opmode"))
     op_mode = (opmode_row.get("opmode") or "").strip().upper() if opmode_row else None
 
-    ctrl_row = rws_optional_state(client, base + "/rw/panel/ctrlstate", "pnl-ctrlstate")
+    ctrl_row = read("ctrlstate", 4.0, lambda: rws_optional_state(client, base + "/rw/panel/ctrlstate", "pnl-ctrlstate"))
     ctrl_state = (ctrl_row.get("ctrlstate") or "").strip().lower() if ctrl_row else None
 
-    speed_row = rws_optional_state(client, base + "/rw/panel/speedratio", "pnl-speedratio")
+    speed_row = read("speedratio", 8.0, lambda: rws_optional_state(client, base + "/rw/panel/speedratio", "pnl-speedratio"))
     speed_ratio = None
     if speed_row and (raw_speed := (speed_row.get("speedratio") or "").strip()):
         try:
@@ -361,12 +383,12 @@ def poll_abb_once(
         q_task = quote(task, safe="")
         # RobotWare 6.0x exposes the live program pointer at /rw/rapid/tasks/{task}/execution
         # with <li class="rap-pcp" title="pcp"><span class="module">...</span><span class="routine">...</span><span class="startline">...</span></li>.
-        exec_pcp = rws_optional_state(
+        exec_pcp = read("pointer", 1.6 if running else 6.0, lambda: rws_optional_state(
             client,
             f"{base}/rw/rapid/tasks/{q_task}/execution",
             "rap-pcp",
             title="pcp",
-        )
+        ))
         if exec_pcp:
             module_name = (exec_pcp.get("module") or "").strip() or None
             routine_name = (exec_pcp.get("routine") or "").strip() or None
@@ -375,12 +397,12 @@ def poll_abb_once(
             line = int(row) if row.isdecimal() and int(row) > 0 else None
         else:
             # Other RobotWare versions expose /rw/rapid/tasks/{task}/pcp (class pcp-info, title progpointer).
-            pointer = rws_optional_state(
+            pointer = read("fallback-pointer", 2.5 if running else 8.0, lambda: rws_optional_state(
                 client,
                 f"{base}/rw/rapid/tasks/{q_task}/pcp",
                 "pcp-info",
                 title="progpointer",
-            )
+            ))
             if pointer:
                 module_name = (pointer.get("modulename") or pointer.get("modulemame") or "").strip() or None
                 routine_name = (pointer.get("routinename") or "").strip() or None
@@ -388,26 +410,27 @@ def poll_abb_once(
                 row = (pointer.get("beginposition") or "").partition(",")[0].strip()
                 line = int(row) if row.isdecimal() and int(row) > 0 else None
             else:
-                active_prog_name = rws_active_program_name(client, base, task)
-                primary_mod = rws_primary_module_name(client, base, task)
+                active_prog_name = read("active-program", 30.0, lambda: rws_active_program_name(client, base, task))
+                primary_mod = read("primary-module", 60.0, lambda: rws_primary_module_name(client, base, task))
                 module_name = primary_mod or None
                 program = "/".join(v for v in (active_prog_name, primary_mod) if v)
 
     signals, robot_io = (None, None)
     if include_signals:
-        try:
-            fetched_signals, fetched_io = rws_signals(client, base)
-            if fetched_signals:
-                signals = fetched_signals
-            if fetched_io:
-                robot_io = fetched_io
-        except (HTTPError, URLError, OSError, ValueError, ElementTree.ParseError, json.JSONDecodeError):
-            pass
+        def read_signals():
+            try:
+                values, bits = rws_signals(client, base)
+                return values or None, bits or None
+            except (HTTPError, URLError, OSError, ValueError, ElementTree.ParseError, json.JSONDecodeError):
+                return None, None
+
+        signals, robot_io = read("signals", 1.5 if running else 6.0, read_signals)
 
     return AbbObservation(
-        running=exec_state == "running",
+        running=running,
         joints=joints,
         tcpM=position,
+        tcpValid=tcp_valid,
         io=robot_io,
         signals=signals,
         opMode=op_mode or None,
@@ -440,10 +463,8 @@ class AbbCollectorManager:
         self.latency_ms: int | None = None
         self.error: str = ""
         self.sample_count = 0
-        self._program_key: tuple[str, str] | None = None
+        self._program_key: tuple[tuple[str, str], str] | None = None
         self._program_fetched_at = 0.0
-        self._cached_signals: tuple[list[AbbSignal] | None, dict[str, int] | None] = (None, None)
-        self._signals_fetched_at = 0.0
 
     def _load_config(self) -> AbbCollectorConfig:
         try:
@@ -478,9 +499,16 @@ class AbbCollectorManager:
         if thread and thread.is_alive():
             thread.join(timeout=2.5)
 
+    def refresh_access(self):
+        with self.lock:
+            self.connected = False
+            self.error = ""
+        self._wake.set()
+
     def status(self) -> dict:
         with self.lock:
             cfg = self.config
+            paused = self.workcell.io_debug_enabled
             return {
                 "enabled": cfg.enabled,
                 "url": cfg.url,
@@ -489,11 +517,12 @@ class AbbCollectorManager:
                 "unit": cfg.unit,
                 "task": cfg.task,
                 "tool": cfg.tool,
-                "interval": cfg.interval,
-                "connected": self.connected,
+                "interval": max(MIN_MOTION_INTERVAL, cfg.interval),
+                "connected": self.connected and not paused,
+                "paused": paused,
                 "lastSampleAtMs": self.last_sample_ms,
                 "latencyMs": self.latency_ms,
-                "error": self.error,
+                "error": "" if paused else self.error,
                 "sampleCount": self.sample_count,
             }
 
@@ -511,7 +540,6 @@ class AbbCollectorManager:
             self._save_config(next_cfg)
             self._program_key = None
             self._program_fetched_at = 0.0
-            self._signals_fetched_at = 0.0
             if not next_cfg.enabled:
                 self.connected = False
                 self.error = ""
@@ -520,6 +548,9 @@ class AbbCollectorManager:
         return self.status()
 
     def test(self, patch: AbbCollectorUpdate | None = None) -> dict:
+        access = self.workcell.live_access_token()
+        if access is None:
+            raise HTTPException(409, "IO 调试期间暂停机器人连接测试。")
         with self.lock:
             cfg = self.config
             if patch is not None:
@@ -530,6 +561,8 @@ class AbbCollectorManager:
         started = time.monotonic()
         client = build_rws_client(cfg.url, cfg.user, cfg.password)
         obs = poll_abb_once(client, cfg.url, cfg.unit, cfg.task, cfg.tool, include_signals=True)
+        if access != self.workcell.live_access_token():
+            raise HTTPException(409, "实时接入已切换，请重试。")
         program_source = None
         if obs.task and obs.module:
             prog_name = rws_active_program_name(client, cfg.url.rstrip("/"), obs.task)
@@ -554,18 +587,27 @@ class AbbCollectorManager:
     def _loop(self):
         client = None
         client_sig = None
+        cache = None
+        programs = {}
+        failures = 0
         while not self._stop.is_set():
             self._wake.clear()
             with self.lock:
                 cfg = self.config
-            if not cfg.enabled:
+            access = self.workcell.live_access_token()
+            if not cfg.enabled or access is None:
+                client = None
                 self._wake.wait(0.5)
                 continue
-            sig = (cfg.url, cfg.user, cfg.password)
+            sig = (cfg.url, cfg.user, cfg.password, cfg.unit, cfg.task, cfg.tool, access)
             if client is None or sig != client_sig:
                 try:
-                    client = build_rws_client(*sig)
+                    client = build_rws_client(cfg.url, cfg.user, cfg.password)
                     client_sig = sig
+                    cache = RwsPollingCache()
+                    programs.clear()
+                    self._program_key = None
+                    self._program_fetched_at = 0.0
                 except ValueError as err:
                     with self.lock:
                         self.connected = False
@@ -575,35 +617,37 @@ class AbbCollectorManager:
             started = time.monotonic()
             try:
                 now = time.monotonic()
-                refresh_signals = (now - self._signals_fetched_at) >= 0.4 or self._cached_signals[0] is None
-                obs = poll_abb_once(
-                    client,
-                    cfg.url,
-                    cfg.unit,
-                    cfg.task,
-                    cfg.tool,
-                    include_signals=refresh_signals,
-                )
-                if refresh_signals:
-                    self._cached_signals = (obs.signals, obs.io)
-                    self._signals_fetched_at = now
-                elif self._cached_signals[0] is not None or self._cached_signals[1] is not None:
-                    obs = obs.model_copy(update={"signals": self._cached_signals[0], "io": self._cached_signals[1]})
+                obs = poll_abb_once(client, cfg.url, cfg.unit, cfg.task, cfg.tool, cache=cache)
+                if cfg is not self.config or access != self.workcell.live_access_token():
+                    continue
 
                 if obs.task and obs.module:
                     mod_key = (obs.task, obs.module)
-                    if mod_key != self._program_key or (now - self._program_fetched_at) >= 10.0:
-                        prog_name = rws_active_program_name(client, cfg.url.rstrip("/"), obs.task)
-                        source = fetch_rapid_module(
-                            client, cfg.url.rstrip("/"), obs.task, obs.module, obs.routine or "", program_name=prog_name,
-                        )
-                        self._program_key = mod_key
+                    fetched_at, source = programs.get(mod_key, (0.0, None))
+                    refresh = (not fetched_at or (source is None and now - fetched_at >= 60.0) or
+                               (not obs.running and now - fetched_at >= 300.0))
+                    if refresh and (not self._program_fetched_at or now - self._program_fetched_at >= 10.0):
                         self._program_fetched_at = now
-                        if source:
-                            self.workcell.set_abb_program(source)
-                            obs = obs.model_copy(update={"programRevision": source.revision})
+                        try:
+                            base = cfg.url.rstrip("/")
+                            prog_name = rws_active_program_name(client, base, obs.task)
+                            source = fetch_rapid_module(client, base, obs.task, obs.module, obs.routine or "",
+                                                       program_name=prog_name)
+                        except (HTTPError, URLError, OSError, ValueError, ElementTree.ParseError, json.JSONDecodeError):
+                            pass  # RAPID source may be unavailable while motion telemetry is healthy.
+                        programs.pop(mod_key, None)
+                        if len(programs) >= 8:
+                            programs.pop(next(iter(programs)))
+                        programs[mod_key] = now, source
+                    if source:
+                        if self._program_key != (mod_key, source.revision):
+                            if self.workcell.set_abb_program(source, access=access) is None:
+                                continue
+                            self._program_key = mod_key, source.revision
+                        obs = obs.model_copy(update={"programRevision": source.revision})
 
-                self.workcell.observe("abb", obs)
+                if not self.workcell.observe("abb", obs, access=access):
+                    continue
                 elapsed_ms = round((time.monotonic() - started) * 1000)
                 with self.lock:
                     self.connected = True
@@ -611,29 +655,31 @@ class AbbCollectorManager:
                     self.latency_ms = elapsed_ms
                     self.error = ""
                     self.sample_count += 1
-                wait = max(0.05, float(cfg.interval) - (time.monotonic() - started))
-                self._wake.wait(wait)
+                failures = 0
+                interval = max(float(cfg.interval), MIN_MOTION_INTERVAL if obs.running else IDLE_MOTION_INTERVAL)
+                self._wake.wait(max(.10, interval - (time.monotonic() - started)))
+                continue
             except HTTPError as err:
-                detail = f"ABB RWS 认证或接口错误（HTTP {err.code}）"
+                detail = f"机器人 RWS 认证或接口错误（HTTP {err.code}）"
                 if err.code == 401:
-                    detail = "ABB RWS 认证失败（HTTP 401），请核对用户名与密码"
+                    detail = "机器人 RWS 认证失败（HTTP 401），请核对用户名与密码"
                 with self.lock:
                     self.connected = False
                     self.error = detail
                 client = None
-                self._wake.wait(1.5)
             except (URLError, OSError, TimeoutError) as err:
                 reason = getattr(err, "reason", err)
                 with self.lock:
                     self.connected = False
                     self.error = f"无法连接 {cfg.url}（{reason}），请检查有线网口与控制柜电源"
                 client = None
-                self._wake.wait(1.5)
             except (ValueError, KeyError, TypeError, ElementTree.ParseError, json.JSONDecodeError) as err:
                 with self.lock:
                     self.connected = False
-                    self.error = "ABB 数据解析失败：" + str(err).splitlines()[0]
-                self._wake.wait(1.5)
+                    self.error = "机器人数据解析失败：" + str(err).splitlines()[0]
+            failures += 1
+            self._wake.wait(min(30.0, 1.5 * 2 ** min(failures - 1, 5)))
+
 
 
 def abb_router(workcell, manager: AbbCollectorManager):
@@ -644,8 +690,9 @@ def abb_router(workcell, manager: AbbCollectorManager):
         return {"program": workcell.get_abb_program()}
 
     @router.post("/live/abb/program", status_code=204, dependencies=[Depends(require_local)])
-    def upload_abb_program(body: AbbProgramSource):
-        workcell.set_abb_program(body)
+    def upload_abb_program(body: AbbProgramSource, access: str | None = None):
+        if workcell.set_abb_program(body, access=access) is None:
+            raise HTTPException(409, "实时接入已暂停或采集会话已切换。")
 
     @router.get("/abb/collector", dependencies=[Depends(require_local)])
     def get_collector():
@@ -663,9 +710,9 @@ def abb_router(workcell, manager: AbbCollectorManager):
         try:
             return manager.test(body)
         except HTTPError as err:
-            raise HTTPException(502, f"ABB RWS 返回 HTTP {err.code}，请核对账号或路径。") from err
+            raise HTTPException(502, f"机器人 RWS 返回 HTTP {err.code}，请核对账号或路径。") from err
         except (URLError, OSError, TimeoutError) as err:
-            raise HTTPException(502, f"无法连接 ABB 控制器：{getattr(err, 'reason', err)}") from err
+            raise HTTPException(502, f"无法连接机器人控制器：{getattr(err, 'reason', err)}") from err
         except ValueError as err:
             raise HTTPException(422, str(err)) from err
 

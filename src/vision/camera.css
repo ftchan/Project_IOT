@@ -19,7 +19,13 @@
 .camera-actions {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 14px; min-width: 0;
 }
-.camera-action-status { font-size: var(--monitor-caption); overflow-wrap: anywhere; }
+.camera-action-status {
+  display: grid;
+  gap: 2px;
+  min-inline-size: 0;
+  font-size: var(--monitor-caption);
+  overflow-wrap: anywhere;
+}
 .camera-feedback-ok { color: var(--ef-ink); font-weight: 700; }
 .camera-action-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-inline-start: auto; }
 .camera-action.button { min-height: 2.5rem; padding-inline: 16px calc(16px + var(--ef-cut-btn)); }

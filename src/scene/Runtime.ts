@@ -1,22 +1,25 @@
 import {
   ACESFilmicToneMapping, AmbientLight, Box3, BoxGeometry, BoxHelper, BufferAttribute, BufferGeometry,
-  CanvasTexture, Color, CylinderGeometry, DirectionalLight, ExtrudeGeometry, Fog, GridHelper, Group, HemisphereLight,
+  CanvasTexture, Color, DirectionalLight, Fog, GridHelper, Group, HemisphereLight,
   Mesh, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, Object3D, OrthographicCamera, Plane, PlaneGeometry, PMREMGenerator, RepeatWrapping,
-  Path, Points, PointsMaterial, Quaternion, Raycaster, Scene, ShadowMaterial, Shape, Spherical, Vector2, Vector3, WebGLRenderer, type Material,
+  Points, PointsMaterial, Quaternion, Raycaster, Scene, ShadowMaterial, Spherical, Vector2, Vector3, WebGLRenderer, type Material,
 } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
-import { clamp, lerp, PROCESS, smooth, STEPS, type AbbLiveData, type ConveyorDirections, type Cycle, type Frame, type IoPointStatus, type JointAngles, type PlcBits, type PlcRegisters, type SimulationFrame, type Vec3 } from "../sim/types";
-import { INFEED_SPEED, infeedRuns, readInfeedSignals, type InfeedSignals } from "../sim/conveyorFeedback";
+import { clamp, lerp, PROCESS, smooth, STEPS, type AbbLiveData, type ConveyorDirections, type Cycle, type Frame, type IoPointStatus, type JointAngles, type LiveFrame, type PlcBits, type PlcRegisters, type SimulationFrame, type TracePoint, type Vec3 } from "../sim/types";
+import { INFEED_SPEED } from "../sim/conveyorFeedback";
 import { GantryFollower, type GantryPose } from "../sim/gantryFeedback";
 import type { BlueprintLiveTelemetry, BlueprintProgram, BlueprintRunStatus } from "../blueprint/types";
-import { ASSETS, DEFAULT_BUNDLE, DEFAULT_WORKBENCH_ID, getAssetFile, modelUrl, type Asset, type AssetKind, type Instance, type SceneBundle } from "./document";
+import { isRobotIoAddress, REAL_IO_POINT_PRESETS } from "../blueprint/plcMemoryMap";
+import { ASSETS, DEFAULT_BUNDLE, DEFAULT_ROBOT_JOINTS, DEFAULT_WORKBENCH_ID, FINISHED_BOX, WASTE_TRAY, getAssetFile, modelUrl, referencedModels, ROBOT_MODEL, usesRobotTool, type Asset, type AssetKind, type Instance, type SceneBundle } from "./document";
 import { BlueprintRunner, type ChoreographyScene } from "./BlueprintChoreography";
-import { Conveyor, Dispenser, Gantry, Robot, VisionCamera } from "./devices";
-import { WorkpieceMotion } from "./workpieceMotion";
+import { Conveyor, Dispenser, Gantry, Robot, VisionCamera, type WristTool } from "./devices";
+import { canPlaceInWasteTray, WorkpieceMotion } from "./workpieceMotion";
+import { BoardTrayContents, finishedBoardSlots, inspectionFromIo, makeTrayVisual, nearBoardPlacement, wasteTrayPose, type WasteBoardPose, type InspectionDecision } from "./workpiecePlacement";
+import { Board } from "./Board";
 import originalFingerprints from "./preview-originals.json";
 import type { MonitorEffects } from "./MonitorEffects";
 import type { DeviceLabel } from "./MonitorLabels";
@@ -27,6 +30,22 @@ export type Framing = "default" | "editor" | "monitor" | "trace";
 export type Transform = Pick<Instance, "position" | "rotation" | "scale">;
 type Action = Robot | Gantry | VisionCamera | Dispenser | Conveyor;
 type Drawn = { instance: Instance; asset: Asset; group: Group; visual: Object3D; action?: Action; pcb?: Board };
+type WorkpieceCarrier = "belt" | "robot" | "uv" | "gantry" | "waste" | "finished";
+const newWorkpiece = () => ({
+  carrier: "belt" as WorkpieceCarrier,
+  moving: false,
+  atSensor: false,
+  cameraSeen: false,
+  inspectionArmed: false,
+  uvPlaced: false,
+  decision: null as InspectionDecision | null,
+  closed: false,
+  glue: 0,
+});
+
+function jawPosition(closed?: boolean | number, opened?: boolean | number) {
+  return Boolean(closed) === Boolean(opened) ? undefined : Boolean(closed);
+}
 type CameraView = { target: Vector3; offset: Spherical; zoom: number; focus: number };
 type ViewTransition = {
   start: number;
@@ -43,6 +62,8 @@ type RuntimeCallbacks = {
   readIo(): readonly IoPointStatus[] | undefined;
   readConveyorDirections?(): ConveyorDirections | undefined;
   readAbbLive?(): AbbLiveData | null;
+  readLiveCycleId?(): string | null;
+  readAutomaticActive?(): boolean;
   readPlcRegisters?(): PlcRegisters | null;
   readPlcIo?(): PlcBits | null;
   readBlueprint?(): {
@@ -77,7 +98,7 @@ const uvApproachDistance = workpiece.uvIn[0] - workpiece.uvDwell[0];
 const uvExitDistance = workpiece.uvDwell[0] - workpiece.gantryIn[0];
 const uvDeliveryYaw = Math.atan2(workpiece.uvIn[0] - PROCESS.robotBase.position[0],
   workpiece.uvIn[2] - PROCESS.robotBase.position[2]);
-const maxTracePoints = Math.ceil(schedule.robotParked * PROCESS.sampleHz) + 2;
+const maxTracePoints = 1500;
 const monitorFrameInterval = 1000 / 60;
 const ambientFloorInterval = 1000 / 24;
 const ambientIdleMs = 4500;
@@ -93,12 +114,12 @@ const metalFinishes = new Map([
   ["传送带.glb/Frame_and_Guides_PBR", 0.84],
   ["传送带附带 UV 灯.glb/Material.001", 0.84],
   ["龙门架.glb/Material.001", 0.77],
-  ["ABB 机器人.glb/Gripper_Machined_Aluminium", 0.82],
+  [ROBOT_MODEL + "/Gripper_Machined_Aluminium", 0.82],
 ]);
 
 const matteParts = new Set([
-  "ABB 机器人.glb/ABB_IRB120_PBR_Atlas",
-  "ABB 机器人.glb/Gripper_White_Adapter",
+  ROBOT_MODEL + "/Robot_IRB120_PBR_Atlas",
+  ROBOT_MODEL + "/Gripper_White_Adapter",
   "胶筒.glb/Reconstructed_contact_and_repair_surfaces",
   "传送带.glb/Height_Alignment_Riser_Metal",
   "传送带附带 UV 灯.glb/Height_Alignment_Riser_Metal",
@@ -106,6 +127,7 @@ const matteParts = new Set([
 
 const deviceLabelHeight: Record<AssetKind, number> = {
   table: .42, robot: .6, camera: .92, glue: .78, uv: .55, belt: .62, gantry: .9, pcb: 1,
+  tray: .85, gripper: .7,
 };
 
 const monitorStages: Record<string, { kind: AssetKind; size: Vec3; warm?: boolean; station?: AssetKind }> = {
@@ -113,7 +135,7 @@ const monitorStages: Record<string, { kind: AssetKind; size: Vec3; warm?: boolea
   dispense: { kind: "glue", size: [.58, .42, .52] },
   inspect: { kind: "camera", size: [.56, .45, .51], warm: true },
   cure: { kind: "uv", size: [1.22, .54, .54] },
-  gantry: { kind: "gantry", size: [.50, .71, 1.30] },
+  gantry: { kind: "gantry", size: [.50, .86, 1.30] },
 };
 
 function worldAnchor(item: Drawn | undefined, target: Vector3) {
@@ -217,6 +239,9 @@ function loadServedModel(url: string) {
 }
 
 function makeVisual(asset: Asset, source: Group, instance: Instance) {
+  if (asset.kind === "tray") {
+    return makeTrayVisual(source, asset.filename === FINISHED_BOX.filename);
+  }
   if (asset.kind === "uv" && instance.id === "uv-01" && instance.parentId === DEFAULT_WORKBENCH_ID) {
     const conveyor = source.clone(true);
     const lamp = conveyor.getObjectByName("uv_lamp");
@@ -268,90 +293,18 @@ function makeVisual(asset: Asset, source: Group, instance: Instance) {
   return table;
 }
 
-function actionFor(asset: Asset, model: Object3D, instance: Instance): Action | undefined {
+function actionFor(asset: Asset, model: Object3D, instance: Instance, tool?: WristTool): Action | undefined {
   const b = asset.nodeBindings;
   switch (asset.kind) {
-    case "robot": return new Robot(model, b, instance.id === "robot-01" && instance.parentId === DEFAULT_WORKBENCH_ID);
+    case "robot": return new Robot(model, b, usesRobotTool(asset) ? tool : undefined);
     case "camera": return new VisionCamera(model, b);
     case "glue": return new Dispenser(model, b);
     case "belt": return new Conveyor(model, b, false, instance.driven, instance.id === "belt-01" && instance.parentId === DEFAULT_WORKBENCH_ID);
     case "uv": return new Conveyor(model, b, true, instance.driven, instance.id === "uv-01" && instance.parentId === DEFAULT_WORKBENCH_ID);
-    case "gantry": return new Gantry(model, b);
+    case "gantry": return new Gantry(model, b, instance.id === "gantry-01" && instance.parentId === DEFAULT_WORKBENCH_ID);
   }
 }
 
-class Board {
-  readonly shape = new Group();
-  private glue: { strand: Mesh; start: Vector3; end: Vector3 }[] = [];
-  private materials = {
-    pcb: new MeshStandardMaterial({ color: "#157e6a", roughness: 0.44, metalness: 0.14 }),
-    metal: new MeshStandardMaterial({ color: "#cf995e", roughness: 0.26, metalness: 0.82 }),
-    chip: new MeshStandardMaterial({ color: "#182b36", roughness: 0.42, metalness: 0.08 }),
-    glue: new MeshStandardMaterial({ color: "#f23d46", roughness: 0.24, emissive: "#ce2530", emissiveIntensity: 0.24 }),
-  };
-
-  constructor() {
-    const [width, thickness, depth] = PROCESS.workpieceSize;
-    const outline = new Shape()
-      .moveTo(-width / 2, -depth / 2).lineTo(width / 2, -depth / 2)
-      .lineTo(width / 2, depth / 2).lineTo(-width / 2, depth / 2).closePath();
-    for (const x of [-0.071, 0.071]) {
-      for (const z of [-0.046, 0.046]) {
-        outline.holes.push(new Path().absarc(x, z, .003, 0, Math.PI * 2, true));
-      }
-    }
-    const substrate = new Mesh(new ExtrudeGeometry(outline, { depth: thickness, bevelEnabled: false }), this.materials.pcb);
-    substrate.name = "PCB 基板";
-    substrate.rotation.x = -Math.PI / 2;
-    substrate.position.y = -thickness / 2;
-    substrate.castShadow = substrate.receiveShadow = true;
-    this.shape.add(substrate);
-    this.block(-0.011, 0.0078, -0.001, 0.034, 0.009, 0.031, this.materials.chip);
-    this.block(0.039, 0.006, 0.015, 0.020, 0.006, 0.021, this.materials.chip);
-    this.block(-0.043, 0.005, 0.022, 0.017, 0.004, 0.014, this.materials.chip);
-    for (let i = 0; i < 12; i++) this.block(-0.031 + i * 0.0054, 0.0033, 0.044, 0.003, 0.001, 0.007, this.materials.metal);
-    const { path, beadHeight } = PROCESS.glue;
-    path.slice(0, -1).forEach(([x, z], i) => {
-      const [nx, nz] = path[i + 1];
-      const direction = new Vector3(nx - x, 0, nz - z);
-      const strand = new Mesh(new CylinderGeometry(0.0021, 0.0021, direction.length(), 8), this.materials.glue);
-      strand.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), direction.normalize());
-      strand.visible = false;
-      this.glue.push({ strand, start: new Vector3(x, beadHeight, z), end: new Vector3(nx, beadHeight, nz) });
-      this.shape.add(strand);
-    });
-  }
-
-  private block(x: number, y: number, z: number, w: number, h: number, d: number, material: MeshStandardMaterial) {
-    const part = new Mesh(new BoxGeometry(w, h, d), material);
-    part.position.set(x, y, z);
-    part.castShadow = true;
-    part.receiveShadow = true;
-    this.shape.add(part);
-  }
-
-  coat(fraction: number, gap: boolean) {
-    this.glue.forEach(({ strand, start, end }, i) => {
-      const amount = Math.min(1, Math.max(0, fraction * this.glue.length - i));
-      strand.visible = amount > 0 && (!gap || i !== PROCESS.glue.gapSegment);
-      strand.scale.y = Math.max(0.001, amount);
-      strand.position.lerpVectors(start, end, amount / 2);
-    });
-  }
-
-  resinPoint(fraction: number, gap: boolean, target: Vector3) {
-    const offset = clamp(fraction) * this.glue.length;
-    const index = Math.min(Math.floor(offset), this.glue.length - 1);
-    if (gap && index === PROCESS.glue.gapSegment) return null;
-    const { start, end } = this.glue[index];
-    return this.shape.localToWorld(target.lerpVectors(start, end, offset - index));
-  }
-
-  dispose() {
-    this.shape.traverse(part => { if (part instanceof Mesh) part.geometry.dispose(); });
-    Object.values(this.materials).forEach(material => material.dispose());
-  }
-}
 
 export class Runtime {
   private readonly renderer: WebGLRenderer;
@@ -396,6 +349,13 @@ export class Runtime {
   private readonly softwareRendering: boolean;
   private sceneObjects = new Map<string, Drawn>();
   private workpieceMotion: WorkpieceMotion | undefined;
+  private waste?: WasteBoardPose;
+  private wasteTray?: BoardTrayContents<WasteBoardPose>;
+  private finishedBox?: BoardTrayContents;
+  private livePart = newWorkpiece();
+  private liveCycleId = "";
+  private processingLiveWorkpiece = false;
+  private showingIoDebug = false;
   private fixture: Mesh<BoxGeometry, MeshStandardMaterial> | null = null;
   private assembly = new Group();
   private bundle: SceneBundle | null = null;
@@ -437,7 +397,6 @@ export class Runtime {
   private lastPoint = new Vector3(99, 99, 99);
   private visiblePath = true;
   private read: () => Frame | null = () => null;
-  private ioPoints: readonly IoPointStatus[] | undefined;
   private ioActions = new Map<string, boolean>();
   private ioPoseDirty = true;
   private ioOpening = .75;
@@ -455,6 +414,7 @@ export class Runtime {
   private abbLiveLastObservedAt = -1;
   private history: Cycle | null = null;
   private stageSamples: readonly Frame[] = [];
+  private stageTracePoints: readonly TracePoint[] = [];
   private stageTraceDirty = true;
   private lastShadowAt = -1000;
   private lastDrawAt = -Infinity;
@@ -815,8 +775,7 @@ export class Runtime {
         anchor.z = origin.z;
       }
       const { id, label } = item.instance;
-      const name = item.asset.id === "abb-irb120" && label === item.asset.label ? "ABB 机器人" : label;
-      devices.push({ id, name, kind, object: item.group, anchor: item.group.worldToLocal(anchor) });
+      devices.push({ id, name: label, kind, object: item.group, anchor: item.group.worldToLocal(anchor) });
     }
     const { target, right, up } = view;
     const center = bounds.isEmpty() ? new Vector3() : bounds.getCenter(new Vector3()).sub(target);
@@ -988,6 +947,8 @@ export class Runtime {
     if (history !== this.history) {
       this.lastTime = -1;
       this.releaseGantryFeedback();
+      this.finishedBox?.setVisible(!history);
+      this.wasteTray?.setVisible(!history);
     }
     this.history = history;
     this.visiblePath = trace;
@@ -995,16 +956,19 @@ export class Runtime {
     if (!this.editor) this.invalidate();
   }
 
-  setStageSamples(samples: readonly Frame[]) {
+  setStageSamples(samples: readonly Frame[], points: readonly TracePoint[]) {
     const prior = this.stageSamples;
-    if (prior.length === samples.length && prior[0] === samples[0] && prior.at(-1) === samples.at(-1)) return;
+    const priorPoints = this.stageTracePoints;
+    if (prior.length === samples.length && prior[0] === samples[0] && prior.at(-1) === samples.at(-1) &&
+        priorPoints.length === points.length && priorPoints[0] === points[0] && priorPoints.at(-1) === points.at(-1)) return;
     this.stageSamples = samples;
+    this.stageTracePoints = points;
     this.stageTraceDirty = true;
     this.lastTime = -1;
-    if (!samples.length && this.framing === "trace") {
+    if (!samples.length && !points.length && this.framing === "trace") {
       this.path.geometry.setDrawRange(0, 0);
-      this.invalidate();
     }
+    this.invalidate();
   }
 
   setEditor(editor: boolean, selected: readonly string[], tool: Tool, snap: boolean) {
@@ -1042,6 +1006,7 @@ export class Runtime {
     for (const item of items) this.selection.add(new BoxHelper(item.visual, selectionColor));
     const object = this.selectedId ? items[0]?.group : undefined;
     if (object) {
+      this.controls.setSpace(this.tool === "translate" && items[0].asset.kind === "pcb" ? "world" : "local");
       if (this.controls.object !== object) this.controls.attach(object);
     } else this.controls.detach();
     this.selection.visible = items.length > 0;
@@ -1069,12 +1034,12 @@ export class Runtime {
       this.handlers.onLoad(0, 0);
       return;
     }
-    const used = bundle.document.assets.filter(asset => bundle.document.instances.some(i => i.assetId === asset.id));
-    const types = new Map(used.map(asset => [asset.id, asset]));
-    const visibleAssets = new Set(bundle.document.instances
-      .filter(instance => !robotOnly || (instance.driven && types.get(instance.assetId)?.kind === "robot"))
-      .map(instance => instance.assetId));
-    const models = used.filter(asset => asset.filename && visibleAssets.has(asset.id));
+    const { assets, instances } = bundle.document;
+    const types = new Map(assets.map(asset => [asset.id, asset]));
+    const visibleInstances = robotOnly ? instances.filter(i => i.driven && types.get(i.assetId)?.kind === "robot") : instances;
+    const models = referencedModels(assets, visibleInstances, bundle.files);
+    for (const asset of models) types.set(asset.id, asset);
+    const toolAsset = models.find(asset => asset.kind === "gripper");
     let loaded = 0;
     this.handlers.onLoad(loaded, models.length);
     try {
@@ -1092,13 +1057,14 @@ export class Runtime {
       this.bundle = bundle;
       this.robotOnly = robotOnly;
       this.matteFinish = matteFinish;
+      const tool = toolAsset && { model: prototypes.get(toolAsset.id)!, bindings: toolAsset.nodeBindings };
       for (const instance of bundle.document.instances) {
         const asset = types.get(instance.assetId)!;
         const group = new Group();
         group.name = instance.label;
         group.userData.instanceId = instance.id;
         const visible = !robotOnly || (asset.kind === "robot" && instance.driven);
-        const pcb = visible && asset.kind === "pcb" ? new Board() : undefined;
+        const pcb = visible && asset.kind === "pcb" ? new Board(prototypes.get(asset.id)!) : undefined;
         // Other instances keep their transform hierarchy in the trace view.
         const visual = visible ? pcb?.shape ?? makeVisual(asset, prototypes.get(asset.id)!, instance) : new Group();
         const { filename } = asset;
@@ -1114,7 +1080,8 @@ export class Runtime {
           }
         });
         group.add(visual);
-        this.sceneObjects.set(instance.id, { group, visual, instance, asset, pcb, action: visible ? actionFor(asset, visual, instance) : undefined });
+        const action = visible ? actionFor(asset, visual, instance, tool) : undefined;
+        this.sceneObjects.set(instance.id, { group, visual, instance, asset, pcb, action });
       }
       this.applyInstances(bundle);
     } catch (error) {
@@ -1125,6 +1092,8 @@ export class Runtime {
   }
 
   private clearAssembly() {
+    this.finishedBox?.clear();
+    this.wasteTray?.clear();
     this.clearLiveAbbTracking();
     this.gantryFollower.reset();
     this.controls.detach();
@@ -1135,7 +1104,7 @@ export class Runtime {
     }
     for (const entry of this.sceneObjects.values()) {
       if (entry.action instanceof Conveyor || entry.action instanceof Dispenser ||
-          entry.action instanceof VisionCamera || entry.action instanceof Robot) entry.action.dispose();
+          entry.action instanceof VisionCamera || entry.action instanceof Robot || entry.action instanceof Gantry) entry.action.dispose();
       entry.pcb?.dispose();
     }
     for (const finish of this.finishes.values()) finish.dispose();
@@ -1146,6 +1115,7 @@ export class Runtime {
 
   private metalFinish(material: Material, filename: string): Material {
     if (!(material instanceof MeshStandardMaterial)) return material;
+    if (material.name.startsWith("Gantry_")) return material;
     const key = filename + "/" + material.name;
     const roughnessFactor = metalFinishes.get(key);
     const isMattePart = matteParts.has(key);
@@ -1156,7 +1126,7 @@ export class Runtime {
       finish.roughness = Math.max(0.18, material.roughness * (roughnessFactor ?? 1));
       if (this.matteFinish) {
         const bench = filename === "工作台.glb";
-        const shell = key === "ABB 机器人.glb/ABB_IRB120_PBR_Atlas";
+        const shell = key === ROBOT_MODEL + "/Robot_IRB120_PBR_Atlas";
         if (shell) {
           finish.color.multiply(new Color("#cad3de"));
           finish.roughness = clamp(material.roughness * 0.78, 0.34, 0.46);
@@ -1193,7 +1163,7 @@ export class Runtime {
             );
           };
         } else if (roughnessFactor !== undefined) {
-          const head = filename === "相机.glb" || filename === "胶筒.glb" || key === "ABB 机器人.glb/Gripper_Machined_Aluminium";
+          const head = filename === "相机.glb" || filename === "胶筒.glb" || key === ROBOT_MODEL + "/Gripper_Machined_Aluminium";
           finish.color.multiply(new Color(head ? "#bac6d4" : "#aebbc9"));
           finish.roughness = clamp(material.roughness * roughnessFactor, 0.26, 0.44);
           finish.metalness = Math.max(finish.metalness, 0.74);
@@ -1211,6 +1181,10 @@ export class Runtime {
   }
 
   private applyInstances(bundle: SceneBundle) {
+    if (this.preview) {
+      this.preview = null;
+      this.restorePose();
+    }
     const compactLayout = this.sceneObjects.get(DEFAULT_WORKBENCH_ID)?.asset.kind === "table";
     const layoutChanged = this.compactLayout !== compactLayout;
     this.compactLayout = compactLayout;
@@ -1240,6 +1214,9 @@ export class Runtime {
     } else if (this.fixture) this.fixture.visible = false;
     this.assembly.updateMatrixWorld(true);
     this.calibrateWorkpiece();
+    for (const item of this.sceneObjects.values()) {
+      this.restoreArticulation(item, this.editor ? undefined : this.gantryFollower.currentPose);
+    }
     this.updateStageVisibility();
     this.updateMonitorLayout();
     this.select(this.selectedIds);
@@ -1265,13 +1242,43 @@ export class Runtime {
     const glue = this.device("glue")?.action;
     const camera = this.device("camera")?.action;
     const gantry = this.device("gantry");
+    const size = pcb?.pcb ? pcb.pcb.footprint.clone().multiply(new Vector3().fromArray(pcb.instance.scale)) : undefined;
     this.workpieceMotion = undefined;
-    if (this.compactLayout && pcb && owner && robot?.action instanceof Robot && robot.action.workpieceGrip &&
+    this.waste = undefined;
+    this.wasteTray?.clear();
+    this.wasteTray = undefined;
+    this.finishedBox?.clear();
+    this.finishedBox = undefined;
+    if (size && owner) {
+      const tray = (filename: string | null) => [...this.sceneObjects.values()].find(item =>
+        item.asset.filename === filename && item.instance.visible)?.group;
+      const box = tray(FINISHED_BOX.filename);
+      if (robot?.action instanceof Robot) {
+        const arm = robot.action;
+        const canPlace = (pose: WasteBoardPose) => canPlaceInWasteTray(arm, robot.group, owner, pose);
+        const placement = wasteTrayPose(owner, size, tray(WASTE_TRAY.filename), canPlace);
+        if (placement && pcb?.pcb) {
+          const bounds = new Box3().setFromObject(pcb.pcb.shape, true);
+          const spacing = (bounds.max.y - bounds.min.y) / owner.getWorldScale(new Vector3()).y + .003;
+          const stacked = { ...placement, position: placement.position.clone().add(new Vector3(0, spacing, 0)) };
+          this.waste = placement;
+          this.wasteTray = new BoardTrayContents(canPlace(stacked) ? [placement, stacked] : [placement], "废料托盘 PCB");
+        }
+      }
+      if (box) this.finishedBox = new BoardTrayContents(finishedBoardSlots(owner, size, box));
+    }
+    if (this.compactLayout && uv?.action instanceof Conveyor && gantry?.action instanceof Gantry && gantry.action.grip) {
+      // The UV photoeye marks the gantry's pickup lane in the installed twin.
+      gantry.action.setX(0);
+      uv.action.alignInfraredTo(gantry.action.grip.getWorldPosition(new Vector3()));
+    }
+    if (this.compactLayout && pcb && owner && size && robot?.action instanceof Robot && robot.action.workpieceGrip &&
         belt?.action instanceof Conveyor && uv?.action instanceof Conveyor && glue instanceof Dispenser) {
       this.workpieceMotion = new WorkpieceMotion(owner, { ...robot, action: robot.action },
         { ...belt, action: belt.action }, { ...uv, action: uv.action }, glue,
         gantry?.action instanceof Gantry ? { ...gantry, action: gantry.action } : undefined,
-        camera instanceof VisionCamera ? camera : undefined, pcb.instance.scale);
+        camera instanceof VisionCamera ? camera : undefined, pcb.instance.scale,
+        size, this.finishedBox?.center, pcb.pcb);
     }
   }
 
@@ -1280,20 +1287,17 @@ export class Runtime {
     if (!preserveGantryFeedback) this.gantryFollower.reset();
     const gantryPose = this.gantryFollower.currentPose;
     this.ioPoseDirty = true;
+    this.livePart = newWorkpiece();
+    this.liveCycleId = "";
+    this.processingLiveWorkpiece = false;
     this.ioTravel.belt = this.ioTravel.uv = 0;
     for (const item of this.sceneObjects.values()) {
       item.group.position.fromArray(item.instance.position);
       item.group.quaternion.fromArray(item.instance.rotation);
+      if (item.pcb) item.group.visible = item.instance.visible;
       const action = item.action;
-      if (action instanceof Robot) {
-        action.setJointAngles([0, 0, 0, 0, 0, 0]);
-        action.setOpening(0.75);
-      } else if (action instanceof Gantry) {
-        const feedback = item.instance.driven ? gantryPose : undefined;
-        action.setX(feedback?.x ?? 0);
-        action.setY(feedback?.y ?? 0);
-        action.setOpening(0.5);
-      } else if (action instanceof VisionCamera) action.setFlash(false);
+      this.restoreArticulation(item, gantryPose);
+      if (action instanceof VisionCamera) action.setFlash(false);
       else if (action instanceof Dispenser) {
         action.setDispensing(false);
         action.setResinEndpoint(null);
@@ -1305,6 +1309,25 @@ export class Runtime {
       item.pcb?.coat(0, false);
     }
     this.editorPoseChanged();
+  }
+
+  private restoreArticulation({ action, instance }: Drawn, gantryPose?: GantryPose) {
+    if (action instanceof Robot) {
+      action.setJointAngles(instance.robotJoints ?? DEFAULT_ROBOT_JOINTS);
+      action.setOpening(.75);
+    } else if (action instanceof Gantry) {
+      const feedback = instance.driven ? gantryPose : undefined;
+      action.setX(feedback?.x ?? 0);
+      action.setY(feedback?.y ?? 0);
+      const open = instance.gantryGripperOpen;
+      action.setOpening(open === undefined ? action.defaultOpening : Number(open));
+    }
+  }
+
+  motionBindings(id: string) {
+    const item = this.sceneObjects.get(id);
+    return item?.action instanceof Robot && item.action.jawBindings
+      ? { ...item.asset.nodeBindings, ...item.action.jawBindings } : item?.asset.nodeBindings;
   }
 
   previewSelected() {
@@ -1326,11 +1349,20 @@ export class Runtime {
     }
     const amount = Math.sin(phase * Math.PI);
     for (const id of preview.ids) {
-      const action = this.sceneObjects.get(id)?.action;
+      const item = this.sceneObjects.get(id);
+      const action = item?.action;
       if (action instanceof Robot) {
-        action.setJointAngles([25 * amount, 26 * amount, -24 * amount, 14 * amount, 0, 0]);
+        const [j1, j2, j3, j4, j5, j6] = item?.instance.robotJoints ?? DEFAULT_ROBOT_JOINTS;
+        action.setJointAngles([j1 + 25 * amount, j2 + 26 * amount, j3 - 24 * amount, j4 + 14 * amount, j5, j6]);
+        action.setOpening(lerp(1, PROCESS.robotClosedOpening, amount));
       } else if (action instanceof Gantry) {
-        action.setX(0.22 * amount); action.setY(0.15 * amount); action.setOpening(amount);
+        const open = item?.instance.gantryGripperOpen;
+        const initial = open === undefined ? action.defaultOpening : Number(open);
+        const traverse = smooth(Math.min(phase, 1 - phase) * 4);
+        const lift = smooth(1 - Math.abs(phase - .5) * 4);
+        action.setX(.22 * traverse);
+        action.setY(.15 * lift);
+        action.setOpening(lerp(initial, initial >= .5 ? 0 : 1, amount));
       } else if (action instanceof VisionCamera) action.setFlash(phase > 0.2 && phase < 0.65);
       else if (action instanceof Dispenser) action.setDispensing(phase < 0.7);
       else if (action instanceof Conveyor) {
@@ -1343,10 +1375,15 @@ export class Runtime {
   private apply(frame: Frame) {
     const robot = this.device("robot")?.action;
     if (robot instanceof Robot) {
-      this.trace(frame, robot);
-      this.setRobotPose(robot, frame);
-      if (frame.abb.opening !== undefined && (this.framing !== "monitor" || frame.source !== "live")) {
-        robot.setOpening(frame.abb.opening);
+      const simulatedPreview = frame.source === "live" && this.framing === "monitor" && this.showingIoDebug;
+      if (!simulatedPreview) {
+        this.trace(frame, robot);
+        this.setRobotPose(robot, frame);
+        if (frame.abb.opening !== undefined && (this.framing !== "monitor" || frame.source !== "live")) {
+          const blockedReject = frame.source === "simulation" && frame.elapsed >= schedule.inspectionLeave &&
+            this.simulatedInspection(frame) === "ng" && !this.waste;
+          robot.setOpening(blockedReject ? PROCESS.robotClosedOpening : frame.abb.opening);
+        }
       }
     }
     if (frame.source === "simulation") this.applySimulation(frame, robot);
@@ -1356,18 +1393,22 @@ export class Runtime {
     this.invalidate();
   }
 
-  private applyMonitorBlueprint(time: number, gantryPose?: GantryPose, infeed?: InfeedSignals): boolean {
+  private applyMonitorBlueprint(time: number, points?: readonly IoPointStatus[]): boolean {
     const data = this.handlers.readBlueprint?.();
     const program = data?.program;
     const run = data?.run;
-    const mode = run?.mode ?? (data?.ioDebugEnabled ? "debug" : "plc");
-    const allowed = mode === "debug" ? Boolean(data?.ioDebugEnabled) : !data?.ioDebugEnabled;
-    if (!allowed || !program || !run || run.state === "idle" || !program.steps.length) {
+    const allowed = data?.ioDebugEnabled && run?.mode !== "plc";
+    if (!allowed || !program || !run || run.state === "idle" || run.state === "waiting" || !program.steps.length) {
+      if (allowed && run?.state === "idle") {
+        this.finishedBox?.clear();
+        this.wasteTray?.clear();
+      }
+      if (allowed && run?.state === "waiting" && this.blueprintActive) this.wasteTray?.clear();
       if (this.blueprintActive) {
         this.blueprintActive = false;
         this.lastBlueprintStepKey = "";
         this.blueprintRunner.clear();
-        this.restorePose(mode === "plc");
+        if (data?.ioDebugEnabled) this.restorePose();
         this.updateMonitorStage(null);
         this.handlers.onBlueprintTelemetry?.(null);
       }
@@ -1391,25 +1432,26 @@ export class Runtime {
       glue: glueAction instanceof Dispenser ? glueAction : undefined,
       camera: cameraAction instanceof VisionCamera ? cameraAction : undefined,
       gantry: gantryEntry?.action instanceof Gantry
-        ? { group: gantryEntry.group, action: gantryEntry.action, feedback: mode === "plc" ? gantryPose : undefined }
+        ? { group: gantryEntry.group, action: gantryEntry.action }
         : undefined,
-      pcb: pcb?.pcb ? { group: pcb.group, board: pcb.pcb, scale: pcb.instance.scale } : undefined,
+      pcb: pcb?.pcb ? {
+        group: pcb.group, board: pcb.pcb, scale: pcb.instance.scale, lift: pcb.pcb.footprint.y * pcb.instance.scale[1],
+        visible: pcb.instance.visible,
+      } : undefined,
       motion: this.workpieceMotion,
+      waste: this.waste,
+      wasteTray: this.wasteTray,
+      finishedBox: this.finishedBox,
       compactLayout: this.compactLayout,
     };
 
-    const liveJoints = mode === "plc"
-      ? (this.last?.source === "live" ? this.last.abb.joints : this.handlers.readAbbLive?.()?.joints)
-      : undefined;
-    if (mode === "plc" && gantryPose) this.applyGantryFeedback(gantryPose, time);
     const telemetry = this.blueprintRunner.apply(
       scene,
       program,
       run,
       this.handlers.readConveyorDirections?.(),
       time,
-      liveJoints,
-      infeed,
+      points,
     );
     if (!telemetry) return false;
 
@@ -1417,8 +1459,7 @@ export class Runtime {
     this.blueprintActive = true;
 
     const stepKey = `${telemetry.mode}:${telemetry.state}:${telemetry.stepIndex}:${telemetry.waitingFor ?? ""}:${telemetry.activeSignals.join(",")}`;
-    const infeedMoving = run.state !== "paused" && infeed && infeedRuns(infeed.requested, infeed.infeedArrived, infeed.uvArrived);
-    if (!wasActive || telemetry.state === "running" || infeedMoving || stepKey !== this.lastBlueprintStepKey) {
+    if (!wasActive || telemetry.state === "running" || stepKey !== this.lastBlueprintStepKey) {
       this.invalidate();
       if (time - this.lastShadowAt >= 180) {
         this.renderer.shadowMap.needsUpdate = true;
@@ -1457,7 +1498,7 @@ export class Runtime {
     const abbLive = this.handlers.readAbbLive?.() ?? null;
     const robot = this.device("robot")?.action;
     if (!abbLive || !(robot instanceof Robot)) {
-      if (this.abbLiveActive) this.restorePose(true);
+      if (this.abbLiveActive) this.clearLiveAbbTracking();
       return;
     }
     const target = abbLive.joints;
@@ -1529,84 +1570,209 @@ export class Runtime {
     this.invalidate();
   }
 
-  private applyMonitorIo(time: number, opening: number | undefined, debug: boolean,
-    points: readonly IoPointStatus[] | undefined, infeed: InfeedSignals) {
+  private applyMonitorIo(time: number, frame: LiveFrame | null, abb: LiveFrame["abb"] | AbbLiveData | null,
+    debug: boolean, automatic: boolean, points: readonly IoPointStatus[] | undefined, plc: PlcBits | null) {
     const reset = this.ioPoseDirty;
-    if (reset || points !== this.ioPoints) {
-      const signals = new Map(points?.map(point => [point.action, point.active]));
-      for (const action of this.ioActions.keys()) {
-        if (!signals.has(action)) this.setIoAction(action, undefined, debug);
-      }
-      for (const [action, active] of signals) {
-        if (reset || active !== this.ioActions.get(action)) this.setIoAction(action, active, debug);
-      }
-      this.ioActions = signals;
-      this.ioPoints = points;
+    const readSignal = (address: string) => isRobotIoAddress(address) ? abb?.io?.[address] : plc?.[address];
+    const signals = new Map<string, boolean>();
+    for (const point of points ?? []) {
+      if (!debug && point.address === "Q1.6" && point.action === "dispense-needle") continue;
+      const value = debug ? point.active : readSignal(point.address) ??
+        (isRobotIoAddress(point.address) ? point.robotValue : point.plcValue);
+      if (value != null) signals.set(point.action, Boolean(value));
     }
-    const gripped = this.ioActions.get("robot-gripper");
-    const targetOpening = gripped === undefined ? opening ?? .75 : gripped ? PROCESS.robotClosedOpening : .9;
-    if (reset || this.ioOpening !== targetOpening) {
-      const robot = this.device("robot")?.action;
-      if (robot instanceof Robot) {
-        robot.setOpening(targetOpening);
-        this.editorPoseChanged();
+    const robotPoint = points?.find(point => point.action === "robot-gripper");
+    if (!debug) {
+      for (const preset of REAL_IO_POINT_PRESETS) {
+        const value = readSignal(preset.address);
+        if (!signals.has(preset.action) && value !== undefined) {
+          signals.set(preset.action, Boolean(value));
+        }
       }
-      this.ioOpening = targetOpening;
+      if (plc?.["I2.2"] || plc?.["M4.7"]) signals.set("infeed-sensor", true);
+      const slideFeedback = jawPosition(plc?.["I2.0"], plc?.["I2.1"]) ?? jawPosition(plc?.["M4.1"], plc?.["M4.0"]);
+      if (slideFeedback !== undefined) signals.set("gantry-gripper", slideFeedback);
     }
+    for (const action of this.ioActions.keys()) {
+      if (!signals.has(action)) this.setIoAction(action, undefined, debug);
+    }
+    for (const [action, active] of signals) {
+      if (reset || active !== this.ioActions.get(action)) this.setIoAction(action, active, debug);
+    }
+    this.ioActions = signals;
+    const robot = this.device("robot")?.action;
+    const gantry = this.device("gantry")?.action;
+    let closeCommand = signals.get("robot-gripper");
+    if (!debug) {
+      const feedback = jawPosition(plc?.["I1.3"], plc?.["I1.4"]) ?? jawPosition(plc?.["M4.3"], plc?.["M4.2"]);
+      const request = jawPosition(plc?.["Q12.4"], plc?.["Q12.5"]);
+      if (robotPoint?.address === "Q12.4" || robotPoint?.address === "Q12.5") closeCommand = request;
+      closeCommand = feedback ?? closeCommand ?? request;
+    }
+    const robotOpening = closeCommand === undefined ? abb?.opening : closeCommand ? PROCESS.robotClosedOpening : .9;
+    if (robot instanceof Robot && robotOpening !== undefined && (reset || this.ioOpening !== robotOpening)) {
+      robot.setOpening(robotOpening);
+      this.editorPoseChanged();
+      this.ioOpening = robotOpening;
+    }
+
     const belt = this.device("belt")?.action;
     const uv = this.device("uv")?.action;
     const directions = this.handlers.readConveyorDirections?.();
-    // Ordinary conveyor forward runs +Z -> -Z (belt local -X).
     const infeedNegativeAxis = directions?.infeed !== "reverse";
     const uvReverse = directions?.uv === "reverse";
     if (belt instanceof Conveyor && belt.setDirection(infeedNegativeAxis)) this.invalidate();
     if (uv instanceof Conveyor && uv.setDirection(uvReverse)) this.invalidate();
-    const elapsed = Math.min((time - this.ioTickAt) / 1000, .05);
+    const elapsed = clamp((time - this.ioTickAt) / 1000, 0, .05);
     this.ioTickAt = time;
-    if (!this.reducedMotion.matches) {
-      const infeedOn = infeedRuns(infeed.requested, infeed.infeedArrived, infeed.uvArrived);
-      const uvOn = Boolean(this.ioActions.get("uv-belt"));
-      const infeedSign = infeedNegativeAxis ? -1 : 1;
-      const uvSign = uvReverse ? -1 : 1;
-      const pcb = this.device("pcb");
-      if (belt instanceof Conveyor && (reset || this.ioInfeedRunning !== infeedOn)) {
-        this.ioInfeedRunning = infeedOn;
-        belt.setGuideOpening(infeedOn ? .85 : 0);
+    this.ioPoseDirty = false;
+
+    if (!automatic) {
+      if (this.processingLiveWorkpiece || reset) {
+        this.ioInfeedRunning = false;
+        if (belt instanceof Conveyor) {
+          belt.setGuideOpening(0);
+          belt.setInfrared(signals.get("infeed-sensor") === true);
+        }
+        if (uv instanceof Conveyor) uv.setInfrared(signals.get("uv-sensor") === true);
         this.invalidate();
       }
-      if (infeedOn && belt instanceof Conveyor) {
-        const step = elapsed * INFEED_SPEED * infeedSign;
-        this.moveIoBelt("belt", step);
-        if (pcb) {
-          const stops: number[] = [];
-          if (this.ioActions.get("infeed-sensor") && belt.infraredStopX !== undefined) {
-            stops.push(belt.infraredStopX);
-          }
-          const moved = belt.advanceWorkpiece(pcb.group, step, stops);
-          if (moved.moved && !this.ioActions.has("infeed-sensor")) {
-            belt.setInfrared(moved.atSensor);
-          }
-        }
+      this.processingLiveWorkpiece = false;
+      if (signals.get("infeed-belt")) this.moveIoBelt("belt", elapsed * INFEED_SPEED);
+      if (signals.get("uv-belt")) this.moveIoBelt("uv", elapsed * INFEED_SPEED);
+      return;
+    }
+    const pcb = this.device("pcb");
+    const parent = pcb?.group.parent;
+    if (!pcb || !parent || plc?.["I0.0"]) return;
+    const cycleId = frame?.cycleId ?? this.handlers.readLiveCycleId?.() ?? "";
+    if (!this.processingLiveWorkpiece || cycleId !== this.liveCycleId) {
+      this.processingLiveWorkpiece = true;
+      this.liveCycleId = cycleId;
+      this.livePart = newWorkpiece();
+      pcb.group.position.fromArray(pcb.instance.position);
+      pcb.group.quaternion.fromArray(pcb.instance.rotation);
+      pcb.group.visible = pcb.instance.visible;
+      pcb.pcb?.coat(0, false);
+      this.invalidate();
+    }
+    const part = this.livePart;
+    const requested = signals.get(part.carrier === "belt" ? "infeed-belt" : "uv-belt");
+    const conveyor = part.carrier === "belt" ? belt : uv;
+    const conveying = part.carrier === "belt" || part.carrier === "uv";
+    if (conveying && requested) part.moving = true;
+    const curing = part.carrier === "uv" && signals.get("uv-lamp") && !requested;
+    const running = conveying && part.moving && !part.atSensor && !curing && Boolean(plc);
+    if (belt instanceof Conveyor && (reset || this.ioInfeedRunning !== (part.carrier === "belt" && running))) {
+      this.ioInfeedRunning = part.carrier === "belt" && running;
+      belt.setGuideOpening(this.ioInfeedRunning ? .85 : 0);
+      this.invalidate();
+    }
+    if (running && conveyor instanceof Conveyor) {
+      const infeedBelt = part.carrier === "belt";
+      const moved = conveyor.advanceWorkpiece(pcb.group, elapsed * INFEED_SPEED);
+      part.atSensor = moved.atSensor;
+      if (moved.travel) this.moveIoBelt(infeedBelt ? "belt" : "uv", moved.travel);
+      if (moved.atSensor) part.moving = false;
+    }
+    if (belt instanceof Conveyor) belt.setInfrared(Boolean(plc?.["I2.2"] || plc?.["M4.7"] ||
+      signals.get("infeed-sensor") || (part.carrier === "belt" && part.atSensor)));
+    if (uv instanceof Conveyor) uv.setInfrared(part.carrier === "uv" && part.atSensor);
+
+    const observed = plc ? inspectionFromIo(plc, points) : null;
+    const inspectionDone = Boolean(plc?.[PROCESS.visionSignals.done]);
+    const uvPlaced = Boolean(plc?.["I3.6"] || abb?.io?.DO10_5);
+    let robotGrip: Vector3 | undefined;
+    if (robot instanceof Robot && abb) {
+      robotGrip = (robot.workpieceGrip ?? robot.tcp).getWorldPosition(this.position);
+      if (!robot.workpieceGrip) {
+        const direction = robot.tcp.getWorldDirection(this.boardDirection);
+        direction.y = 0;
+        robotGrip.addScaledVector(direction.normalize(), PROCESS.robotGripOffset);
       }
-      if (uvOn && uv instanceof Conveyor) {
-        const step = elapsed * (this.compactLayout ? -.18 : .18) * uvSign;
-        this.moveIoBelt("uv", step);
-        if (pcb) {
-          const stops: number[] = [];
-          if (this.ioActions.get("uv-lamp") && uv.lampStopX !== undefined) {
-            stops.push(uv.lampStopX);
-          }
-          if (this.ioActions.get("uv-sensor") && uv.infraredStopX !== undefined) {
-            stops.push(uv.infraredStopX);
-          }
-          const moved = uv.advanceWorkpiece(pcb.group, step, stops);
-          if (moved.moved && !this.ioActions.has("uv-sensor")) {
-            uv.setInfrared(moved.atSensor);
-          }
+      parent.worldToLocal(robotGrip);
+    }
+    const slideGrip = gantry instanceof Gantry && gantry.grip && plc ?
+      parent.worldToLocal(gantry.grip.getWorldPosition(this.hudPosition)) : undefined;
+    if (part.carrier === "belt" && robotGrip && robotOpening !== undefined &&
+        robotOpening <= .2 && nearBoardPlacement(robotGrip, pcb.group.position)) {
+      part.carrier = "robot";
+      part.closed = true;
+      part.inspectionArmed = !inspectionDone;
+      part.uvPlaced = uvPlaced;
+    } else if (part.carrier === "uv" && part.atSensor && slideGrip && signals.get("gantry-gripper") === true &&
+        nearBoardPlacement(slideGrip, pcb.group.position)) {
+      part.carrier = "gantry";
+      part.closed = true;
+    }
+
+    if (part.carrier === "robot" && robotGrip && robot instanceof Robot) {
+      const inspection = this.workpieceMotion?.inspection;
+      part.cameraSeen ||= Boolean(signals.get("camera-light") || (inspection && nearBoardPlacement(robotGrip, inspection, .10, .10)));
+      if (plc && !inspectionDone) part.inspectionArmed = true;
+      if (!part.decision && part.cameraSeen && observed && part.inspectionArmed) part.decision = observed;
+      const uvConfirmed = uvPlaced && !part.uvPlaced;
+      part.uvPlaced = uvPlaced;
+      if (signals.get("dispense-needle")) part.glue = clamp(part.glue + elapsed / (schedule.dispenseEnd - schedule.dispenseStart));
+      pcb.pcb?.coat(part.glue, part.decision === "ng");
+      if (robotOpening !== undefined && robotOpening <= .2) part.closed = true;
+      if (part.closed) {
+        this.followRobotWithBoard(pcb.group, parent, robot, robotGrip);
+        this.invalidate();
+      }
+      const opened = part.closed && robotOpening !== undefined && robotOpening >= .65;
+      const waste = this.waste;
+      const uvHandoff = this.workpieceMotion?.uvDwell ?? this.temp.fromArray(workpiece.uvDwell);
+      if (opened && part.decision === "ng" && waste) {
+        const parked = !this.history && pcb.instance.visible && this.wasteTray?.place(`live:${cycleId}`, pcb.group);
+        const release = parked || waste;
+        pcb.group.position.copy(release.position);
+        pcb.group.quaternion.copy(release.rotation);
+        if (parked) pcb.group.visible = false;
+        part.carrier = "waste";
+        this.invalidate();
+      } else if ((opened || uvConfirmed) && part.decision === "ok" && nearBoardPlacement(robotGrip, uvHandoff, .085, .075)) {
+        pcb.group.position.copy(uvHandoff);
+        part.carrier = "uv";
+        part.atSensor = part.moving = false;
+        this.invalidate();
+      }
+      if (opened || part.carrier !== "robot") {
+        part.closed = false;
+      }
+    } else if (part.carrier === "gantry" && slideGrip) {
+      const closed = signals.get("gantry-gripper");
+      if (closed) part.closed = true;
+      if (part.closed) {
+        pcb.group.position.copy(slideGrip);
+        this.invalidate();
+      }
+      if (part.closed && closed === false) {
+        const finished = this.history || !pcb.instance.visible
+          ? this.finishedBox?.slots[0]
+          : this.finishedBox?.place(`live:${cycleId}`, pcb.group);
+        if (finished) {
+          pcb.group.position.copy(finished.position);
+          pcb.group.quaternion.copy(finished.rotation);
+          pcb.group.visible = Boolean(this.history) && pcb.instance.visible;
+          part.carrier = "finished";
         }
+        part.closed = false;
       }
     }
-    this.ioPoseDirty = false;
+    const glue = this.device("glue")?.action;
+    if (glue instanceof Dispenser) {
+      const point = part.carrier === "robot" && signals.get("dispense-needle") ?
+        pcb.pcb?.resinPoint(part.glue, part.decision === "ng", this.temp) : null;
+      glue.setResinEndpoint(point ?? null);
+    }
+  }
+
+  private followRobotWithBoard(board: Object3D, parent: Object3D, robot: Robot, grip: Vector3) {
+    const direction = robot.tcp.getWorldDirection(this.boardDirection);
+    board.position.copy(grip);
+    this.boardRotation.setFromAxisAngle(verticalAxis, Math.atan2(direction.x, direction.z));
+    board.quaternion.copy(this.boardRotation).premultiply(parent.getWorldQuaternion(this.parentRotation).invert());
   }
 
   private moveIoBelt(kind: "belt" | "uv", distance: number) {
@@ -1652,7 +1818,7 @@ export class Runtime {
           if (action !== "gantry-gripper" && !debug) return;
           if (action === "gantry-x") gantry.setX(active ? PROCESS.gantry.dropX : 0);
           else if (action === "gantry-y") gantry.setY(active ? PROCESS.gantry.dropY : 0);
-          else if (active === undefined) gantry.setOpening(.5);
+          else if (active === undefined) gantry.setOpening(gantry.defaultOpening);
           else gantry.setOpening(active ? .12 : .9, this.compactLayout ? .0323 : 0);
         }
         break;
@@ -1674,14 +1840,19 @@ export class Runtime {
     const dispensing = t >= schedule.dispenseStart && t < schedule.dispenseEnd &&
       (frame.plc.dispensing ?? true);
     const motion = this.workpieceMotion;
-    const gap = frame.plc.glueGap ?? frame.captures.some(capture => capture.captureSeq === 2 && capture.result === "ng");
+    const decision = this.simulatedInspection(frame);
+    const gap = frame.plc.glueGap ?? (decision === "ng");
+    const hasSlot = Boolean(this.finishedBox?.slots[0]);
     if (gantry instanceof Gantry) {
       const slide = PROCESS.gantry;
       const pick = clamp((slide.dropX - frame.plc.gantryX) / (slide.dropX - slide.pickX));
       const descent = clamp((slide.raisedY - frame.plc.gantryY) / (slide.raisedY - slide.pickY));
-      gantry.setX(frame.plc.gantryX + (motion?.slideX ?? 0) * pick, !!motion);
-      gantry.setY(frame.plc.gantryY + (motion?.slideY ?? 0) * pick * descent);
-      gantry.setOpening(frame.plc.gantryOpening, this.compactLayout ? .0323 : 0);
+      const placing = t >= schedule.gantryLift ? 1 - pick : 0;
+      const hold = decision === "ok" && t >= schedule.gantryTraverse && !hasSlot;
+      gantry.setX(frame.plc.gantryX + (motion?.slideX ?? 0) * pick + (motion?.slideDropX ?? 0) * placing, !!motion);
+      const lift = frame.plc.gantryY + ((motion?.slideY ?? 0) * pick + (motion?.slideDropY ?? 0) * placing) * descent;
+      gantry.setY(hold ? slide.raisedY : lift);
+      gantry.setOpening(hold ? .12 : frame.plc.gantryOpening, this.compactLayout ? .0323 : 0);
     }
     if (camera instanceof VisionCamera) camera.setFlash(frame.captures.some(shot => shot.at !== null && t >= shot.at && t - shot.at < 0.25));
     if (glue instanceof Dispenser) {
@@ -1690,18 +1861,23 @@ export class Runtime {
       glue.setNeedleExtension(align * retract);
     }
     if (uv instanceof Conveyor) {
+      const nominalTravel = frame.plc.beltTravel;
+      const uvTravel = motion
+        ? motion.uvEntry.distanceTo(motion.uvDwell) * clamp(nominalTravel / uvApproachDistance) +
+          motion.uvDwell.distanceTo(motion.uvExit) * clamp((nominalTravel - uvApproachDistance) / uvExitDistance)
+        : nominalTravel;
       uv.setActive(frame.plc.uvLampOn);
-      uv.setTravel(this.compactLayout ? -frame.plc.beltTravel : frame.plc.beltTravel);
-      uv.setGuideOpening(t >= schedule.uvMove && t < schedule.uvEnd ? .85 : 0);
-      uv.setInfrared(t >= schedule.uvEnd - .4 && t < schedule.gantryGrasp);
+      uv.setTravel(this.compactLayout ? -uvTravel : uvTravel);
+      uv.setGuideOpening(decision === "ok" && t >= schedule.uvMove && t < schedule.uvEnd ? .85 : 0);
+      uv.setInfrared(decision === "ok" && t >= schedule.uvEnd && t < schedule.gantryGrasp);
     }
     if (belt instanceof Conveyor) {
-      belt.setTravel(infeedTravel);
-      belt.setGuideOpening(t < schedule.robotGrasp + .8 ? .85 : 0);
-      belt.setInfrared(frame.plc.infrared ?? (t >= schedule.infrared && t < schedule.robotGrasp));
+      belt.setTravel(motion ? motion.infeed.distanceTo(motion.pickup) * clamp(infeedTravel / infeedDistance) : infeedTravel);
+      belt.setGuideOpening(t < schedule.infrared ? .85 : 0);
+      belt.setInfrared(t >= schedule.infrared && t < schedule.robotGrasp);
     }
     if (pcb?.group.parent) {
-      this.applyWorkpiece(pcb, pcb.group.parent, frame, infeedTravel, robot, gantry, motion);
+      this.applyWorkpiece(pcb, pcb.group.parent, frame, infeedTravel, decision, robot, gantry, motion);
       pcb.pcb?.coat(frame.plc.glueProgress, gap);
     }
     if (glue instanceof Dispenser) {
@@ -1710,77 +1886,118 @@ export class Runtime {
     }
   }
 
+  private simulatedInspection(frame: SimulationFrame): InspectionDecision | null {
+    if (frame.plc.io?.[PROCESS.visionSignals.done] !== undefined) return inspectionFromIo(frame.plc.io);
+    const result = frame.captures.find(capture => capture.captureSeq === 2 && capture.at !== null &&
+      frame.elapsed >= capture.at)?.result;
+    return result === "ok" || result === "ng" ? result : null;
+  }
+
   private applyWorkpiece(pcb: Drawn, parent: Object3D, frame: SimulationFrame, infeedTravel: number,
+    decision: InspectionDecision | null,
     robot: Action | undefined, gantry: Action | undefined, motion?: WorkpieceMotion) {
     const t = frame.elapsed;
     const points = this.compactLayout ? workpiece : PROCESS.legacyWorkpiece;
+    const waste = this.waste;
+    const finished = this.finishedBox?.slots[0];
+    const board = pcb.group;
+    board.visible = pcb.instance.visible;
     const position = this.position;
+    const robotReleased = t >= schedule.robotRelease && frame.abb.opening >= .65;
+    const gantryReleased = Boolean(finished) && t >= schedule.gantryRelease && frame.plc.gantryOpening >= .65;
+    if (robotReleased && decision === "ng" && waste) {
+      board.position.copy(waste.position);
+      board.quaternion.copy(waste.rotation);
+      return;
+    }
+    if (decision === "ok" && gantryReleased && finished) {
+      board.position.copy(finished.position);
+      board.quaternion.copy(finished.rotation);
+      return;
+    }
+
     this.boardRotation.identity();
-    if (t >= schedule.robotGrasp && t < schedule.robotRelease && robot instanceof Robot) {
-      (robot.workpieceGrip ?? robot.tcp).getWorldPosition(position);
+    if (t >= schedule.robotGrasp && (!robotReleased || !decision || (decision === "ng" && !waste)) &&
+        robot instanceof Robot) {
       const direction = robot.tcp.getWorldDirection(this.boardDirection);
       direction.y = 0;
       direction.normalize();
+      (robot.workpieceGrip ?? robot.tcp).getWorldPosition(position);
       if (!robot.workpieceGrip) position.addScaledVector(direction, PROCESS.robotGripOffset);
       parent.worldToLocal(position);
-      this.boardRotation.setFromAxisAngle(verticalAxis, Math.atan2(direction.x, direction.z));
-      this.boardRotation.premultiply(parent.getWorldQuaternion(this.parentRotation).invert());
-    } else if (t >= schedule.gantryGrasp && t < schedule.gantryRelease && gantry instanceof Gantry && gantry.grip) {
+      this.followRobotWithBoard(board, parent, robot, position);
+      return;
+    }
+    if (decision === "ok" && t >= schedule.gantryGrasp && !gantryReleased && gantry instanceof Gantry && gantry.grip) {
       parent.worldToLocal(gantry.grip.getWorldPosition(position));
+      if (motion) this.boardRotation.setFromAxisAngle(verticalAxis, motion.beltYaw);
+    } else if (t < schedule.robotGrasp || !robotReleased || !decision) {
+      const progress = clamp(infeedTravel / infeedDistance);
+      if (motion) {
+        position.lerpVectors(motion.infeed, motion.pickup, progress);
+        this.boardRotation.setFromAxisAngle(verticalAxis, motion.infeedYaw);
+      } else {
+        position.fromArray(points.infeed).lerp(this.temp.fromArray(points.infrared), progress);
+        if (this.compactLayout) this.boardRotation.setFromAxisAngle(verticalAxis, boardYaw(workpiece.infrared));
+      }
     } else {
       const travel = frame.plc.beltTravel;
-      if (motion && t < schedule.robotRelease) {
-        position.lerpVectors(motion.infeed, motion.pickup, clamp(infeedTravel / infeedDistance));
-        this.boardRotation.setFromAxisAngle(verticalAxis, motion.infeedYaw);
-      } else if (motion && t < schedule.gantryRelease) {
-        const approach = clamp(travel / uvApproachDistance);
+      const approach = clamp(travel / uvApproachDistance);
+      const exit = clamp((travel - uvApproachDistance) / uvExitDistance);
+      if (motion) {
         if (travel < uvApproachDistance) position.lerpVectors(motion.uvEntry, motion.uvDwell, approach);
-        else position.lerpVectors(motion.uvDwell, motion.uvExit, clamp((travel - uvApproachDistance) / uvExitDistance));
+        else position.lerpVectors(motion.uvDwell, motion.uvExit, exit);
         this.boardRotation.setFromAxisAngle(verticalAxis, lerp(motion.deliveryYaw, motion.beltYaw, approach));
-      } else if (t < schedule.robotRelease) {
-        position.fromArray(points.infeed).lerp(this.temp.fromArray(points.infrared), clamp(infeedTravel / infeedDistance));
-        if (this.compactLayout) this.boardRotation.setFromAxisAngle(verticalAxis, boardYaw(workpiece.infrared));
-      } else if (t >= schedule.gantryRelease) {
-        position.fromArray(points.outfeed);
       } else if (travel >= uvApproachDistance) {
-        position.fromArray(points.uvDwell).lerp(this.temp.fromArray(points.gantryIn), clamp((travel - uvApproachDistance) / uvExitDistance));
+        position.fromArray(points.uvDwell).lerp(this.temp.fromArray(points.gantryIn), exit);
       } else {
-        const amount = clamp(travel / uvApproachDistance);
-        position.fromArray(points.uvIn).lerp(this.temp.fromArray(points.uvDwell), amount);
-        if (this.compactLayout) this.boardRotation.setFromAxisAngle(verticalAxis, uvDeliveryYaw * (1 - amount));
+        position.fromArray(points.uvIn).lerp(this.temp.fromArray(points.uvDwell), approach);
+        if (this.compactLayout) this.boardRotation.setFromAxisAngle(verticalAxis, uvDeliveryYaw * (1 - approach));
       }
-      const reference = this.compactLayout ? points.infeed : points.fixture;
-      // Imported preset copies may still use the original PCB origin.
-      const originalPreset = this.compactLayout && pcb.instance.id === "pcb-01" &&
-        pcb.instance.position.every((value, index) => value === workpiece.fixture[index]);
-      if (!motion && !originalPreset) position.add(this.temp.fromArray(pcb.instance.position)).sub(this.temp.fromArray(reference));
     }
-    pcb.group.position.copy(position);
-    if (motion) pcb.group.quaternion.copy(this.boardRotation);
-    else pcb.group.quaternion.fromArray(pcb.instance.rotation).premultiply(this.boardRotation);
+    const reference = this.compactLayout ? points.infeed : points.fixture;
+    // Imported preset copies may still use the original PCB origin.
+    const originalPreset = this.compactLayout && pcb.instance.id === "pcb-01" &&
+      pcb.instance.position.every((value, index) => value === workpiece.fixture[index]);
+    if (!motion && !originalPreset && t < schedule.gantryGrasp) {
+      position.add(this.temp.fromArray(pcb.instance.position)).sub(this.temp.fromArray(reference));
+    }
+    board.position.copy(position);
+    if (motion) board.quaternion.copy(this.boardRotation);
+    else board.quaternion.fromArray(pcb.instance.rotation).premultiply(this.boardRotation);
   }
 
   private setRobotPose(robot: Robot, frame: Frame) {
     robot.setJointAngles(frame.abb.joints, frame.source === "live" ? "controller" : "model");
-    if (frame.source === "simulation") this.workpieceMotion?.aim(frame);
+    if (frame.source === "simulation") {
+      this.workpieceMotion?.aim(frame, this.simulatedInspection(frame), this.waste);
+    }
+  }
+
+  private drawStageTrace(robot?: Robot) {
+    if (!this.stageTraceDirty) return;
+    this.count = 0;
+    this.lastPoint.set(Infinity, Infinity, Infinity);
+    for (const point of this.stageTracePoints) this.appendPoint(this.position.fromArray(point.tcpM), 2.5e-7);
+    const lastArchived = this.stageTracePoints.at(-1)?.at ?? -1;
+    for (const sample of this.stageSamples) {
+      if (sample.source === "live") {
+        if (sample.abb.tcpValid === false || sample.elapsed <= lastArchived) continue;
+        this.position.fromArray(sample.abb.tcpM);
+      } else if (robot) {
+        this.setRobotPose(robot, sample);
+        robot.tcp.getWorldPosition(this.position);
+      } else continue;
+      this.appendPoint(this.position, 2.5e-7);
+    }
+    this.path.geometry.setDrawRange(0, this.count);
+    this.path.geometry.getAttribute("position").needsUpdate = true;
+    this.stageTraceDirty = false;
   }
 
   private trace(frame: Frame, robot: Robot) {
     if (this.framing === "trace") {
-      if (!this.stageTraceDirty) return;
-      this.count = 0;
-      this.lastPoint.set(Infinity, Infinity, Infinity);
-      for (const sample of this.stageSamples) {
-        if (sample.source === "live") this.position.fromArray(sample.abb.tcpM);
-        else {
-          this.setRobotPose(robot, sample);
-          robot.tcp.getWorldPosition(this.position);
-        }
-        this.appendPoint(this.position, 0.000004);
-      }
-      this.path.geometry.setDrawRange(0, this.count);
-      this.path.geometry.getAttribute("position").needsUpdate = true;
-      this.stageTraceDirty = false;
+      this.drawStageTrace(robot);
       return;
     }
     const history = frame.source === "simulation" && this.history?.cycleId === frame.cycleId ? this.history : null;
@@ -1863,10 +2080,20 @@ export class Runtime {
     if (paced60 && time + 1 < this.nextMonitorDrawAt) return;
     if (!paced60 && this.softwareRendering && time - this.lastDrawAt < 42) return;
     const frame = this.read();
+    if (trace && !frame) this.drawStageTrace();
+    const monitoring = monitor && frame?.source !== "simulation";
+    const debug = monitoring && Boolean(this.handlers.readBlueprint?.()?.ioDebugEnabled);
+    const debugChanged = monitoring && debug !== this.showingIoDebug;
+    if (debugChanged) {
+      this.showingIoDebug = debug;
+      this.finishedBox?.clear();
+      this.wasteTray?.clear();
+      this.restorePose(!debug);
+    }
     if (frame) {
       const sourceChanged = frame.source !== this.last?.source;
       if (sourceChanged && this.last) this.restorePose();
-      if (sourceChanged || frame.elapsed !== this.lastTime || frame.cycleId !== this.last?.cycleId ||
+      if (debugChanged || sourceChanged || frame.elapsed !== this.lastTime || frame.cycleId !== this.last?.cycleId ||
           (frame.source === "live" && frame.sequence !== this.last?.sequence)) this.apply(frame);
     } else if (this.last) {
       const preserveGantryFeedback = monitor && !this.history && this.last.source === "live";
@@ -1874,11 +2101,9 @@ export class Runtime {
       this.lastTime = -1;
       this.traceKey = "";
       this.path.geometry.setDrawRange(0, 0);
-      this.restorePose(preserveGantryFeedback);
+      if (!preserveGantryFeedback) this.restorePose();
       this.updateMonitorStage(null);
     }
-    const monitoring = monitor && frame?.source !== "simulation";
-    const debug = monitoring && Boolean(this.handlers.readBlueprint?.()?.ioDebugEnabled);
     let gantryPose: GantryPose | undefined;
     if (monitoring && !debug) {
       const registers = this.history
@@ -1886,16 +2111,17 @@ export class Runtime {
         : this.handlers.readPlcRegisters?.();
       gantryPose = this.gantryFollower.update(registers, time, Boolean(this.history) || this.reducedMotion.matches);
     } else this.releaseGantryFeedback();
-    let monitorIo = false;
-    if (monitoring) {
-      const points = this.handlers.readIo();
-      const infeed = readInfeedSignals(debug ? null : this.handlers.readPlcIo?.(), points, debug);
-      monitorIo = !this.applyMonitorBlueprint(time, gantryPose, debug ? undefined : infeed);
-      if (monitorIo) this.applyMonitorIo(time, frame ? frame.abb.opening : this.handlers.readAbbLive?.()?.opening, debug, points, infeed);
-    }
-    if (monitorIo && !frame) this.applyLiveAbb(time);
-    else if (this.abbLiveActive) this.clearLiveAbbTracking();
-    if (monitorIo && gantryPose) this.applyGantryFeedback(gantryPose, time);
+    const real = frame?.source === "live" ? frame : null;
+    const points = monitoring ? this.handlers.readIo() : undefined;
+    if (monitoring && !this.applyMonitorBlueprint(time, points)) {
+      const abb = debug ? null : real?.abb ?? this.handlers.readAbbLive?.() ?? null;
+      if (!real && !debug) this.applyLiveAbb(time);
+      else if (this.abbLiveActive) this.clearLiveAbbTracking();
+      if (gantryPose) this.applyGantryFeedback(gantryPose, time);
+      const automatic = !debug && (this.history ? Boolean(real) : Boolean(this.handlers.readAutomaticActive?.()));
+      this.applyMonitorIo(time, debug ? null : real, abb, debug, automatic, points,
+        debug ? null : real?.plc.io ?? this.handlers.readPlcIo?.() ?? null);
+    } else if (this.abbLiveActive) this.clearLiveAbbTracking();
     if (this.viewTransition) {
       const { start, duration } = this.viewTransition;
       this.applyViewTransition(this.reducedMotion.matches ? 1 : clamp((time - start) / duration));
@@ -1988,7 +2214,7 @@ export class Runtime {
     if (!id || !entry) return;
     const object = entry.group;
     const anchor = this.bundle?.document.anchors.find(a => a.id === entry.instance.anchorId);
-    if (this.snap && this.tool === "translate" && anchor?.ownerId === entry.instance.parentId) {
+    if (this.snap && this.tool === "translate" && entry.asset.kind !== "pcb" && anchor?.ownerId === entry.instance.parentId) {
       object.position.y = anchor.position[1];
     }
     const valid = object.scale.toArray().map(n => Math.min(100, Math.max(0.005, n))) as Vec3;

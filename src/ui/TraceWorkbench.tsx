@@ -35,6 +35,7 @@ interface Props {
   frame: Frame | null;
   stage: number;
   samples: readonly Frame[];
+  archivedPoints: number;
   reviewing: boolean;
   following: boolean;
   recordId: string | null;
@@ -313,6 +314,10 @@ export function TraceWorkbench(props: Props) {
               </SelectContent>
             </Select>
           </div>
+          <p className="trace-history-message">
+            {props.archivedPoints ? `已载入 ${props.archivedPoints} 个归档轨迹点` :
+              samples.length ? `当前 ${samples.length} 个遥测样本` : "当前工序暂无轨迹点"}
+          </p>
           {!reviewing && !following && (
             <Button
               className="trace-follow"

@@ -1,13 +1,33 @@
 import {
-  Box3, BoxGeometry, BufferGeometry, CanvasTexture, Color, CylinderGeometry, DoubleSide, Float32BufferAttribute, Group, MathUtils, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D, PointLight,
+  Box3, BoxGeometry, BufferGeometry, CanvasTexture, Color, CylinderGeometry, DoubleSide, Float32BufferAttribute, Group, MathUtils, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D, PointLight,
   Quaternion, RepeatWrapping, SphereGeometry, SpotLight, SRGBColorSpace, Texture, TorusGeometry, Vector3, type Material,
 } from "three";
-import { clamp, PROCESS, type JointAngles } from "../sim/types";
+import { clamp, PROCESS, type JointAngles, type Vec3 } from "../sim/types";
 
 type Bindings = Record<string, string>;
+export type WristTool = { model: Group; bindings: Bindings };
 const Y = new Vector3(0, 1, 0);
 const spin = new Quaternion();
 const at = (root: Object3D, bindings: Bindings, role: string) => root.getObjectByName(bindings[role] ?? "");
+
+function metalBlock(geometry: BoxGeometry, material: Material | Material[], center: Vec3, size: Vec3) {
+  const mesh = new Mesh(geometry, material);
+  mesh.position.fromArray(center);
+  mesh.scale.fromArray(size);
+  mesh.castShadow = mesh.receiveShadow = true;
+  return mesh;
+}
+
+function partMaterials(model: Object3D) {
+  const materials = new Map<string, Material>();
+  model.traverse(part => {
+    if (!(part instanceof Mesh)) return;
+    for (const material of Array.isArray(part.material) ? part.material : [part.material]) {
+      if (material.name) materials.set(material.name, material);
+    }
+  });
+  return materials;
+}
 
 function restPosition(object: Object3D | undefined) {
   const rest = object?.position.clone();
@@ -39,37 +59,40 @@ export class Robot {
   readonly tcp = new Object3D();
   private readonly toolMount?: { node: Object3D; authored: Quaternion; installed: Quaternion };
   private joints: Array<(radians: number) => void>;
-  private left: ReturnType<typeof restPosition>;
-  private right: ReturnType<typeof restPosition>;
-  private readonly fingers: Group[] = [];
-  private readonly toolMaterial = new MeshStandardMaterial({ color: "#545f69", metalness: .58, roughness: .4 });
+  private readonly moveJaws: (opening: number) => void;
+  private readonly toolMaterial?: MeshStandardMaterial;
+  private readonly adapterGeometry?: BoxGeometry;
   readonly workpieceGrip: Object3D | undefined;
+  readonly jawBindings?: Bindings;
   private readonly target = new Vector3();
   private currentAngles: JointAngles = [0, 0, 0, 0, 0, 0];
 
-  constructor(root: Object3D, bindings: Bindings, useBoardGripper = false) {
+  constructor(root: Object3D, bindings: Bindings, replacement?: WristTool) {
     this.joints = Array.from({ length: 6 }, (_, i) => {
       const joint = at(root, bindings, "j" + (i + 1));
       const fallback = [[0, 0, 1], [0, 1, 0], [0, 1, 0], [1, 0, 0], [0, 1, 0], [1, 0, 0]][i];
       const axis = new Vector3().fromArray(joint?.userData.joint_axis_local ?? fallback).normalize();
       return restRotation(joint, axis);
     });
-    this.left = restPosition(at(root, bindings, "left"));
-    this.right = restPosition(at(root, bindings, "right"));
+    const left = restPosition(at(root, bindings, "left"));
+    const right = restPosition(at(root, bindings, "right"));
+    this.moveJaws = opening => { left(opening * .020); right(-opening * .020); };
     const grip = root.getObjectByName(bindings.tcp ?? "Gripper_TCP");
     const tool = grip ?? at(root, bindings, "tool") ?? root;
     if (!grip) this.tcp.position.z = 0.105;
     tool.add(this.tcp);
     const mount = grip?.parent;
     const stockGripper = mount?.name === "Gripper_Base" && mount.parent === at(root, bindings, "tool") &&
-      root.getObjectByName("ABB_IRB120_ROOT")?.userData.robot_model === "ABB IRB120-3/0.6" &&
+      root.getObjectByName("Robot_IRB120_Root")?.userData.robot_model === "IRB120-3/0.6" &&
       mount.userData.geometry_status === "illustrative, not measured CAD";
-    if (useBoardGripper && grip && stockGripper) {
-      const left = at(root, bindings, "left");
-      const right = at(root, bindings, "right");
-      if (left) left.visible = false;
-      if (right) right.visible = false;
-
+    if (replacement && grip && stockGripper) {
+      const model = replacement.model.clone(true);
+      const jawLeft = at(model, replacement.bindings, "left");
+      const jawRight = at(model, replacement.bindings, "right");
+      if (!jawLeft || !jawRight) throw new Error("机器人夹爪模型缺少左右滑爪节点");
+      this.jawBindings = { left: jawLeft.name, right: jawRight.name };
+      // Keep the original flange and TCP frames for telemetry, but remove all stock tool geometry.
+      for (const child of [...mount.children]) if (child !== grip) mount.remove(child);
       const gripper = new Group();
       gripper.name = "PCB 外缘夹具";
       gripper.rotation.z = Math.PI / 2;
@@ -80,26 +103,49 @@ export class Robot {
       contact.position.set(0, -PROCESS.robotGripDrop, PROCESS.robotGripOffset);
       gripper.add(contact);
       this.workpieceGrip = contact;
-      const block = (parent: Group, x: number, y: number, z: number, w: number, h: number, d: number) => {
-        const part = new Mesh(new BoxGeometry(w, h, d), this.toolMaterial);
-        part.position.set(x, y, z);
-        part.name = "PCB 夹具";
+      // With J5 level, the tool's mounting plate is horizontal and the fingers hang below it.
+      // Seat the underside of the rear plate on the wrist adapter and keep the taught PCB pickup.
+      const underside = new Vector3(-.36, .3333, 0);
+      const pad = new Vector3(.426, .05, 0);
+      const flange = new Vector3(0, 0, -grip.position.z * PROCESS.robotBase.scale);
+      const seat = flange.clone();
+      seat.z += .028;
+      const padZ = contact.position.z - PROCESS.workpieceSize[2] / 2 + .004;
+      const scale = (padZ - seat.z) / (pad.x - underside.x);
+      seat.y = contact.position.y + (underside.y - pad.y) * scale;
+      const fit = new Group();
+      fit.rotation.y = -Math.PI / 2;
+      fit.scale.setScalar(scale);
+      fit.position.copy(seat).sub(underside.multiplyScalar(scale).applyQuaternion(fit.quaternion));
+      fit.add(model);
+      gripper.add(fit);
+      const steel = new MeshStandardMaterial({ color: "#a1aab2", metalness: .65, roughness: .38 });
+      this.toolMaterial = steel;
+      const adapter = new Group();
+      adapter.name = "Wrist_Adapter";
+      adapter.position.copy(flange);
+      const geometry = this.adapterGeometry = new BoxGeometry();
+      const finishes = partMaterials(model);
+      const backplate = metalBlock(geometry, finishes.get("Wrist_Fasteners") ?? steel, [0, 0, .003], [.042, .034, .006]);
+      const deck = metalBlock(geometry, finishes.get("Wrist_Anodized_Base") ?? steel, [0, seat.y - .003, .021], [.046, .006, .042]);
+      backplate.name = "Wrist_Adapter_Flange";
+      deck.name = "Wrist_Adapter_Seat";
+      adapter.add(backplate, deck);
+      gripper.add(adapter);
+      model.traverse(part => {
+        if (!(part instanceof Mesh)) return;
         part.castShadow = part.receiveShadow = true;
-        parent.add(part);
+        if (!Array.isArray(part.material) && !part.material.name && !part.material.map) part.material = steel;
+      });
+      const moveLeft = restPosition(jawLeft), moveRight = restPosition(jawRight);
+      // The supplied Z-axis jaws are authored open, with their opposing pad faces at ±0.086.
+      const stroke = Math.max(0, .086 - PROCESS.workpieceSize[1] / (2 * scale));
+      this.moveJaws = opening => {
+        const closed = 1 - MathUtils.clamp((opening - PROCESS.robotClosedOpening) / (1 - PROCESS.robotClosedOpening), 0, 1);
+        moveLeft(0, 0, stroke * closed);
+        moveRight(0, 0, -stroke * closed);
       };
-      block(contact, 0, .054, -.087, .036, .021, .047);
-      block(contact, 0, .040, -.074, .146, .014, .016);
-      for (const side of [-1, 1]) {
-        const finger = new Group();
-        finger.position.x = side * .0831;
-        block(finger, 0, .0205, -.042, .006, .046, .019);
-        block(finger, 0, .04, -.058, .008, .012, .041);
-        block(finger, -side * .023, .04, -.074, .052, .010, .012);
-        contact.add(finger);
-        this.fingers.push(finger);
-      }
-      // At the taught Home position the real jaws are aligned with the editor's jaw line.
-      // Project that line into the Home tool's XY plane to solve only the mounting roll about +Z.
+      // Keep the controller's taught Home roll aligned with the neutral jaw line.
       const orientation = new Quaternion();
       const jawLine = new Vector3(1, 0, 0).applyQuaternion(gripper.getWorldQuaternion(orientation));
       this.setJointAngles(PROCESS.robotHomeJointsDeg as JointAngles);
@@ -141,45 +187,160 @@ export class Robot {
     ]);
   }
 
+  levelWorkpieceAngles(target: Vector3, direction: Vector3, mount: Object3D, pitch = 0): JointAngles | undefined {
+    const local = mount.worldToLocal(this.target.copy(target));
+    const heading = direction.clone().applyQuaternion(mount.getWorldQuaternion(new Quaternion()).invert());
+    heading.y = 0;
+    heading.normalize();
+    const scale = PROCESS.robotBase.scale;
+    // The first three joints reach J5. The remaining three orient the tool.
+    const wrist = .2055 + PROCESS.robotGripOffset / scale;
+    const drop = PROCESS.robotGripDrop / scale;
+    const forwardOffset = wrist * Math.cos(pitch) + drop * Math.sin(pitch);
+    const verticalOffset = wrist * Math.sin(pitch) - drop * Math.cos(pitch);
+    const x = local.x - forwardOffset * heading.x, z = local.z - forwardOffset * heading.z;
+    const rise = local.y - verticalOffset - .29;
+    const reach = Math.hypot(x, z), upper = .27, forearm = Math.hypot(.302, .07);
+    const cosine = (reach ** 2 + rise ** 2 - upper ** 2 - forearm ** 2) / (2 * upper * forearm);
+    if (Math.abs(cosine) > 1) return;
+    const bend = Math.acos(cosine);
+    const j1 = -Math.atan2(z, x);
+    const j2 = Math.atan2(reach, rise) - Math.atan2(forearm * Math.sin(bend), upper + forearm * Math.cos(bend));
+    const j3 = bend - Math.atan2(.302, .07);
+    const arm = j2 + j3, yaw = -Math.atan2(heading.z, heading.x) - j1;
+    // Decompose the tool orientation into the wrist's intrinsic X–Y–X rotations.
+    const rotation = new Matrix4().makeRotationY(-arm);
+    const axisRotation = new Matrix4();
+    rotation.multiply(axisRotation.makeRotationZ(yaw)).multiply(axisRotation.makeRotationY(-pitch));
+    const m = rotation.elements;
+    const j5 = -Math.acos(clamp(m[0], -1, 1));
+    const s5 = Math.sin(j5);
+    const j4 = Math.abs(s5) < 1e-6 ? 0 : Math.atan2(m[1] / s5, -m[2] / s5);
+    const j6 = Math.abs(s5) < 1e-6 ? 0 : Math.atan2(m[4] / s5, m[8] / s5);
+    return [j1, j2, j3, j4, j5, j6].map(MathUtils.radToDeg) as JointAngles;
+  }
+
   setOpening(ratio: number) {
-    const travel = MathUtils.clamp(ratio, 0, 1) * 0.020;
-    this.left(travel);
-    this.right(-travel);
-    const halfWidth = PROCESS.workpieceSize[0] / 2;
-    const clearance = Math.max(0, ratio - PROCESS.robotClosedOpening) * .016;
-    this.fingers.forEach((finger, i) => {
-      finger.position.x = (i ? 1 : -1) * (halfWidth + .0031 + clearance);
-    });
+    this.moveJaws(MathUtils.clamp(ratio, 0, 1));
   }
 
   dispose() {
-    this.workpieceGrip?.traverse(part => { if (part instanceof Mesh) part.geometry.dispose(); });
-    this.toolMaterial.dispose();
+    this.adapterGeometry?.dispose();
+    this.toolMaterial?.dispose();
   }
 }
 
 export class Gantry {
   readonly grip: Object3D | undefined;
+  readonly defaultOpening: number;
   private x = 0;
   private y = 0;
-  private slideX: ReturnType<typeof restPosition>;
-  private slideY: ReturnType<typeof restPosition>;
-  private left: ReturnType<typeof restPosition>;
-  private right: ReturnType<typeof restPosition>;
-  private chainMin: ReturnType<typeof morphTarget>;
-  private chainMax: ReturnType<typeof morphTarget>;
-  private hoses: ReturnType<typeof morphTarget>;
+  private readonly slideX: (distance: number) => void;
+  private readonly slideY: (distance: number) => void;
+  private readonly moveJaws: (opening: number, offset: number) => void;
+  private readonly chainMin: ReturnType<typeof morphTarget>;
+  private readonly chainMax: ReturnType<typeof morphTarget>;
+  private readonly hoses: ReturnType<typeof morphTarget>;
+  private readonly guideGeometry?: BoxGeometry;
 
-  constructor(root: Object3D, bindings: Bindings) {
-    this.grip = at(root, bindings, "grip");
-    this.slideX = restPosition(at(root, bindings, "x"));
-    this.slideY = restPosition(at(root, bindings, "y"));
-    this.left = restPosition(at(root, bindings, "left"));
-    this.right = restPosition(at(root, bindings, "right"));
+  constructor(root: Object3D, bindings: Bindings, compact = false) {
     const chain = at(root, bindings, "chain");
     this.chainMin = morphTarget(chain, "horizontal_min");
     this.chainMax = morphTarget(chain, "horizontal_max");
     this.hoses = morphTarget(at(root, bindings, "hoses"), "vertical_max");
+
+    const carriage = at(root, bindings, "x");
+    const lift = at(root, bindings, "y");
+    const left = at(root, bindings, "left");
+    const right = at(root, bindings, "right");
+    const chassis = root.getObjectByName("Gantry_Root");
+    const machine = root.getObjectByName("Machine_Axes");
+    const fixed = root.getObjectByName("Fixed_Frame");
+    const rail = root.getObjectByName("Y_Rail");
+    const zRail = root.getObjectByName("Z_Rail");
+    if (chassis && machine?.parent === chassis && fixed && rail && carriage && lift && left && right &&
+        ((carriage.parent === machine && lift.parent === carriage && zRail?.parent === carriage && rail.parent === fixed) ||
+         (lift.parent === machine && carriage.parent === lift && rail.parent === lift))) {
+      const nativeAxes = lift.parent === carriage;
+      // Keep the footprint and set the frame as high as the robot at the workbench.
+      // Machine +Y runs along instance +X, machine +Z runs along instance +Y.
+      const alignment = new Group();
+      alignment.rotation.y = -Math.PI / 2;
+      alignment.add(machine);
+      const sourceBounds = new Box3().setFromObject(alignment, true);
+      const sourceSize = sourceBounds.getSize(new Vector3());
+      if (Math.min(sourceSize.x, sourceSize.y, sourceSize.z) <= 0) throw new Error("龙门架模型缺少有效尺寸");
+      const legacyMin = new Vector3(-.36282301, .000004, -.12565102);
+      const boundsMax = new Vector3(.39676499, .90, .12682809);
+      const scale = boundsMax.sub(legacyMin).divide(sourceSize);
+      alignment.scale.set(scale.z, scale.y, scale.x);
+      alignment.position.copy(legacyMin).sub(sourceBounds.min.multiply(scale));
+
+      // Older embedded rigs put the Y carriage and its beam on the lift.
+      if (!nativeAxes) {
+        machine.add(rail, carriage);
+        carriage.add(lift);
+      }
+      // Place the midpoint between the jaw tips at the original PCB attachment point.
+      let grip = lift.getObjectByName("grip_anchor");
+      if (!grip) {
+        grip = new Object3D();
+        grip.name = "grip_anchor";
+        grip.position.set(nativeAxes ? .155 : .121, .29767015, .261);
+        lift.add(grip);
+      }
+      const offset = new Vector3(-.102648, .145 - (compact ? PROCESS.gantry.gripperDrop : 0), .0952)
+        .sub(grip.getWorldPosition(new Vector3())).divide(scale);
+      carriage.position.y += offset.x;
+      carriage.position.x += offset.z;
+      lift.position.z += offset.y;
+
+      const railMesh = rail.getObjectByProperty("isMesh", true);
+      if (!nativeAxes && railMesh instanceof Mesh) {
+        const geometry = this.guideGeometry = new BoxGeometry();
+        const finishes = partMaterials(rail);
+        const extrusion = finishes.get("Gantry_Extrusion") ?? railMesh.material;
+        const carriageFinish = finishes.get("Gantry_Carriage") ?? railMesh.material;
+        const linearRail = finishes.get("Gantry_Linear_Rail") ?? railMesh.material;
+        const guide = new Group();
+        guide.name = "Z_Guide";
+        guide.position.y = grip.position.y;
+        guide.add(
+          metalBlock(geometry, extrusion, [.023, 0, .48], [.052, .060, .67]),
+          metalBlock(geometry, carriageFinish, [.059, 0, .514], [.054, .089, .093]),
+          metalBlock(geometry, linearRail, [.053, -.021, .48], [.011, .011, .635]),
+          metalBlock(geometry, linearRail, [.053, .021, .48], [.011, .011, .635]),
+        );
+        carriage.add(guide);
+      }
+      chassis.add(alignment);
+      this.grip = grip;
+      this.defaultOpening = 1;
+
+      const moveCarriage = restPosition(carriage), moveLift = restPosition(lift);
+      this.slideX = distance => moveCarriage(0, distance / scale.x);
+      this.slideY = distance => moveLift(0, 0, distance / scale.y);
+      const moveLeft = restPosition(left), moveRight = restPosition(right);
+      const stroke = .0135; // Authored travel per jaw in the replacement GLB's machine coordinates.
+      this.moveJaws = opening => {
+        // The existing simulation and I/O use .12 for closed and .9 for open.
+        const distance = (1 - clamp((opening - .12) / (.9 - .12))) * stroke;
+        moveLeft(0, distance);
+        moveRight(0, -distance);
+      };
+    } else {
+      this.grip = at(root, bindings, "grip");
+      this.defaultOpening = .5;
+      const moveCarriage = restPosition(carriage), moveLift = restPosition(lift);
+      this.slideX = distance => moveCarriage(distance);
+      this.slideY = distance => moveLift(0, distance);
+      const moveLeft = restPosition(left), moveRight = restPosition(right);
+      this.moveJaws = (opening, offset) => {
+        const travel = offset + (opening - .5) * .012;
+        moveLeft(-travel);
+        moveRight(travel);
+      };
+    }
   }
 
   setX(meters: number, calibrated = false) {
@@ -196,15 +357,17 @@ export class Gantry {
     const y = MathUtils.clamp(meters, -0.145, 0.15);
     if (y === this.y) return false;
     this.y = y;
-    this.slideY(0, y);
+    this.slideY(y);
     this.hoses(Math.max(0, y / 0.15));
     return true;
   }
 
   setOpening(ratio: number, offset = 0) {
-    const travel = offset + (MathUtils.clamp(ratio, 0, 1) - 0.5) * 0.012;
-    this.left(-travel);
-    this.right(travel);
+    this.moveJaws(MathUtils.clamp(ratio, 0, 1), offset);
+  }
+
+  dispose() {
+    this.guideGeometry?.dispose();
   }
 }
 
@@ -463,6 +626,7 @@ export class Conveyor {
   private readonly beltBox: Box3 | undefined;
   private infraredLocalX: number | undefined;
   private readonly lampCenter: Vector3 | undefined;
+  private readonly lampHousingEnd: number | undefined;
   private light: PointLight | undefined;
   private left: ReturnType<typeof restRotation>;
   private right: ReturnType<typeof restRotation>;
@@ -537,6 +701,11 @@ export class Conveyor {
     });
     if (driven && surface) this.addInfrared(root, surface);
 
+    const housing = root.getObjectByName(bindings.housing ?? "uv_lamp_housing");
+    if (housing) {
+      const bounds = new Box3().setFromObject(housing, true);
+      if (!bounds.isEmpty()) this.lampHousingEnd = bounds.applyMatrix4(root.matrixWorld.clone().invert()).max.x;
+    }
     const lamp = at(root, bindings, "lamp");
     if (lamp) {
       lamp.traverse(child => {
@@ -569,6 +738,16 @@ export class Conveyor {
 
   getLampCenter(target: Vector3) {
     return this.lampCenter ? this.root.localToWorld(target.copy(this.lampCenter)) : undefined;
+  }
+
+  getUvLoadingPoint(boardRadius: number, target: Vector3) {
+    if (!this.beltBox || this.lampHousingEnd === undefined) return;
+    this.root.updateWorldMatrix(true, false);
+    const scale = this.scaleProbe.setFromMatrixColumn(this.root.matrixWorld, 0).length();
+    const outsideHood = this.lampHousingEnd + (boardRadius + .012) / scale;
+    const beltEnd = this.beltBox.max.x - .01 / scale;
+    if (outsideHood > beltEnd) return;
+    return this.getBeltPoint(outsideHood, target);
   }
 
   private levelWorkingSurface(surface: Object3D) {
@@ -629,7 +808,8 @@ export class Conveyor {
     this.infraredLocalX = topPos.x;
 
     const topLed = new Mesh(new SphereGeometry(.010, 12, 8), lamp);
-    topLed.position.copy(topPos).add(new Vector3(0, .005, 0));
+    topLed.name = "红外传感器灯罩";
+    topLed.position.copy(topPos).add(new Vector3(0, this.ultraviolet ? .005 : .016, 0));
     const faceLed = new Mesh(new SphereGeometry(.007, 10, 8), lamp);
     faceLed.position.copy(facePos);
 
@@ -637,11 +817,18 @@ export class Conveyor {
       color: "#ffe066", transparent: true, opacity: .55, depthWrite: false, toneMapped: false,
     });
     const glow = new Group();
+    glow.name = "红外到料指示灯";
     const topHalo = new Mesh(new SphereGeometry(.020, 14, 10), haloMat);
     topHalo.position.copy(topLed.position);
     const faceHalo = new Mesh(new SphereGeometry(.015, 12, 8), haloMat);
     faceHalo.position.copy(faceLed.position);
     glow.add(topHalo, faceHalo);
+    if (!this.ultraviolet) {
+      const core = new MeshBasicMaterial({ color: "#fff2a4", toneMapped: false });
+      const cap = new Mesh(new SphereGeometry(.011, 14, 10), core);
+      cap.position.copy(topLed.position).y += .003;
+      glow.add(cap);
+    }
     this.sensorGlow = glow;
 
     const light = new PointLight("#ffc833", 0, .38, 2);
@@ -657,8 +844,13 @@ export class Conveyor {
     return this.infraredLocalX;
   }
 
-  get lampStopX() {
-    return this.lampCenter?.x;
+  alignInfraredTo(world: Vector3) {
+    if (!this.beltBox || this.infraredLocalX === undefined) return;
+    const scale = Math.max(.01, this.scaleProbe.setFromMatrixColumn(this.root.matrixWorld, 0).length());
+    const margin = PROCESS.workpieceSize[0] * .56 / scale;
+    const x = clamp(this.root.worldToLocal(this.localProbe.copy(world)).x, this.beltBox.min.x + margin, this.beltBox.max.x - margin);
+    if (this.sensor) this.sensor.position.x += x - this.infraredLocalX;
+    this.infraredLocalX = x;
   }
 
   setInfrared(detected: boolean) {
@@ -688,10 +880,10 @@ export class Conveyor {
     }
   }
 
-  advanceWorkpiece(pcbGroup: Object3D, meters: number, stops: readonly number[] = []) {
+  advanceWorkpiece(pcbGroup: Object3D, meters: number) {
     const box = this.beltBox;
     const parent = pcbGroup.parent;
-    if (!box || !parent) return { moved: false, stopped: false, atSensor: false };
+    if (!box || !parent) return { travel: 0, atSensor: false };
     this.root.updateMatrixWorld(true);
     pcbGroup.getWorldPosition(this.localProbe);
     this.root.worldToLocal(this.localProbe);
@@ -705,46 +897,26 @@ export class Conveyor {
       this.localProbe.x <= box.max.x + 0.04 &&
       this.localProbe.z >= box.min.z - 0.06 &&
       this.localProbe.z <= box.max.z + 0.06;
-    if (!onBelt) return { moved: false, stopped: false, atSensor: false };
+    if (!onBelt) return { travel: 0, atSensor: false };
 
     // Keep the PCB centered laterally on the conveyor track.
     if (this.beltSurface) this.localProbe.z = this.beltSurface.z;
 
     const minX = box.min.x + marginX;
     const maxX = box.max.x - marginX;
-    let stopped = false;
-    if (maxX > minX) {
-      const prevX = this.localProbe.x;
-      let nextX = prevX + meters / axisXScale;
-      const stepEps = 0.018 / axisXScale;
-      for (const rawStop of stops) {
-        const stopX = clamp(rawStop, minX, maxX);
-        if (meters > 0 && prevX <= stopX + stepEps && nextX >= stopX - stepEps) {
-          nextX = stopX;
-          stopped = true;
-          break;
-        }
-        if (meters < 0 && prevX >= stopX - stepEps && nextX <= stopX + stepEps) {
-          nextX = stopX;
-          stopped = true;
-          break;
-        }
-      }
-      if (!stopped) {
-        if (meters >= 0 && nextX > maxX) {
-          nextX = minX + ((nextX - maxX) % (maxX - minX));
-        } else if (meters < 0 && nextX < minX) {
-          nextX = maxX - ((minX - nextX) % (maxX - minX));
-        }
-      }
-      this.localProbe.x = nextX;
-    }
-    const atSensor = this.infraredLocalX !== undefined &&
-      Math.abs(this.localProbe.x - this.infraredLocalX) <= marginX * 1.15;
+    if (maxX <= minX || this.infraredLocalX === undefined) return { travel: 0, atSensor: false };
+    // At the UV loading end the PCB may extend over the roller while its center is supported.
+    const loading = this.ultraviolet && this.localProbe.x > maxX && this.localProbe.x <= box.max.x;
+    const previous = loading ? this.localProbe.x : clamp(this.localProbe.x, minX, maxX);
+    const stop = clamp(this.infraredLocalX, minX, maxX);
+    const remaining = stop - previous;
+    const travel = Math.sign(remaining) * Math.min(meters / axisXScale, Math.abs(remaining));
+    const atSensor = Math.abs(remaining - travel) < 1e-6;
+    this.localProbe.x = atSensor ? stop : previous + travel;
     this.root.localToWorld(this.localProbe);
     parent.worldToLocal(this.localProbe);
     pcbGroup.position.copy(this.localProbe);
-    return { moved: true, stopped, atSensor };
+    return { travel: travel * axisXScale, atSensor };
   }
 
   setGuideOpening(ratio: number) {

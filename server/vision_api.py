@@ -12,12 +12,17 @@ from threading import Lock
 from typing import Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from .vision import MAX_UPLOAD, SAMPLES, Evaluation, combined_overlay, evaluate, recipe
-from .vision_profiles import recipe_digest
+import numpy as np
+
+from .operation_archive import utc_stamp
+from .vision import (MAX_UPLOAD, SAMPLES, Evaluation, adjudicate, combined_overlay, evaluate, findings_for,
+                     image_from_bytes, image_quality, jpeg, measure_glue, recipe)
+from .vision_profiles import encoded_recipe, recipe_digest
+from .quality_announcement import announce_quality
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "/api/v1/vision"
@@ -240,24 +245,25 @@ async def read_upload(request: Request):
     return bytes(chunks)
 
 
-def previous_capture(connection, request_id, binding, digest):
+def previous_capture(connection, request_id, binding, digest, *, trigger=False):
     if not request_id:
         return None
     row = connection.execute("SELECT * FROM camera_requests WHERE request_id = ?", (request_id,)).fetchone()
     if not row:
         return None
-    if row["binding"] != binding or row["digest"] != digest:
+    if row["binding"] != binding or (not trigger and row["digest"] != digest):
         raise HTTPException(409, "本次拍照标识已用于另一张照片")
     return describe(connection, get_session(connection, row["session_id"]))
 
 
-def save_camera_capture(data: bytes, context=None, request_id=None, recorded=None):
+def save_camera_capture(data: bytes, context=None, request_id=None, recorded=None, *, trigger=False):
     config = recipe()
     context = context or {"mode": "standalone", "token": "standalone", "cycleId": None, "elapsed": None}
-    digest = hashlib.sha256(data).hexdigest() if request_id else None
+    digest = hashlib.sha256(data).hexdigest() if request_id and not trigger else "" if trigger else None
+    binding = "trigger:" + request_id if trigger else context["token"]
     if request_id:
         with database() as connection:
-            saved = previous_capture(connection, request_id, context["token"], digest)
+            saved = previous_capture(connection, request_id, binding, digest, trigger=trigger)
             if saved:
                 return saved
     evaluation = analyze(data, 2, config)
@@ -267,14 +273,14 @@ def save_camera_capture(data: bytes, context=None, request_id=None, recorded=Non
         evaluation.result["inspectionVisit"] = context["token"]
     with database() as connection:
         connection.execute("BEGIN IMMEDIATE")
-        saved = previous_capture(connection, request_id, context["token"], digest)
+        saved = previous_capture(connection, request_id, binding, digest, trigger=trigger)
         if saved:
             return saved
         identifier = insert_session(connection, "camera", context["cycleId"] or "", config)
         put_capture(connection, identifier, 2, evaluation, recorded)
         if request_id:
             connection.execute("INSERT INTO camera_requests VALUES (?, ?, ?, ?)",
-                               (request_id, context["token"], digest, identifier))
+                               (request_id, binding, digest, identifier))
         return describe(connection, get_session(connection, identifier))
 
 
@@ -312,21 +318,71 @@ def plc_handoff(request: Request):
 
 
 @router.post("/camera-capture", status_code=201)
-async def camera_capture(request: Request, binding: str | None = None, requestId: UUID | None = None):
+async def camera_capture(request: Request, background: BackgroundTasks, binding: str | None = None,
+                         requestId: UUID | None = None, triggerId: UUID | None = None):
     cell = request.app.state.workcell
     context = cell.capture_context()
     expected = binding or context["token"]
     recorded = utc_now()
     image = await read_upload(request)
-    request_id = str(requestId) if requestId else None
-    if context["mode"] == "unavailable" or expected != context["token"] or cell.capture_context()["token"] != expected:
+    trigger = str(triggerId) if triggerId else None
+    request_id = trigger or (str(requestId) if requestId else None)
+    valid = context.get("triggerId") == trigger if trigger else cell.capture_context()["token"] == expected
+    if context["mode"] == "unavailable" or expected != context["token"] or not valid:
         if request_id:
             with database() as connection:
-                saved = previous_capture(connection, request_id, expected, hashlib.sha256(image).hexdigest())
+                saved = previous_capture(connection, request_id, "trigger:" + trigger if trigger else expected,
+                                         None if trigger else hashlib.sha256(image).hexdigest(), trigger=bool(trigger))
                 if saved:
                     return saved
         raise HTTPException(409, context.get("reason", "拍照期间工件或工序已切换，请确认当前工件后重新拍照"))
-    return await run_in_threadpool(save_camera_capture, image, context, request_id, recorded)
+    saved = await run_in_threadpool(save_camera_capture, image, context, request_id, recorded, trigger=bool(trigger))
+    if cell.reserve_quality_announcement(saved["id"]):
+        background.add_task(announce_quality, cell, saved["id"], saved["workpiece"], saved["captures"][0],
+                            "live", context.get("traceStartMs"))
+    return saved
+
+
+@lru_cache(maxsize=2)
+def simulated_capture(verdict):
+    config = json.loads(encoded_recipe(None))
+    if verdict == "ng":
+        return evaluate(SAMPLES[2].read_bytes(), 2, config)
+    # The existing OK illustration has a fixed camera pose and a different board outline from U6.
+    data = (ROOT / "public/samples/pcb-glue-ok.jpg").read_bytes()
+    image = image_from_bytes(data)
+    outline = np.float32([(208, 121), (536, 121), (557, 146), (557, 326),
+                          (534, 350), (210, 350), (188, 330), (184, 150)])
+    config.update(minSaturation=45, minRedDifference=30)
+    glue, marked = measure_glue(image, outline, config)
+    status, reason, checks = adjudicate(glue, image_quality(image, outline, config), config)
+    return Evaluation({"sequence": 2, "status": status, "reason": reason, "located": True,
+                       "glue": glue, "findings": findings_for(glue, config), "checks": checks}, data, jpeg(marked))
+
+
+@router.get("/simulation-evidence/{verdict}/{kind}")
+def simulation_evidence(verdict: Literal["ok", "ng"], kind: Literal["image", "overlay"],
+                        combined: bool = False, detail: bool = False):
+    result = simulated_capture(verdict)
+    data = simulated_combined_overlay(verdict, detail) if combined and kind == "overlay" else getattr(result, kind)
+    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
+
+
+@lru_cache(maxsize=4)
+def simulated_combined_overlay(verdict, detail):
+    result = simulated_capture(verdict)
+    return combined_overlay(result.image, result.overlay, result.result.get("pose"), detail=detail)
+
+
+def announce_simulated_capture(cell, job):
+    verdict = job["decision"]
+    result = simulated_capture(verdict)
+    identifier = str(uuid4())
+    if cell.reserve_quality_announcement(identifier):
+        capture = {**result.result, "capturedAt": utc_stamp(job["capturedMs"]),
+                   "imageUrl": f"{BASE}/simulation-evidence/{verdict}/image",
+                   "overlayUrl": f"{BASE}/simulation-evidence/{verdict}/overlay"}
+        announce_quality(cell, identifier, job["board"], capture, "simulation")
 
 
 @router.post("/sessions/{identifier}/captures/{sequence}")
@@ -338,15 +394,21 @@ async def capture(identifier: str, sequence: int, request: Request):
 
 
 @router.get("/sessions/{identifier}/evidence/{sequence}/{kind}")
-def evidence(identifier: str, sequence: int, kind: Literal["image", "overlay"], combined: bool = False):
+def evidence(identifier: str, sequence: int, kind: Literal["image", "overlay"], combined: bool = False,
+             detail: bool = False):
+    row = capture_evidence(identifier, sequence)
+    data = row[kind]
+    if combined and kind == "overlay" and sequence == 2:
+        data = combined_overlay(row["image"], row["overlay"], json.loads(row["result"]).get("pose"), detail=detail)
+    media_type = "image/png" if data.startswith(b"\x89PNG") else "image/jpeg"
+    return Response(data, media_type=media_type, headers={"Cache-Control": "no-store"})
+
+
+def capture_evidence(identifier, sequence):
     with database() as connection:
         row = connection.execute("""
             SELECT image, overlay, result FROM captures WHERE session_id = ? AND sequence = ?
         """, (identifier, sequence)).fetchone()
     if row is None:
         raise HTTPException(404, "采图证据不存在")
-    data = row[kind]
-    if combined and kind == "overlay" and sequence == 2:
-        data = combined_overlay(row["image"], row["overlay"], json.loads(row["result"]).get("pose"))
-    media_type = "image/png" if data.startswith(b"\x89PNG") else "image/jpeg"
-    return Response(data, media_type=media_type, headers={"Cache-Control": "no-store"})
+    return row
