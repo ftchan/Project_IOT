@@ -252,8 +252,15 @@ function makeVisual(asset: Asset, source: Group, instance: Instance) {
   }
   if (asset.kind === "uv" && instance.id === "uv-01" && instance.parentId === DEFAULT_WORKBENCH_ID) {
     const conveyor = source.clone(true);
+    // Move the lamp housing, emitter, and guide pivots toward the gantry along the belt.
+    const gantryOffset = .074;
     const lamp = conveyor.getObjectByName("uv_lamp");
-    if (lamp) lamp.position.z -= .014995;
+    if (lamp) {
+      lamp.position.x -= gantryOffset;
+      lamp.position.z -= .014995;
+    }
+    const guides = conveyor.getObjectByName("guides");
+    if (guides) guides.position.x -= gantryOffset;
     const frame = conveyor.getObjectByName("conveyor_frame");
     if (frame?.parent) {
       // The merged frame has a bracket projecting into the PCB lane. Keep the base on the bench.
