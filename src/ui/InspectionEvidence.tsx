@@ -16,11 +16,14 @@ export function InspectionEvidenceCard({ evidence: event, analysis }: {
   evidence: InspectionEvidence;
   analysis?: string | null;
 }) {
-  const detailUrl = event.detailUrl ?? (event.pose && event.annotationUrl ? event.annotationUrl + "&detail=true" : undefined);
+  const outlineOnly = event.pose?.method === "outline";
+  const detailUrl = outlineOnly ? undefined : event.detailUrl
+    ?? (event.pose && event.annotationUrl ? event.annotationUrl + "&detail=true" : undefined);
   const [view, setView] = useState<"detail" | "overlay" | "raw">(detailUrl ? "detail" : "overlay");
+  const activeView = view === "detail" && !detailUrl ? "overlay" : view;
   const checks = event.checks ?? [];
   const quickChecks = ["coverage", "gap", "thick"].flatMap(key => checks.filter(check => check.key === key));
-  const photoSource = (view === "detail" ? detailUrl : view === "overlay" ? event.annotationUrl : undefined) ?? event.imageUrl;
+  const photoSource = (activeView === "detail" ? detailUrl : activeView === "overlay" ? event.annotationUrl : undefined) ?? event.imageUrl;
   const showAnnotation = photoSource !== event.imageUrl;
 
   return <div className="quality-evidence">
@@ -35,20 +38,22 @@ export function InspectionEvidenceCard({ evidence: event, analysis }: {
     <div className="quality-photo-image">
       <img src={photoSource} alt={event.cycleId + (showAnnotation ? " OpenCV 质检标注" : " 质检原图")} />
       {event.annotationUrl && <div role="group" aria-label="照片视图" className="quality-photo-views">
-        {detailUrl && <button type="button" className="assistant-float-btn" aria-pressed={view === "detail"}
+        {detailUrl && <button type="button" className="assistant-float-btn" aria-pressed={activeView === "detail"}
           onClick={() => setView("detail")}>局部</button>}
-        <button type="button" className="assistant-float-btn" aria-pressed={view === "overlay"}
+        <button type="button" className="assistant-float-btn" aria-pressed={activeView === "overlay"}
           onClick={() => setView("overlay")}>标注</button>
-        <button type="button" className="assistant-float-btn" aria-pressed={view === "raw"}
+        <button type="button" className="assistant-float-btn" aria-pressed={activeView === "raw"}
           onClick={() => setView("raw")}>原图</button>
       </div>}
     </div>
     {showAnnotation && event.located && <ul className="quality-photo-legend" aria-label="OpenCV 图例">
-      <li><i data-mark="target" />目标胶路</li>
-      <li><i data-mark="glue" />检出红胶</li>
-      <li><i data-mark="gap" />缺口 / 溢胶</li>
-      <li><i data-mark="width" />宽度异常</li>
-      <li><i data-mark="residue" />区外残胶</li>
+      {outlineOnly ? <li><i data-mark="board" />PCB 外框</li> : <>
+        <li><i data-mark="target" />目标胶路</li>
+        <li><i data-mark="glue" />检出红胶</li>
+        <li><i data-mark="gap" />缺口 / 溢胶</li>
+        <li><i data-mark="width" />宽度异常</li>
+        <li><i data-mark="residue" />区外残胶</li>
+      </>}
     </ul>}
     {quickChecks.length > 0 && <dl className="quality-photo-key-metrics">
       {quickChecks.map(check => <div key={check.key} data-state={check.state}>
@@ -68,7 +73,7 @@ export function InspectionEvidenceCard({ evidence: event, analysis }: {
       </table>
       {event.pose && <p>定位内点 {event.pose.inliers} · 匹配率 {event.pose.matchPct}% · 重投影误差 {event.pose.reprojectionPx} px</p>}
     </details>}
-    {!event.located && event.reason && <p className="quality-photo-caption">{event.reason}</p>}
+    {(!event.located || outlineOnly) && event.reason && <p className="quality-photo-caption">{event.reason}</p>}
     <p className="quality-photo-caption">
       {!analysis ? "正在生成播报…" : event.analysisSource === "deepseek" ? "DeepSeek 分析" : "本地分析"}
     </p>

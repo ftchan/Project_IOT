@@ -17,8 +17,9 @@ import { Button as LibraryButton } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { TabsList, TabsTrigger } from "@/components/ui/tabs";
 import robotArmIcon from "../assets/robot-arm.png";
-import { PLC_START_SIGNAL } from "../sim/types";
-import type { AbbLiveData, DeviceStatus, Result, WorkcellStatus } from "../sim/types";
+import { PLC_START_SIGNAL, PLC_STOP_SIGNAL } from "../sim/types";
+import { ROBOT_STATE_SIGNAL } from "../sim/workcellIo";
+import type { AbbLiveData, DeviceStatus, Result, WorkcellStatus, WorkpieceEnd } from "../sim/types";
 import type { Connection } from "../sim/useTelemetry";
 import { getEffectiveTheme, subscribeTheme, toggleTheme } from "./theme";
 
@@ -84,11 +85,13 @@ export function ViewportTools({
   onTrace,
   onReset,
   traceLabel = "TCP 轨迹",
+  children,
 }: {
   trace: boolean;
   onTrace(): void;
   onReset(): void;
   traceLabel?: string;
+  children?: ReactNode;
 }) {
   return (
     <Panel
@@ -108,6 +111,7 @@ export function ViewportTools({
         </span>
         <span>复位视角</span>
       </Button>
+      {children}
     </Panel>
   );
 }
@@ -224,6 +228,10 @@ export function abbOpModeInfo(opMode?: string | null): { label: string; code: st
   }
 }
 
+export function formatJointAngle(angle?: number) {
+  return angle === undefined ? "—" : (angle > 0 ? "+" : "") + angle.toFixed(1) + "°";
+}
+
 export function abbCtrlStateInfo(ctrlState?: string | null): { label: string; code: string; tone: "active" | "warn" | "standby" } {
   switch ((ctrlState ?? "").toLowerCase()) {
     case "motoron":
@@ -245,6 +253,12 @@ export function abbCtrlStateInfo(ctrlState?: string | null): { label: string; co
   }
 }
 
+export function workpieceEndLabel(end: WorkpieceEnd) {
+  if (end.status === "stopped") return "作业强制结束";
+  if (end.status === "completed") return "作业已结束";
+  return `PCB ${end.status.toUpperCase()} · 作业完成`;
+}
+
 export function liveOperationLabel(status: WorkcellStatus | null, abbLive?: AbbLiveData | null) {
   if (!status) return "等待工作站连接";
   if (status.ioDebugEnabled && status.blueprintRun?.state === "waiting") {
@@ -253,6 +267,14 @@ export function liveOperationLabel(status: WorkcellStatus | null, abbLive?: AbbL
   if (status.ioDebugEnabled && status.blueprintRun?.state === "running") return "作业蓝图模拟运行中";
   if (status.ioDebugEnabled && status.blueprintRun?.state === "paused") return "作业蓝图已暂停";
   if (status.ioDebugEnabled) return "I/O 调试中，真实设备采集已暂停";
+  if (status.liveStopped) return `PLC ${PLC_STOP_SIGNAL}=1，作业已停止`;
+  if ((status.liveEnd?.status === "ok" || status.liveEnd?.status === "ng") && !status.liveRunning) {
+    const value = status.liveEnd.status === "ok" ? 5 : 6;
+    return `${ROBOT_STATE_SIGNAL}=${value} · ${workpieceEndLabel(status.liveEnd)}，等待下一块进料`;
+  }
+  if (status.liveMode === "manual" && status.plc === "online") {
+    return status.liveRunning ? "手动作业进行中" : "手动模式，等待 PLC 工序信号";
+  }
   if (status.blueprintRun?.mode === "plc") {
     if (status.blueprintRun.state === "running") return "PLC 信号驱动蓝图作业中";
     if (status.blueprintRun.state === "paused" && status.blueprintRun.waitingFor) return status.blueprintRun.waitingFor;
@@ -299,15 +321,17 @@ export function Header({
         ? workcell.blueprintRun?.state === "waiting" ? `等待模拟 ${PLC_START_SIGNAL}` : "I/O 调试中"
         : workcell.blueprintRun?.mode === "plc" && workcell.blueprintRun.state === "running"
           ? "PLC 联动中"
-          : workcell.liveRunning
-            ? "真实作业中"
-            : workcell.robotMode === "manual"
-              ? "机器人手动模式"
-              : workcell.robotMode === "auto" && workcell.plc === "online"
-                ? workcell.liveStartLatched ? "等待 PLC 运行" : `等待 ${PLC_START_SIGNAL} 启动`
-              : workcell.abb === "online"
-                ? `机器人 ${abbMode.label}`
-                : "等待现场数据"
+          : workcell.liveStopped
+            ? "PLC 已停止"
+            : workcell.liveEnd && workcell.liveEnd.status !== "stopped"
+              ? workpieceEndLabel(workcell.liveEnd)
+              : workcell.liveRunning
+                ? workcell.liveMode === "manual" ? "手动作业中" : "真实作业中"
+                : workcell.liveMode === "manual" || workcell.robotMode === "manual"
+                  ? "手动模式"
+                  : workcell.robotMode === "auto" && workcell.plc === "online"
+                    ? workcell.liveStartLatched ? "等待 PLC 运行" : `等待 ${PLC_START_SIGNAL} 启动`
+                    : workcell.abb === "online" ? `机器人 ${abbMode.label}` : "等待现场数据"
     : connectionLabels[connection];
 
   useEffect(() => {

@@ -7,16 +7,32 @@ import logging
 from pathlib import Path
 import sqlite3
 from threading import Event, Lock, Thread
-from .operation import sample_timeout
+from .operation import PROCESS, sample_timeout, stop_signal
+from .workcell_io import WORKCELL_IO
 
 _schema_lock = Lock()
 _logger = logging.getLogger(__name__)
 _pending_limit = 8192
-_trace_period = 0.125
-_trace_spacing_um = 500
-_plc_edges = ("I0.0", "I0.2", "I0.3", "I1.3", "I1.4", "I2.0", "I2.1", "I2.2", "I1.7",
-              "I3.6", "Q1.5", "Q8.4", "Q8.6", "Q8.7", "M10.4", "M10.5", "M10.6", "M10.7", "M12.2")
+_abb_sample_period = 0.08
+_trace_spacing_um = 100
+_plc_edges = tuple(dict.fromkeys((
+    "I0.0", "I0.1", "I0.2", stop_signal, "I2.0", "I2.1", PROCESS["uvPlacementSignal"],
+    "M0.0", "M0.1", "M11.1", "M12.2",
+    *(address for binding in WORKCELL_IO["bindings"].values() for addresses in binding.values()
+      for address in addresses if not address.startswith("DO")),
+)))
+_gantry_positions = tuple(PROCESS["gantry"]["plcFeedback"][axis]["position"] for axis in ("y", "z"))
 _robot_edges = ("DO10_3", "DO10_4", "DO10_5")
+_cycle_end_table = """CREATE TABLE IF NOT EXISTS operation_cycle_ends (
+    cycle_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL CHECK(status IN ('ok','ng','stopped','completed')),
+    elapsed REAL NOT NULL,
+    observed_ms INTEGER NOT NULL
+) WITHOUT ROWID"""
+_upsert_cycle = """INSERT INTO operation_cycle_rollup VALUES (?, ?, ?)
+    ON CONFLICT(cycle_id) DO UPDATE SET elapsed=MAX(elapsed,excluded.elapsed),
+    observed_ms=MAX(observed_ms,excluded.observed_ms)"""
+_insert_cycle_end = "INSERT OR IGNORE INTO operation_cycle_ends VALUES (?, ?, ?, ?)"
 
 
 def utc_stamp(milliseconds):
@@ -119,6 +135,15 @@ def initialize(path):
                 turn_id TEXT PRIMARY KEY
             ) WITHOUT ROWID;
         """)
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(_cycle_end_table)
+            definition = db.execute("SELECT sql FROM sqlite_master WHERE name='operation_cycle_ends'").fetchone()[0]
+            if "'completed'" not in definition:
+                db.execute("ALTER TABLE operation_cycle_ends RENAME TO operation_cycle_ends_legacy")
+                db.execute(_cycle_end_table)
+                db.execute("INSERT INTO operation_cycle_ends SELECT * FROM operation_cycle_ends_legacy")
+                db.execute("DROP TABLE operation_cycle_ends_legacy")
         columns = {row[1] for row in db.execute("PRAGMA table_info(assistant_turns)").fetchall()}
         if not db.execute("SELECT 1 FROM operation_migrations WHERE name='cycle-rollup'").fetchone():
             db.execute("""INSERT OR IGNORE INTO operation_cycle_rollup
@@ -154,6 +179,7 @@ class OperationArchive:
         self.path = Path(path)
         self.last = {}
         self._last_trace = None
+        self._last_full_abb_at = None
         self._visit = None
         self._last_elapsed = 0.0
         self._last_record_at = None
@@ -179,7 +205,7 @@ class OperationArchive:
             with db:
                 yield db
 
-    def record(self, device, plc, observation, monotonic, milliseconds, *, elapsed=None):
+    def record(self, device, plc, observation, monotonic, milliseconds, *, elapsed=None, end_status=None):
         elapsed = plc.elapsed if elapsed is None else elapsed
         active = (plc.cycleId, plc.stage) if plc.running and plc.cycleId and plc.stage else None
         writes = []
@@ -204,22 +230,37 @@ class OperationArchive:
             xyz = tuple(round(value * 1_000_000) for value in observation.tcpM)
             last = self._last_trace
             dt = monotonic - last[0] if last else 0
-            if not last or (dt >= _trace_period and (dt >= 1 or
+            if not last or (dt >= _abb_sample_period and (dt >= .5 or
                     sum((a - b) ** 2 for a, b in zip(xyz, last[1])) >= _trace_spacing_um ** 2)):
                 writes.append(("""INSERT INTO operation_trace(cycle_id,stage,elapsed,observed_ms,x_um,y_um,z_um,program,line)
                                    VALUES (?,?,?,?,?,?,?,?,?)""",
                                (*active, elapsed, milliseconds, *xyz, observation.program or None, observation.line)))
                 self._last_trace = monotonic, xyz
         previous = self.last.get(device)
-        if active or (plc.cycleId and plc.stage and previous and previous[0][:2] == (plc.cycleId, plc.stage) and previous[0][2]):
-            io = observation.io or {}
+        io = observation.io or {}
+        was_recorded = previous and previous[0][:2] == (plc.cycleId, plc.stage) and previous[0][2]
+        if end_status:
+            writes.append((_insert_cycle_end,
+                           (plc.cycleId, end_status, elapsed, milliseconds)))
+        if active or (plc.cycleId and plc.stage and (end_status or was_recorded)):
             bits = _plc_edges if device == "plc" else _robot_edges
-            signature = (plc.cycleId, plc.stage, plc.running, observation.running, tuple(io.get(bit) for bit in bits))
-            if not previous or signature != previous[0] or monotonic - previous[1] >= 1.0:
+            position = tuple(observation.registers.get(address) for address in _gantry_positions) if device == "plc" else ()
+            signature = (plc.cycleId, plc.stage, plc.running, observation.running, tuple(io.get(bit) for bit in bits),
+                         getattr(observation, "goShuchu", None), position)
+            period = _abb_sample_period if active and device == "abb" else 1.0
+            changed = not previous or signature != previous[0]
+            if end_status or changed or monotonic - previous[1] >= period:
+                exclude = None
+                if device == "abb":
+                    # Keep full signal snapshots at a lower rate than poses.
+                    if changed or self._last_full_abb_at is None or monotonic - self._last_full_abb_at >= 1.0:
+                        self._last_full_abb_at = monotonic
+                    else:
+                        exclude = {"signals"}
                 writes.append(("""INSERT INTO operation_samples(device, observed_ms, cycle_id, stage, elapsed, payload)
                                    VALUES (?, ?, ?, ?, ?, ?)""",
                                (device, milliseconds, plc.cycleId, plc.stage, elapsed,
-                                observation.model_dump_json(exclude_none=True))))
+                                observation.model_dump_json(exclude_none=True, exclude=exclude))))
                 self.last[device] = signature, monotonic
         if writes:
             self._queue_writes(writes)
@@ -231,6 +272,29 @@ class OperationArchive:
     def finish_visit(self):
         if self._visit:
             self._queue_writes([self._end_visit_write(self._last_elapsed)])
+            self._visit = None
+
+    def start_recording(self, cycle_id, stamp):
+        self.finish_visit()
+        self._queue_writes([(_upsert_cycle, (cycle_id, 0, stamp))])
+
+    def record_cycle_end(self, cycle_id, status, elapsed, stamp):
+        self._queue_writes([
+            (_insert_cycle_end, (cycle_id, status, elapsed, stamp)),
+            (_upsert_cycle, (cycle_id, elapsed, stamp)),
+        ])
+
+    def stop_recording(self, cycle_id, status, elapsed, stamp):
+        writes = []
+        close_visit = self._visit and self._visit[0] == cycle_id
+        if close_visit:
+            writes.append(self._end_visit_write(self._last_elapsed))
+        writes.extend([
+            (_insert_cycle_end, (cycle_id, status, elapsed, stamp)),
+            (_upsert_cycle, (cycle_id, elapsed, stamp)),
+        ])
+        self._queue_writes(writes)
+        if close_visit:
             self._visit = None
 
     def _queue_writes(self, writes):
@@ -285,10 +349,7 @@ class OperationArchive:
                             continue
                         prev_elapsed, prev_stamp = cycles.get(cycle, (0, 0))
                         cycles[cycle] = max(elapsed, prev_elapsed), max(stamp, prev_stamp)
-                    db.executemany("""INSERT INTO operation_cycle_rollup VALUES (?, ?, ?)
-                        ON CONFLICT(cycle_id) DO UPDATE SET elapsed=MAX(elapsed,excluded.elapsed),
-                        observed_ms=MAX(observed_ms,excluded.observed_ms)""",
-                                   ((cycle, *values) for cycle, values in cycles.items()))
+                    db.executemany(_upsert_cycle, ((cycle, *values) for cycle, values in cycles.items()))
             except (sqlite3.Error, OSError):
                 with self._lock:
                     self._pending = batch + self._pending

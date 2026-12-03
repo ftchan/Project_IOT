@@ -50,6 +50,8 @@ def summarize_quality(capture):
         issue = next((item for item in failures if item["key"] in _readability), None)
         if not capture.get("located"):
             return "质检待复核。PCB 定位不可靠。", []
+        if (capture.get("pose") or {}).get("method") == "outline":
+            return "质检待复核。已定位 PCB 外框，胶路测量需要匹配此板型的配方。", []
         if issue:
             return f"质检待复核。{_measure(issue)}。", [issue]
         return "质检待复核。胶路测量不完整。", []
@@ -153,6 +155,8 @@ def announce_quality(workcell, identifier, board, capture, source, trace_start_m
     key = checks[0]["key"] if checks else None
     if capture["status"] == "ok":
         quality_advice = "建议保持当前点胶设置，按计划抽检。"
+    elif (capture.get("pose") or {}).get("method") == "outline":
+        quality_advice = "建议核对当前板型和质检配方。"
     elif capture["status"] == "review":
         quality_advice = "建议确认工件完整入镜和补光后复拍。"
     elif capture.get("glue") and capture["glue"].get("presence") is False:

@@ -16,9 +16,13 @@ from fastapi import BackgroundTasks, HTTPException
 from starlette.requests import Request
 
 from server.cycle_history import RoutingFeedback, cycle_list, history_router, read_cycle, record_feedback
-from server.operation import AbbObservation, BlueprintRunRequest, BlueprintSaveRequest, PlcObservation, Workcell, start_signal
+from server.operation import (
+    AbbObservation, BlueprintRunRequest, BlueprintSaveRequest, PlcObservation, Workcell, PROCESS,
+    start_signal, stop_active_level, stop_signal,
+)
 from server.operation_archive import OperationArchive
 from server.operation_queries import StageEdge
+from server.plc_collector import PlcCollectorManager
 from server.speech_reply_config import AISettings, Configuration
 from server.vision import MAX_EDGE, SAMPLES, image_from_bytes, locate, recipe, resized
 from server.vision_api import announce_simulated_capture, camera_capture, database, evidence, list_sessions, simulation_evidence
@@ -59,18 +63,21 @@ class QualityTraceTests(unittest.TestCase):
         self.cell.observe("plc", PlcObservation(io={"Q0.0": 1, start_signal: 1}, running=True,
                                                 cycleId=board, stage=stage, elapsed=elapsed))
 
-    def abb(self, line):
+    def abb(self, line, state=None):
         self.cell.observe("abb", AbbObservation(running=True, joints=[line] * 6, tcpM=[0, 1, 0],
-                                                line=line, program="PCB", opMode="AUTO"))
+                                                line=line, program="PCB", opMode="AUTO", goShuchu=state))
 
-    def snap(self, image, binding=None, request_id=None, during_upload=None, trigger_id=None, announce=False):
+    def snap(self, image, binding=None, request_id=None, during_upload=None, trigger_id=None, announce=False,
+             collector=None, local=True):
         async def receive():
             if during_upload:
                 during_upload()
             return {"type": "http.request", "body": image, "more_body": False}
 
-        scope = {"type": "http", "app": SimpleNamespace(state=SimpleNamespace(workcell=self.cell)),
-                 "headers": [(b"content-type", b"image/png" if image.startswith(b"\x89PNG") else b"image/jpeg")]}
+        scope = {"type": "http", "client": ("127.0.0.1" if local else "192.0.2.1", 5000),
+                 "app": SimpleNamespace(state=SimpleNamespace(workcell=self.cell, plc_collector=collector)),
+                 "headers": [(b"host", b"localhost"),
+                             (b"content-type", b"image/png" if image.startswith(b"\x89PNG") else b"image/jpeg")]}
         async def capture():
             background = BackgroundTasks()
             saved = await camera_capture(Request(scope, receive), background, binding, request_id, trigger_id)
@@ -79,7 +86,19 @@ class QualityTraceTests(unittest.TestCase):
             return saved
         return asyncio.run(capture())
 
-    def test_automatic_and_manual_photos_only_send_matching_trace(self):
+    def test_only_local_bound_camera_results_enter_the_live_plc_handoff(self):
+        self.plc("camera-board", "infeed", 3)
+        self.abb(20, 4)
+        collector = PlcCollectorManager(self.cell, self.cell.path.with_name("plc.json"))
+        trigger = UUID(self.cell.capture_context()["triggerId"])
+        self.snap(self.good, collector=collector, local=False)
+        self.assertIsNone(collector.vision_write_status())
+        shot = self.snap(self.good, trigger_id=trigger, collector=collector)
+        self.assertEqual(collector.vision_write_status(), {
+            "inspectionId": shot["id"], "state": "read-only", "verdict": "ok",
+        })
+
+    def test_bound_and_standalone_photos_only_send_matching_trace(self):
         self.plc("A", "dispense", 1)
         self.abb(21)
         sample = self.cell.plc[0]
@@ -93,8 +112,12 @@ class QualityTraceTests(unittest.TestCase):
             return_value=('{"qualityAdvice":"检查胶路","robotFinding":"拍照前已记录点胶轨迹","robotAdvice":"核对相机位走位"}', "stop"),
         ) as completion:
             light(True)
-            first = self.cell.snapshot()["liveCaptureId"]
+            self.assertIsNone(self.cell.snapshot()["liveCaptureId"])
+            self.abb(22, 4)
+            self.assertIsNone(self.cell.snapshot()["liveCaptureId"])
             light(True, True)
+            first = self.cell.snapshot()["liveCaptureId"]
+            light(True, False)
             self.assertEqual(self.cell.snapshot()["liveCaptureId"], first)
             auto = self.snap(self.good, trigger_id=UUID(first), announce=True)
             self.assertEqual(self.snap(self.bad, trigger_id=UUID(first), announce=True)["id"], auto["id"])
@@ -105,10 +128,8 @@ class QualityTraceTests(unittest.TestCase):
 
             light(False)
             self.cell.observe("abb", self.cell.abb[0].model_copy(update={"opMode": "MANR"}))
-            light(False, True)
-            second = self.cell.snapshot()["liveCaptureId"]
-            self.assertNotEqual(first, second)
-            self.snap(self.bad, trigger_id=UUID(second), announce=True)
+            self.assertEqual(self.cell.capture_context()["mode"], "standalone")
+            self.snap(self.bad, announce=True)
             payload = json.loads(completion.call_args.args[2])
             self.assertEqual(set(payload), {"inspection"})
         automatic, manual = self.cell.snapshot()["qualityAnnouncements"]
@@ -118,6 +139,75 @@ class QualityTraceTests(unittest.TestCase):
         self.assertTrue(manual["imageUrl"].endswith("/2/image"))
         self.assertTrue(manual["annotationUrl"].endswith("/2/overlay?combined=true"))
         self.assertEqual(manual["analysisSource"], "deepseek")
+
+    def test_manual_plc_capture_uses_the_shared_announcement_and_archives_the_stop(self):
+        levels = {"M0.0": 1, "M0.2": 0, "Q8.6": 0, "I1.3": 0, "Q1.5": 0, stop_signal: 1 - stop_active_level}
+
+        def plc(**changes):
+            levels.update(changes)
+            accepted, run = self.cell.observe_with_production_run("plc", PlcObservation(io=levels, running=False))
+            self.assertTrue(accepted)
+            return run
+
+        self.abb(1)
+        plc()
+        run = plc(**{"Q8.6": 1})
+        plc(**{"Q8.6": 0, "I1.3": 1})
+        self.abb(37)
+        self.assertEqual(plc(**{"Q1.5": 1}), run)
+        self.abb(38, 4)
+        context = self.cell.capture_context()
+        self.assertEqual(context["mode"], "bound")
+        self.assertIsNotNone(context["triggerId"])
+        workpiece = context["cycleId"]
+        plc(**{"Q1.5": 0})
+
+        with patch("server.quality_announcement.read_config", return_value=Configuration()):
+            shot = self.snap(self.bad, trigger_id=UUID(context["triggerId"]), announce=True)
+        self.assertEqual(shot["workpiece"], workpiece)
+        event, = self.cell.snapshot()["qualityAnnouncements"]
+        self.assertEqual((event["cycleId"], event["source"]), (workpiece, "live"))
+        self.assertIn("质检", event["text"])
+        self.assertTrue(event["imageUrl"])
+
+        routes = {route.path.rsplit("/", 1)[-1]: route.endpoint
+                  for route in history_router(self.archive, self.cell).routes if "POST" in route.methods}
+        edge = StageEdge(cycleId=workpiece, stage="inspect", phase="start", elapsedSeconds=context["elapsed"])
+        plc()
+        routes["stage-events"](edge, run)
+        self.assertIsNone(plc(**{stop_signal: stop_active_level}))
+        self.assertIsNone(self.cell.capture_context().get("triggerId"))
+        with self.assertRaises(HTTPException) as stopped:
+            routes["stage-events"](edge.model_copy(update={"phase": "end"}), run)
+        self.assertEqual(stopped.exception.status_code, 412)
+        cycle = read_cycle(self.archive, workpiece, include_trace=True)
+        self.assertEqual(cycle["end"]["status"], "stopped")
+        self.assertEqual(cycle["captures"][0]["result"], shot["captures"][0]["status"])
+        self.assertTrue(any(point["line"] == 37 for point in cycle["tracePoints"]))
+        with self.archive.database() as db:
+            stopped = db.execute("""SELECT elapsed, payload FROM operation_samples
+                WHERE cycle_id=? AND device='plc' ORDER BY id DESC LIMIT 1""", (workpiece,)).fetchone()
+        self.assertEqual(json.loads(stopped["payload"])["io"][stop_signal], stop_active_level)
+        self.assertGreaterEqual(stopped["elapsed"], context["elapsed"])
+
+    def test_robot_placement_is_archived_even_without_an_inspection_photo(self):
+        for state, result, destination in [(5, "ok", "finished"), (6, "ng", "reject")]:
+            with self.subTest(state=state):
+                board = "PCB-" + result.upper()
+                self.plc(board, "infeed", 0)
+                self.abb(41, 4)
+                self.cell.observe("plc", PlcObservation(
+                    io={start_signal: 0, PROCESS["uvPlacementSignal"]: 1},
+                    running=True, cycleId=board, stage="inspect", elapsed=7,
+                ))
+                self.assertIsNone(self.cell.status()["liveEnd"])
+                self.abb(42, state)
+                cycle = read_cycle(self.archive, board)
+                self.assertEqual((cycle["result"], cycle["destination"]), (result, destination))
+                self.assertEqual(cycle["end"]["status"], result)
+                self.assertAlmostEqual(cycle["end"]["elapsed"], 7, delta=.05)
+                self.assertEqual(cycle["captureCount"], 0)
+                self.assertEqual(cycle_list(self.archive, 10, board)[0]["end"], cycle["end"])
 
     def test_simulation_publishes_each_photo_with_its_opencv_verdict(self):
         ordered = [("abb_inspect_camera", None), ("abb_route_after_inspection", "ng"),
@@ -226,7 +316,10 @@ class QualityTraceTests(unittest.TestCase):
             self.assertEqual({frame["cycleId"] for frame in result["frames"]}, {board})
             self.assertEqual([row["workpiece"] for row in list_sessions(board)["sessions"]], [board])
             self.assertEqual(result["captures"][0]["at"], 6)
-            self.assertEqual(read_cycle(reopened, board, False), {**result, "frames": []})
+            self.assertTrue(result["plcSamples"])
+            summary = {key: value for key, value in result.items() if key != "plcSamples"}
+            summary["frames"] = []
+            self.assertEqual(read_cycle(reopened, board, include_frames=False), summary)
         self.assertEqual([e["stage"] for e in read_cycle(reopened, "板-B")["events"] if e["type"] == "stage"],
                          ["dispense", "inspect"])
         with self.assertRaises(HTTPException) as missing:

@@ -420,7 +420,7 @@ export function InspectionPanel({
         shot={operationShot}
       />}
       {selection.kind === "saved" && <CaptureSection
-        image={archivedShot ? evidenceUrl(archivedShot, false) : undefined}
+        image={archivedShot ? evidenceUrl(archivedShot, archivedShot.pose?.method === "outline") : undefined}
         workpiece={saved?.workpiece}
         rows={archivedRows}
         reason={archivedShot?.reason}

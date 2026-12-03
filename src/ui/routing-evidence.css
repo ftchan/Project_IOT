@@ -1,0 +1,26 @@
+.cycle-routing {
+  margin-block: 0.8rem;
+}
+.cycle-routing time,
+.cycle-routing summary {
+  color: var(--ef-ink-2);
+}
+.cycle-routing summary {
+  cursor: pointer;
+  font-size: 0.875rem;
+}
+.cycle-routing li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+.cycle-routing ol {
+  margin: 0.35rem 0 0;
+  padding: 0;
+}
+.cycle-routing [role="alert"] {
+  padding: 4px 8px;
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+  font-weight: 700;
+}

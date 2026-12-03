@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 import logging
 import os
 from pathlib import Path
+from sqlite3 import Error as ArchiveError
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
@@ -15,7 +16,7 @@ from .cycle_history import history_router as cycle_history_router
 from .local_access import require_local
 from .operation import (
     PROCESS, AbbObservation, BlueprintRunRequest, BlueprintSaveRequest, ConveyorDirectionRequest,
-    IoDebugRequest, IoOverride, IoPoint, PlanRequest, PlcObservation, Workcell,
+    IoDebugRequest, IoOverride, IoPoint, ManualIoOverride, MonitorJobRequest, PlanRequest, PlcObservation, Workcell,
     production_run_header,
 )
 from .operation_archive import OperationArchive
@@ -68,6 +69,7 @@ async def lifespan(_app: FastAPI):
         plc_collector.stop()
         abb_collector.stop()
         await simulated
+        await asyncio.to_thread(workcell.close_monitor_job)
         await asyncio.to_thread(archive.close)
 
 
@@ -106,6 +108,19 @@ async def snapshot():
 @app.get(f"/api/v1/lines/{LINE}/operation-mode")
 async def operation_mode():
     return workcell.status()
+
+
+@app.put(f"/api/v1/lines/{LINE}/monitor-job", dependencies=[Depends(require_local)])
+def control_monitor_job(body: MonitorJobRequest):
+    try:
+        job = workcell.control_monitor_job(body)
+        if body.action == "start":
+            abb_collector.request_sample()
+        return job
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+    except (ArchiveError, OSError) as error:
+        raise HTTPException(503, "作业归档暂时不可用。") from error
 
 
 @app.put(f"/api/v1/lines/{LINE}/operation-mode", dependencies=[Depends(require_local)])
@@ -179,6 +194,17 @@ async def set_io_override(address: str, body: IoOverride):
         raise HTTPException(409, str(error)) from error
     except KeyError as error:
         raise HTTPException(404, "该 IO 点已删除。") from error
+
+
+@app.put(f"/api/v1/lines/{LINE}/manual-io/{{address}}/override", status_code=204,
+         dependencies=[Depends(require_local)])
+def set_manual_io_override(address: str, body: ManualIoOverride):
+    try:
+        workcell.set_manual_io_override(address, body.value)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+    except KeyError as error:
+        raise HTTPException(404, "该点位没有手动调试接口。") from error
 
 
 @app.delete(f"/api/v1/lines/{LINE}/io-points/{{address}}", status_code=204,

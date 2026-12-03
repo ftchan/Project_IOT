@@ -1,4 +1,4 @@
-"""Register the PCB to a reference and measure the apparent red bead in its plane."""
+"""Locate the PCB and measure the apparent red bead when its reference is registered."""
 
 from dataclasses import dataclass
 from functools import lru_cache
@@ -11,6 +11,7 @@ from threading import Lock
 os.environ.setdefault("OPENCV_IO_MAX_IMAGE_PIXELS", "24000000")
 import cv2
 import numpy as np
+from .vision_board import locate_board_outline
 from .vision_profiles import recipe
 
 HERE = Path(__file__).resolve().parent
@@ -142,6 +143,27 @@ def locate(work, original_size, config):
         "reprojectionPx": round(float(np.median(error)), 2),
     }
     return data, matrix, board, target, outline
+
+
+def outline_location(work, original_size):
+    reduced = resized(work, 960)
+    board = locate_board_outline(reduced)
+    if board is None:
+        return None
+    size = np.array(reduced.shape[1::-1])
+    points = board * (np.array(original_size) / size)
+    edges = np.roll(points, -1, axis=0) - points
+    axes = edges[:2] - edges[2:]
+    direction = axes[np.argmax(np.linalg.norm(axes, axis=1))]
+    angle = math.degrees(math.atan2(direction[1], direction[0]))
+    pose = {
+        "method": "outline",
+        "boardCenterPx": points.mean(axis=0).round(1).tolist(),
+        "angleDeg": round((angle + 90) % 180 - 90, 2),
+        "imageSizePx": list(original_size),
+        "boardCornersPx": points.round(1).tolist(),
+    }
+    return pose, board * (np.array(work.shape[1::-1]) / size)
 
 
 def red_mask(image, config):
@@ -342,8 +364,10 @@ def findings_for(m, config):
     ]
 
 
-def draw_position(image, board, target):
+def draw_position(image, board, target=None):
     cv2.polylines(image, [np.rint(board).astype(np.int32)], True, (132, 243, 97), 3, cv2.LINE_AA)
+    if target is None:
+        return
     cv2.polylines(image, [np.rint(target).astype(np.int32)], True, (250, 204, 55), 3, cv2.LINE_AA)
     center = tuple(np.rint(target.mean(axis=0)).astype(int))
     cv2.drawMarker(image, center, (250, 204, 55), cv2.MARKER_CROSS, 22, 2, cv2.LINE_AA)
@@ -388,7 +412,15 @@ def evaluate(data: bytes, sequence: int, config):
         }
         location = locate(work, original.shape[1::-1], config)
         if location is None:
-            return Evaluation(result, raw, raw)
+            outline_only = outline_location(work, original.shape[1::-1])
+            if outline_only is None:
+                return Evaluation(result, raw, raw)
+            pose, board = outline_only
+            annotated = work.copy()
+            draw_position(annotated, board)
+            result.update(located=True, pose=pose, status="located" if sequence == 1 else "review",
+                          reason="已定位 PCB 外框。胶路测量需要匹配此板型的配方。")
+            return Evaluation(result, raw, jpeg(annotated))
         pose, matrix, board, target, outline = location
         result.update(located=True, pose=pose)
         if sequence == 1:

@@ -14,12 +14,13 @@ from server.abb_collector import (
     default_base_transform,
     fetch_rapid_module,
     poll_abb_once,
+    RwsPollingCache,
 )
 from server.operation import Workcell
 
 
 @contextmanager
-def mock_abb_rws():
+def mock_abb_rws(group=None):
     rapid_source = "\n".join([
         "MODULE MainModule",
         "  PROC main()",
@@ -57,6 +58,8 @@ def mock_abb_rws():
                 body = json.dumps({
                     "_embedded": {
                         "_state": [
+                            *([{"_type": "ios-signal-li", "_title": "Local/DSQC/go_shuchu",
+                                "name": "go_shuchu", "type": "GO", "lvalue": str(group[0])}] if group else []),
                             {"_type": "ios-signal", "name": "DI10_6", "type": "DI", "lvalue": "1", "category": "PLC"},
                             {"_type": "ios-signal", "name": "DO10_3", "type": "DO", "lvalue": "0", "category": "Dispense"},
                             {"_type": "ios-signal", "name": "di_CustomBtn", "type": "DI", "lvalue": "1", "category": "Panel"},
@@ -64,6 +67,8 @@ def mock_abb_rws():
                         ]
                     }
                 }).encode()
+            elif path.endswith("/signals/Local/DSQC/go_shuchu") and group:
+                body = xml_state("ios-signal", title="Local/DSQC/go_shuchu", name="go_shuchu", type="GO", lvalue=group[0])
             elif path.endswith("/program/modules/MainModule") and "resource=module-text" in parts.query:
                 body = rapid_source.encode("utf-8")
             else:
@@ -90,6 +95,20 @@ def mock_abb_rws():
 
 
 class AbbLiveIntegrationTests(unittest.TestCase):
+    def test_group_output_uses_fresh_values_without_truncating_to_a_bit(self):
+        group = [0]
+        with mock_abb_rws(group) as url:
+            client = build_rws_client(url)
+            cache = RwsPollingCache()
+            self.assertEqual(poll_abb_once(client, url, task="", cache=cache).goShuchu, 0)
+            group[0] = 6
+            observed = poll_abb_once(client, url, task="", cache=cache)
+            self.assertEqual(observed.goShuchu, 6)
+            self.assertEqual(next(signal.value for signal in observed.signals if signal.type == "GO"), 6)
+            self.assertNotIn("go_shuchu", observed.io)
+            group[0] = 6.5
+            self.assertIsNone(poll_abb_once(client, url, task="", cache=cache).goShuchu)
+
     def test_default_robot_mount_points_forward_in_the_scene(self):
         rotation, _ = default_base_transform()
         for native, scene in (

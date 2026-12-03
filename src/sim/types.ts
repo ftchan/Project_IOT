@@ -7,11 +7,14 @@ export const STEPS = process.steps;
 export const DURATION = process.duration;
 export const IO_ACTIONS = process.ioActions;
 export const PLC_START_SIGNAL = process.startSignal;
+export const PLC_STOP_SIGNAL = process.stopSignal;
+export const PLC_UV_PLACEMENT_SIGNAL = process.uvPlacementSignal;
 export const IO_DEBUG_URL = "#developer?tool=operation&section=io";
 export const LINE_API = "/api/v1/lines/" + process.line;
 export type Vec3 = [number, number, number];
 export type JointAngles = [number, number, number, number, number, number];
 export type Result = "ok" | "ng" | "review";
+export type RobotWorkState = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 
 export interface Capture {
   cycleId: string;
@@ -90,8 +93,11 @@ export interface AbbCollectorStatus {
   sampleCount: number;
 }
 
+export type PlcAccessMode = "read-only" | "read-write";
+
 export interface PlcCollectorSummary {
-  pduSize: number;
+  pduSize: number | null;
+  webWriteAllowed?: boolean;
   mode: "auto" | "manual" | "unknown";
   running: boolean;
   stopped: boolean;
@@ -109,11 +115,13 @@ export interface PlcCollectorSummary {
 
 export interface PlcCollectorStatus {
   enabled: boolean;
+  accessMode: PlcAccessMode;
   host: string;
   port: number;
   localTsap: string;
   remoteTsap: string;
   interval: number;
+  webInterval: number;
   connected: boolean;
   paused?: boolean;
   lastSampleAtMs: number | null;
@@ -130,6 +138,7 @@ interface AbbFrame {
   tcpValid?: boolean;
   io?: PlcBits;
   signals?: AbbSignal[];
+  goShuchu?: RobotWorkState;
   opMode?: string;
   ctrlState?: string;
   execState?: string;
@@ -203,6 +212,22 @@ export interface IoPointStatus {
   active: boolean;
 }
 
+export interface WorkpieceEnd {
+  cycleId: string;
+  status: "ok" | "ng" | "stopped" | "completed";
+  elapsed: number;
+  observedAtMs: number;
+}
+
+export interface MonitorJob {
+  cycleId: string;
+  running: boolean;
+  startedAtMs: number;
+  endedAtMs: number | null;
+  duration: number | null;
+  stage: string;
+}
+
 export interface WorkcellStatus {
   interruptions?: Partial<Record<"plc" | "abb", {
     lastPacketAtMs: number; detectedAtMs: number | null; delayMs: number | null; recoveredAtMs: number | null;
@@ -218,8 +243,15 @@ export interface WorkcellStatus {
   liveReady: boolean;
   liveCycleId?: string | null;
   liveStage?: string | null;
+  liveElapsed?: number | null;
+  liveMode?: "auto" | "manual" | "unknown";
+  liveEnd?: WorkpieceEnd | null;
+  liveStopped?: boolean;
   liveRunning: boolean;
+  monitorJob?: MonitorJob | null;
   robotMode?: "auto" | "manual" | "unknown";
+  robotWorkState?: RobotWorkState | null;
+  manualIoOverrides?: Record<string, boolean | number>;
   liveStartLatched?: boolean;
   ioDebugEnabled: boolean;
   ioPoints: IoPointStatus[];
@@ -278,6 +310,7 @@ export interface CycleSummary {
   decisionInspectionId?: string | null;
   destination?: "finished" | "reject" | null;
   routingConflict?: boolean;
+  end?: WorkpieceEnd;
 }
 
 export interface RoutingEvent {
@@ -299,12 +332,21 @@ export interface TracePoint {
   line?: number | null;
 }
 
+export interface RecordedPlcSample {
+  elapsed: number;
+  validUntil: number;
+  stage: string;
+  io: PlcBits;
+  registers: PlcRegisters;
+}
+
 export interface Cycle extends CycleSummary {
   tracePoints?: TracePoint[];
   traceTruncated?: boolean;
   stageTimings?: Array<{ stage: string; visit: number; startElapsed: number | null; endElapsed: number | null; source?: "io" }>;
   captures: Capture[];
   frames: Frame[];
+  plcSamples?: RecordedPlcSample[];
   events: Array<{ at: number; label: string; type: "stage" | "capture"; stage?: string; captureSeq?: 1 | 2; result?: Result }>;
   routingEvents?: RoutingEvent[];
 }
@@ -348,17 +390,37 @@ export function interpolate(first: Frame, next: Frame, t: number): Frame {
   };
 }
 
-export function frameFromHistory(cycle: Cycle, seconds: number) {
-  const frames = cycle.frames;
-  if (!frames.length || seconds < frames[0].elapsed) return null;
-  let low = 0, high = frames.length;
+export function sampleIndexAt(samples: readonly { elapsed: number }[], seconds: number) {
+  if (!samples.length || seconds < samples[0].elapsed) return -1;
+  let low = 0, high = samples.length;
   while (low + 1 < high) {
     const mid = Math.floor((low + high) / 2);
-    if (frames[mid].elapsed <= seconds) low = mid;
+    if (samples[mid].elapsed <= seconds) low = mid;
     else high = mid;
   }
-  const first = frames[low], next = frames[low + 1];
-  if (first.source === "live") return seconds > (first.validUntil ?? first.elapsed) ? null : first;
+  return low;
+}
+
+export function frameFromHistory(cycle: Cycle, seconds: number) {
+  const index = sampleIndexAt(cycle.frames, seconds);
+  if (index < 0) return null;
+  const first = cycle.frames[index], next = cycle.frames[index + 1];
+  if (first.source === "live") {
+    const validUntil = first.validUntil ?? first.elapsed;
+    if (seconds > validUntil) return null;
+    if (next?.source !== "live" || first.cycleId !== next.cycleId) return first;
+    const gap = next.elapsed - first.elapsed;
+    if (gap <= 0 || gap > 1.5 || next.elapsed > validUntil) return first;
+    const fraction = (seconds - first.elapsed) / gap;
+    return {
+      ...first,
+      elapsed: seconds,
+      abb: {
+        ...first.abb,
+        joints: first.abb.joints.map((angle, index) => lerp(angle, next.abb.joints[index], fraction)) as JointAngles,
+      },
+    };
+  }
   if (!next || next.elapsed <= first.elapsed) return first;
   return interpolate(first, next, (seconds - first.elapsed) / (next.elapsed - first.elapsed));
 }

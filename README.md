@@ -11,7 +11,7 @@
 - **全景监控（`/#monitor`）**：
   - **机器人实机三维孪生**：内置 RWS 1.0 采集器，60 FPS 平滑同步 IRB 120 六轴姿态与 TCP 轨迹；展示运行模式（`AUTO` / `MANR` / `MANF`）、控制柜状态、速度倍率、全部 **DI / DO 变量**（支持筛选与搜索）以及 **完整 RAPID 内存源码与当前执行行高亮**（支持自动跟随）。
   - **Siemens PLC 实时数据**：内置只读 S7comm 采集器，按[存储区点表](shared/plc-memory-map.json)监测 `I / Q / M / V` 位点和寄存器。全景监控显示龙门 Y/Z 轴的实测位置、速度和回零状态，三维滑台随实测数据移动。
-- **轨迹点云与双工件对照（`/#replay`）**：按工件号（`cycleId`）回放归档工序、机器人 TCP 轨迹与 RAPID 行号，并排比对两块板质检原图、缺陷标注与分流去向。
+- **轨迹点云（`/#replay`）**。按工件号（`cycleId`）回放整套产线场景。机械臂、输送带、夹爪、滑台、补光和 UV 固化按已归档的 ABB 和 PLC 数据联动。可叠加 TCP 点云并查看 RAPID 行号、质检照片和分流去向。
 - **场景编辑与作业蓝图（`/#editor` · `/#exchange`）**：可视化编辑三维工位布局（ZIP 导入导出），通过 Blockly 编排五道工序与 PLC I/O 映射，支持无硬件 I/O 调试模拟。
 - **视觉质检工作台（`/#developer`）**：OpenCV 定位与红胶覆盖/缺口检测，支持双拍样片测试、同图调参、照片上传、USB 工业相机采图与质检历史复核。
 - **后端通信拓扑（`/#communication`）**：集中监测 PLC、机器人、相机及 WebSocket 连通状态、延迟与点位读数。
@@ -21,7 +21,7 @@
 
 | 序号 | 工序名称 | `stage` | 动作说明 | 默认输入 / 输出 |
 | --- | --- | --- | --- | --- |
-| 1 | 普通传送带进料 | `infeed` | 进料带送板至红外位并停带等待取板 | `M4.7` / `Q8.6` |
+| 1 | 普通传送带进料 | `infeed` | 进料带送板至红外位并停带等待取板 | `I2.2` / `Q8.6` |
 | 2 | 机器人抓取与涂胶 | `dispense` | 机械臂抓板至胶针下方沿预设轨迹点胶 | PLC `I1.3` / 机器人 `DO10_3` |
 | 3 | 固化前拍照质检 | `inspect` | 送至补光位双拍定位并检测胶路覆盖与缺口 | `M10.7` / `Q1.5` |
 | 4 | UV 光固化与输送 | `cure` | UV 灯停留固化并送至末端红外取料位 | `I3.6` / `Q8.4` |
@@ -81,6 +81,13 @@ npm start
 
 当前发布场景、可回退的上一版和单独保存的作业蓝图位于 `var/workspace.sqlite3`。导入的 GLB 原文件按内容哈希保存在 `var/workspace-models/<SHA-256>.glb`，场景记录保存模型 ID 与哈希的对应关系。备份或搬迁工作区时，请在服务停止后一起复制数据库和模型目录。项目自带模型继续从 `models/` 加载。
 
+仓库中的 `data/workspace.sqlite3` 保存了场景工作区快照，包含发布布局、回退版本和作业蓝图。首次部署可在启动后端前使用 Git Bash 将快照复制为本机工作区。
+
+```bash
+mkdir -p var
+cp -n data/workspace.sqlite3 var/workspace.sqlite3
+```
+
 升级后，用之前编辑场景的浏览器和原网址（包括端口）打开工作站，页面会一次性读取旧 IndexedDB，并在模型文件校验通过后提交迁移。之后的读取、保存、发布和回退均通过本地后端。各浏览器及网址独立迁移；已有工作区遇到不同版本时会保留当前内容，同时将来源数据保存在数据库的 `workspace_imports` 表中。迁移中断后可刷新重试。
 
 ---
@@ -92,8 +99,11 @@ npm start
 | 设备 | 协议与默认地址 | 采集内容 | 配置持久化文件 |
 | --- | --- | --- | --- |
 | **六轴机器人**（RobotWare 6.04+） | RWS 1.0 Digest 认证<br>交换机 `http://192.168.2.3` 或服务口 `http://192.168.125.1`（默认 `Default User` / `robotics`） | 六轴角度、TCP 坐标、运行模式、控制柜状态、速度倍率、全部 DI/DO 变量、实时程序指针（`/rw/rapid/tasks/{task}/execution`）及内存完整 RAPID 源码 | `var/abb-collector.json` |
-| **Siemens S7-200 SMART** | 纯 Python 只读 S7comm（ISO-on-TCP `102`）<br>`192.168.2.1:102`，TSAP `0100 → 0200` | 408 路位点、58 个寄存器，覆盖现场 I/O、设备状态、运动控制及点表中单独标出的通信寄存器 | `var/plc-collector.json` |
+| **Siemens S7-200 SMART** | 「只读」使用 S7comm `192.168.2.1:102`，TSAP `0100 → 0200`<br>「读写」使用 WebPLC `https://192.168.2.1/Web_api` | 408 路位点、58 个寄存器，覆盖现场 I/O、设备状态、运动控制及点表中单独标出的通信寄存器 | `var/plc-collector.json` |
 
+- **PLC 接入模式**。「只读」是默认模式。选择「读写」后，采集器通过 WebPLC 复用登录会话和 HTTPS 连接。I/O 与龙门反馈默认每 0.5 秒采样，其他 V 区寄存器约每 3 秒刷新。真实相机质检得到 OK 或 NG 时，通过有写权限的会话先写 `M10.5/M10.6`，再写 `M10.4`。写入状态与实际回读见「PLC 质量交接核对」。
+- **点位与完成条件**。「真实作业点表与手动调试」显示各部件适用模式及信号方向。PLC 在线且处于手动模式时可临时覆盖本机三维调试读数。PLC 的 `I3.6` 表示 UV 放料，机器人 `go_shuchu=5/6` 分别确认成品和废料结局，`I0.3=1` 强制结束作业。
+- **WebPLC 凭据**。后端可从环境变量读取账号，Windows 也可使用与 `plc-collector.json` 同目录的 `plc-web-credentials.json`。文件字段为 `host`、`username`、`protectedPassword` 和 `certificateSha256`。`protectedPassword` 由运行后端的 Windows 用户通过 `Read-Host -AsSecureString | ConvertFrom-SecureString` 生成。设备证书指纹应通过现场可信渠道核对。
 - **有线网卡建议**：通过产线交换机同时访问 `192.168.2.1`（PLC）与 `192.168.2.3`（机器人）时，将本机以太网配置为 `192.168.2.121/24`；如需直连机器人 X2 Service 口，可在 IPv4 高级设置中附加 `192.168.125.100/24`。
 - **独立 CLI 采集脚本**：仍保留 [iot_program/collect_workcell.py](iot_program/collect_workcell.py) 供外部工控机远程推送，详见 [现场联调说明](iot_program/现场联调.md)。
 - **龙门同步**：PLC 的 Y 轴位置/速度为 `VD702` / `VD706`，Z 轴为 `VD802` / `VD806`，单位为 `mm` / `mm/s`。Y 轴从最右端零点按距零点的 0–630 mm 横移，Z 轴从中间零点按 −315～+315 mm 升降，正值下降、负值上升。断线时三维视图停在最后显示的位置，I/O 调试使用本地模拟。[模型轴限和方向](shared/process.json)
@@ -124,6 +134,8 @@ npm start
 | `IOT_HOST` / `IOT_PORT` | 生产模式监听地址与端口 | `127.0.0.1` / `8000` |
 | `IOT_ABB_COLLECTOR_CONFIG` | 机器人采集器配置路径 | `var/abb-collector.json` |
 | `IOT_PLC_COLLECTOR_CONFIG` | PLC 采集器配置路径 | `var/plc-collector.json` |
+| `IOT_PLC_WEB_USERNAME` / `IOT_PLC_WEB_PASSWORD` | WebPLC 账号和密码，同一后端进程中同时设置 | Windows 本机加密凭据 |
+| `IOT_PLC_WEB_CERT_SHA256` | 使用环境变量配置账号时，可指定 PLC 的 HTTPS 证书 SHA-256 指纹 | 使用系统信任库验证证书 |
 | `IOT_DISABLE_ABB_COLLECTOR` / `IOT_DISABLE_PLC_COLLECTOR` | 设为 `1` 时禁用对应后台采集线程（单元测试推荐） | `0` |
 | `IOT_WORKCELL_MODE` | 蓝图、点位绑定与 IO 调试配置路径 | `var/workcell-mode.json` |
 | `IOT_OPERATION_DB` / `IOT_VISION_DB` | 作业归档与视觉质检 SQLite 路径 | `var/operations.sqlite3` / `var/vision.sqlite3` |

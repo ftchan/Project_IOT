@@ -70,7 +70,10 @@ export function App() {
   }, []);
   const recoverMonitorEntry = useCallback(() => finishMonitorEntry(false), [finishMonitorEntry]);
   const [inspectionSelection, setInspectionSelection] = useState<InspectionSelection>({ kind: "latest" });
-  const [trace, setTrace] = useState(true);
+  const [monitorTrace, setMonitorTrace] = useState(false);
+  const [replayTrace, setReplayTrace] = useState(true);
+  const trace = route === "monitor" ? monitorTrace : replayTrace;
+  const setTrace = route === "monitor" ? setMonitorTrace : setReplayTrace;
   const [traceRecord, setTraceRecord] = useState<string | null>(null);
   const [traceStage, setTraceStage] = useState<number | null>(null);
   const [liveStageTrace, setLiveStageTrace] = useState<{ cycle: string; stage: string; points: TracePoint[] } | null>(null);
@@ -116,6 +119,8 @@ export function App() {
   const followLive = player.follow;
   const liveFrame = telemetry?.frame ?? null;
   const liveId = liveFrame?.cycleId || workcell?.liveCycleId || undefined;
+  const monitorJob = workcell?.monitorJob;
+  const liveTraceId = monitorJob?.cycleId ?? liveId;
   const playback = player.playback;
   const showScene = route === "monitor" || route === "replay" || (route === "editor" && editorView === "scene");
   const startScene = useCallback(() => setSceneRequested(true), []);
@@ -189,7 +194,7 @@ export function App() {
       if (!controller.signal.aborted) setHistoryResult("error");
     });
     return () => controller.abort();
-  }, [route, liveId, connection, historyAttempt]);
+  }, [route, liveTraceId, monitorJob?.endedAtMs, connection, historyAttempt]);
 
   useEffect(() => {
     if (route !== "replay" || traceRecord !== null) return;
@@ -205,21 +210,22 @@ export function App() {
   const traceCycle = showHistory && playback?.cycle.cycleId === (traceRecord ?? latestReplayId)
     ? playback?.cycle : undefined;
   const traceFrame = showHistory ? traceCycle ? readPlayback() : null : liveFrame;
-  const historicalStage = traceCycle?.events.filter(event => event.type === "stage" && event.at <= player.elapsed).at(-1)?.stage;
-  const liveStage = STEPS.findIndex(step => step.id === workcell?.liveStage);
+  const historicalStage = traceCycle?.events.filter(event => event.type === "stage" && event.at <= player.elapsed).at(-1)?.stage
+    ?? traceFrame?.stage ?? traceCycle?.events.find(event => event.type === "stage")?.stage ?? traceCycle?.frames[0]?.stage;
+  const liveStage = STEPS.findIndex(step => step.id === (monitorJob?.stage ?? workcell?.liveStage));
   const stageIndex = showHistory ? STEPS.findIndex(step => step.id === historicalStage)
-    : traceStage ?? traceFrame?.stageIndex ?? Math.max(0, liveStage);
+    : traceStage ?? (monitorJob ? Math.max(0, liveStage) : traceFrame?.stageIndex ?? Math.max(0, liveStage));
   const stageName = STEPS[stageIndex]?.id;
   useEffect(() => {
-    if (route !== "replay" || showHistory || !liveId || !stageName) return;
+    if (route !== "replay" || showHistory || !liveTraceId || !stageName) return;
     const controller = new AbortController();
     let loading = false;
     const readTrace = async () => {
       if (loading) return;
       loading = true;
       try {
-        const points = await getStageTrace(liveId, stageName, controller.signal);
-        if (!controller.signal.aborted) setLiveStageTrace({ cycle: liveId, stage: stageName, points });
+        const points = await getStageTrace(liveTraceId, stageName, controller.signal);
+        if (!controller.signal.aborted) setLiveStageTrace({ cycle: liveTraceId, stage: stageName, points });
       } catch { /* Current samples remain available during an archive interruption. */ }
       finally { loading = false; }
     };
@@ -229,16 +235,17 @@ export function App() {
       controller.abort();
       window.clearInterval(timer);
     };
-  }, [route, showHistory, liveId, stageName]);
+  }, [route, showHistory, liveTraceId, stageName, monitorJob?.endedAtMs]);
   const stageTracePoints = useMemo(() => {
     if (route !== "replay" || !stageName) return noTracePoints;
     if (showHistory) return traceCycle?.tracePoints?.filter(point => point.stage === stageName) ?? noTracePoints;
-    return liveStageTrace?.cycle === liveId && liveStageTrace?.stage === stageName ? liveStageTrace.points : noTracePoints;
-  }, [route, stageName, showHistory, traceCycle, liveStageTrace, liveId]);
-  const stageSamples = route !== "replay" ? noFrames : (showHistory ? traceCycle?.frames ?? noFrames : samples.current)
+    return liveStageTrace?.cycle === liveTraceId && liveStageTrace?.stage === stageName ? liveStageTrace.points : noTracePoints;
+  }, [route, stageName, showHistory, traceCycle, liveStageTrace, liveTraceId]);
+  const stageSamples = route !== "replay" ? noFrames : (showHistory ? traceCycle?.frames ?? noFrames : monitorJob ? noFrames : samples.current)
     .filter(sample => sample.stageIndex === stageIndex && (showHistory || sample.cycleId === liveId && sample.elapsed <= (liveFrame?.elapsed ?? -1)));
   const sectionFrame = traceFrame?.stageIndex === stageIndex ? traceFrame : showHistory ? null : stageSamples.at(-1) ?? null;
   const pinnedSection = route === "replay" && !showHistory && traceStage !== null && liveFrame?.stageIndex !== stageIndex ? sectionFrame : undefined;
+  const readLiveScene = route === "replay" ? !showHistory && pinnedSection === undefined : !playback;
   const read = useCallback(() => route === "replay"
     ? showHistory ? traceCycle ? readPlayback() : null : pinnedSection === undefined ? liveRead() : pinnedSection
     : playback ? readPlayback() : liveRead(),
@@ -388,7 +395,7 @@ export function App() {
   function replay(cycleId: string) {
     setTraceRecord(cycleId);
     navigate("replay");
-    void pin(cycleId, frame?.cycleId === cycleId ? frame.elapsed : 0);
+    void pin(cycleId, frame?.cycleId === cycleId ? frame.elapsed : 0, false, 1, true);
   }
 
   function changeTraceRecord(cycleId: string | null) {
@@ -575,12 +582,15 @@ export function App() {
         framing={route === "monitor" ? "monitor" : route === "replay" ? "trace" : "editor"}
         framingRail={route === "monitor" ? monitorRail : route === "replay" ? traceRail : null} monitorLoading={monitorLoading}
         selected={editing ? selected : noSelection} tool={tool} snap={snap} trace={trace}
-        readFrame={read} readIo={playback ? noSnapshot : getWorkcell}
-        readAbbLive={() => (playback ? null : getAbbLive())}
-        readPlcRegisters={() => (playback ? null : feed.getPlcRegisters())}
-        readPlcIo={() => (playback ? null : feed.getPlcIO())}
+        readFrame={read} readIo={readLiveScene ? getWorkcell : noSnapshot}
+        conveyorDirections={workcell?.conveyorDirections}
+        readAbbLive={() => readLiveScene ? getAbbLive() : null}
+        readPlcRegisters={() => readLiveScene ? feed.getPlcRegisters() : null}
+        readPlcIo={() => readLiveScene ? feed.getPlcIO() : null}
         onBlueprintTelemetry={setBlueprintTelemetry}
-        history={history} stageSamples={stageSamples} stageTracePoints={stageTracePoints} onSelect={select}
+        history={route === "replay" ? traceCycle ?? null : history}
+        readHistoryTime={route === "replay" && traceCycle ? player.readTime : undefined}
+        stageSamples={stageSamples} stageTracePoints={stageTracePoints} onSelect={select}
         onTransform={(id: string, value: Transform) => patch(id, value)} onAsset={addAsset}
         onMonitorEntry={finishMonitorEntry} onMonitorProgress={reportMonitorProgress}
         onMonitorRetry={resetMonitorEntry} />
@@ -613,8 +623,10 @@ export function App() {
         onRetry={() => { setHistoryResult("loading"); retryHistory(attempt => attempt + 1); }}
         onStage={index => {
           if (!showHistory) { setTraceStage(index); return; }
-          const event = traceCycle?.events.find(item => item.stage === STEPS[index].id);
-          if (event) player.seek(event.at);
+          const stage = STEPS[index].id;
+          const at = traceCycle?.events.find(item => item.type === "stage" && item.stage === stage)?.at
+            ?? traceCycle?.frames.find(sample => sample.stage === stage)?.elapsed;
+          if (at !== undefined) player.seek(at);
         }} onFollow={() => setTraceStage(null)}
         onTrace={() => setTrace(value => !value)} onReset={() => runtime.current?.resetView()}
         onToggle={player.toggle} onStep={() => player.seek(player.elapsed + 0.1)} onSpeed={player.changeSpeed} onSeek={player.seek}
@@ -661,6 +673,7 @@ export function App() {
             visible={!monitorLoading}
             frame={route === "replay" ? sectionFrame : frame}
             qualityAnnouncements={qualityAnnouncements}
+            workpieceEnd={workcell?.liveEnd}
             onEvidence={showCapture}
             onCommand={handleVoiceCommand}
             answerQuestion={route === "replay" ? text => answerTraceQuestion(text, sectionFrame, stageSamples, traceCycle) : undefined}

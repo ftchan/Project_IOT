@@ -7,9 +7,14 @@ from pydantic import ValidationError
 
 from server.operation import (
     AbbObservation, BlueprintProgramModel, BlueprintRunRequest, BlueprintSaveRequest,
-    BlueprintStepModel, ConveyorDirectionRequest, IoOverride, IoPoint, PlanRequest,
-    PlcObservation, Workcell, start_signal,
+    BlueprintStepModel, ConveyorDirectionRequest, IoOverride, IoPoint, PlanRequest, PROCESS,
+    PlcObservation, Workcell, start_signal, stop_active_level, stop_signal,
 )
+
+emergency_on = PROCESS["emergencyStopActiveLevel"]
+emergency_off = 1 - emergency_on
+stop_off = 1 - stop_active_level
+uv_placement = PROCESS["uvPlacementSignal"]
 
 
 class RealOperationTest(unittest.TestCase):
@@ -22,7 +27,7 @@ class RealOperationTest(unittest.TestCase):
         self.addCleanup(clock.stop)
         self.cell = Workcell(self.mode_file)
         self.plan = PlanRequest(plan=[{"stage": "infeed", "input": "I00.0", "output": "Q0.0"}])
-        self.plc = PlcObservation(io={"I0.0": False, "Q0.0": 1}, running=True,
+        self.plc = PlcObservation(io={"I0.0": emergency_off, "Q0.0": 1}, running=True,
                                   stage="infeed", cycleId="LIVE-101", elapsed=4)
         self.abb = AbbObservation(running=True, joints=[12, 0, 0, 0, 0, 0], tcpM=[0.1, 0.8, 0.3],
                                   opMode="AUTO")
@@ -31,6 +36,10 @@ class RealOperationTest(unittest.TestCase):
         self.cell.observe("abb", self.abb)
         self.cell.observe("plc", self.plc.model_copy(update={"io": {**self.plc.io, start_signal: False}}))
         self.cell.observe("plc", self.plc.model_copy(update={"io": {**self.plc.io, start_signal: True}}))
+
+    def robot_state(self, state):
+        self.cell.observe("abb", self.abb.model_copy(update={"goShuchu": state}))
+        return self.cell.status()
 
     def test_starts_live_and_accepts_legacy_settings(self):
         self.assertEqual(self.cell.snapshot()["source"], "live")
@@ -49,7 +58,7 @@ class RealOperationTest(unittest.TestCase):
         self.cell.observe("plc", self.plc)
         waiting = self.cell.snapshot()
         self.assertIsNone(waiting["frame"])
-        self.assertEqual(waiting["plcIO"], {"I0.0": False, "Q0.0": 1})
+        self.assertEqual(waiting["plcIO"], {"I0.0": emergency_off, "Q0.0": 1})
         self.start_live()
         running = self.cell.snapshot()
         self.assertEqual(running["operation"], "running")
@@ -70,10 +79,170 @@ class RealOperationTest(unittest.TestCase):
         self.assertEqual(self.cell.status()["missingPoints"], ["Q0.0"])
         self.assertIsNone(self.cell.snapshot()["frame"])
 
-    def test_manual_frames_stay_live_without_starting_automatic_work(self):
-        def plc(start, running=True):
+    def test_manual_plc_edges_drive_work_without_the_automatic_run_flag(self):
+        levels = {"M0.0": 1, "M0.2": 0, start_signal: 0, stop_signal: stop_off, "I0.0": emergency_off,
+                  "Q8.6": 1, "M4.7": 0, "I1.3": 0, "Q1.5": 0, "I3.6": 0, "Q2.6": 0}
+
+        def plc(**changes):
+            levels.update(changes)
+            self.now.return_value += .1
+            self.cell.observe("plc", PlcObservation(io=levels, running=False))
+            return self.cell.snapshot()
+
+        self.cell.observe("abb", self.abb)
+        self.assertIsNone(plc()["frame"])
+        self.assertIsNone(plc(**{"Q2.6": 1})["frame"])
+        self.assertIsNone(plc(**{"Q8.6": 0})["frame"])
+        feed = plc(**{"Q8.6": 1})
+        self.assertEqual(feed["workcell"]["liveMode"], "manual")
+        self.assertEqual(feed["frame"]["stage"], "infeed")
+        self.assertEqual(feed["plcIO"]["M0.2"], 0)
+        self.assertEqual(feed["frame"]["abb"]["joints"][0], 12)
+        cycle = feed["frame"]["cycleId"]
+        run = self.cell.live_access()["productionRun"]
+        self.assertIsNotNone(run)
+        self.assertEqual(plc(**{"Q8.6": 0, "M4.7": 1})["frame"]["cycleId"], cycle)
+        self.assertEqual(plc(**{"I1.3": 1})["frame"]["stage"], "dispense")
+
+        inspection = plc(**{"Q1.5": 1})
+        self.assertEqual(inspection["frame"]["stage"], "inspect")
+        self.assertEqual(self.cell.capture_context()["cycleId"], cycle)
+        self.assertIsNone(inspection["liveCaptureId"])
+        self.robot_state(4)
+        trigger = self.cell.snapshot()["liveCaptureId"]
+        self.assertIsNotNone(trigger)
+        self.assertEqual(plc(**{"Q1.5": 0})["liveCaptureId"], trigger)
+        self.assertEqual(plc(**{"Q1.5": 1})["liveCaptureId"], trigger)
+        self.assertEqual(self.cell.live_access()["productionRun"], run)
+
+        ended = plc(**{stop_signal: stop_active_level, "I3.6": 1})
+        self.assertEqual(ended["operation"], "idle")
+        self.assertEqual(ended["workcell"]["liveEnd"]["status"], "stopped")
+        self.assertEqual(ended["workcell"]["liveEnd"]["cycleId"], cycle)
+        self.assertIsNone(ended["frame"])
+        self.assertIsNone(ended["liveCaptureId"])
+        self.assertIsNone(self.cell.live_access()["productionRun"])
+        self.assertIsNone(plc(**{stop_signal: stop_off})["frame"])
+        self.assertIsNone(plc(**{"Q8.6": 0})["frame"])
+        restarted = plc(**{"Q8.6": 1})
+        self.assertEqual(restarted["frame"]["stage"], "infeed")
+        self.assertNotEqual(restarted["frame"]["cycleId"], cycle)
+        self.assertNotEqual(self.cell.live_access()["productionRun"], run)
+
+    def test_manual_mode_tracks_plc_only_and_keeps_the_run_through_board_rollover(self):
+        levels = {"M0.0": 1, "Q8.6": 0, "Q1.5": 0, "Q8.4": 0, "M4.1": 0, "M4.0": 1}
+
+        def plc(**changes):
+            levels.update(changes)
+            self.now.return_value += .1
+            self.cell.observe("plc", PlcObservation(io=levels, running=False))
+            return self.cell.status()
+
+        plc()
+        self.assertEqual(plc(**{"Q8.6": 1})["liveStage"], "infeed")
+        self.assertEqual(plc(**{"Q8.6": 0, "Q1.5": 1})["liveStage"], "inspect")
+        cycle = self.cell.capture_context()["cycleId"]
+        run = self.cell.live_access()["productionRun"]
+        self.assertIsNotNone(cycle)
+        self.assertIsNotNone(run)
+        self.assertIsNone(self.cell.snapshot()["frame"])
+        self.assertEqual(plc(**{"Q1.5": 0, "Q8.4": 1})["liveStage"], "cure")
+        self.assertEqual(plc(**{"M4.1": 1, "M4.0": 0})["liveStage"], "gantry")
+        self.assertTrue(plc(**{"M4.1": 0, "M4.0": 1})["liveRunning"])
+        self.assertEqual(plc(**{"Q8.6": 1})["liveCycleId"], cycle)
+        plc(**{"Q8.6": 0})
+        self.robot_state(3)
+        self.assertEqual(self.robot_state(5)["liveEnd"]["status"], "ok")
+        second = plc(**{"Q8.6": 1})
+        self.assertEqual(second["liveStage"], "infeed")
+        self.assertNotEqual(second["liveCycleId"], cycle)
+        self.assertEqual(self.cell.live_access()["productionRun"], run)
+
+    def test_group_output_finishes_manual_boards_and_waits_for_new_material(self):
+        levels = {"M0.0": 1, "M2.2": 0, "M2.5": 0, "Q8.4": 0, "M4.1": 0, uv_placement: 0}
+
+        def plc(**changes):
+            levels.update(changes)
+            self.now.return_value += .1
+            self.cell.observe("plc", PlcObservation(io=levels, running=False))
+            return self.cell.status()
+
+        self.robot_state(1)
+        plc()
+        first = plc(**{"M2.2": 1})["liveCycleId"]
+        run = self.cell.live_access()["productionRun"]
+        self.assertEqual(self.robot_state(2)["liveStage"], "dispense")
+        self.assertEqual(self.robot_state(3)["liveStage"], "dispense")
+        self.assertEqual(self.robot_state(4)["liveStage"], "inspect")
+        self.assertTrue(plc(**{"M2.2": 0, "M2.5": 1, uv_placement: 1})["liveRunning"])
+        ended = self.robot_state(5)
+        self.assertFalse(ended["liveRunning"])
+        self.assertEqual(ended["liveEnd"]["status"], "ok")
+        self.assertEqual(ended["liveEnd"]["cycleId"], first)
+        self.assertIsNone(self.cell.capture_context()["triggerId"])
+        self.assertEqual(self.cell.live_access()["productionRun"], run)
+
+        # Downstream feedback and a held completion level cannot open or complete the next board.
+        self.assertFalse(plc(**{"M2.5": 0, "Q8.4": 1, "M4.1": 1})["liveRunning"])
+        second = plc(**{"M2.2": 1})
+        self.assertEqual(second["liveStage"], "infeed")
+        self.assertNotEqual(second["liveCycleId"], first)
+        self.assertIsNone(second["liveEnd"])
+        self.assertTrue(self.robot_state(5)["liveRunning"])
+        self.robot_state(4)
+        self.assertEqual(self.robot_state(6)["liveEnd"]["status"], "ng")
+
+    def test_group_output_finishes_the_automatic_board_with_plc_still_running(self):
+        self.start_live()
+        self.robot_state(4)
+        plc = self.plc.model_copy(update={"io": {start_signal: 0, uv_placement: 1}})
+        self.cell.observe("plc", plc)
+        self.assertTrue(self.cell.status()["liveRunning"])
+        self.robot_state(6)
+        ended = self.cell.snapshot()
+        self.assertEqual(ended["workcell"]["liveEnd"]["status"], "ng")
+        self.assertIsNone(ended["frame"])
+        self.cell.observe("plc", plc.model_copy(update={"stage": "cure"}))
+        self.assertIsNone(self.cell.snapshot()["frame"])
+        self.cell.observe("plc", plc.model_copy(update={"cycleId": "LIVE-102", "stage": "infeed", "elapsed": 0}))
+        self.assertEqual(self.cell.snapshot()["frame"]["cycleId"], "LIVE-102")
+        self.robot_state(4)
+        self.cell.observe("plc", plc.model_copy(update={"io": {stop_signal: stop_active_level}}))
+        self.assertEqual(self.robot_state(5)["liveEnd"]["status"], "stopped")
+
+    def test_manual_debug_cannot_change_telemetry_or_write_vision_bits(self):
+        plc = PlcObservation(io={"M0.0": 1, "M2.0": 0}, registers={"VD602": 0.5}, running=False)
+        self.cell.observe("plc", plc)
+        self.cell.set_manual_io_override("M2.0", True)
+        self.cell.set_manual_io_override("VD602", 125.0)
+        snapshot = self.cell.snapshot()
+        self.assertEqual(snapshot["plcIO"]["M2.0"], 0)
+        self.assertEqual(snapshot["workcell"]["manualIoOverrides"], {"M2.0": True, "VD602": 125.0})
+        self.assertFalse(snapshot["workcell"]["liveRunning"])
+        with self.assertRaises(KeyError):
+            self.cell.set_manual_io_override("M10.5", True)
+        self.cell.observe("plc", plc.model_copy(update={"io": {"M0.0": 0, "M0.1": 1}}))
+        self.assertEqual(self.cell.status()["manualIoOverrides"], {})
+
+    def test_continuous_plc_run_never_reuses_a_board_id(self):
+        self.start_live()
+        self.cell.observe("plc", self.plc.model_copy(update={"io": {"I2.2": 0}}))
+        boards = set()
+        for result in (5, 6, 5):
+            self.robot_state(2)
+            board = self.cell.status()["liveCycleId"]
+            self.assertIsNotNone(board)
+            self.assertNotIn(board, boards)
+            boards.add(board)
+            self.assertEqual(self.robot_state(result)["liveEnd"]["cycleId"], board)
+            self.cell.observe("plc", self.plc.model_copy(update={"io": {"I2.2": 1}}))
+            self.cell.observe("plc", self.plc.model_copy(update={"io": {"I2.2": 0}}))
+
+    def test_switching_to_auto_requires_a_new_start_edge_and_stop_wins(self):
+        def plc(start, running=True, stop=False):
             self.cell.observe("plc", self.plc.model_copy(update={
-                "io": {**self.plc.io, start_signal: start}, "running": running,
+                "io": {**self.plc.io, start_signal: start, stop_signal: stop_active_level if stop else stop_off},
+                "running": running,
             }))
 
         self.cell.observe("abb", self.abb.model_copy(update={"opMode": "MANR"}))
@@ -82,8 +251,8 @@ class RealOperationTest(unittest.TestCase):
         manual = self.cell.snapshot()
         self.assertEqual(manual["workcell"]["robotMode"], "manual")
         self.assertEqual(manual["abbLive"]["joints"][0], 12)
-        self.assertIsNone(manual["workcell"]["liveStage"])
-        self.assertFalse(manual["workcell"]["liveRunning"])
+        self.assertEqual(manual["workcell"]["liveStage"], "infeed")
+        self.assertTrue(manual["workcell"]["liveRunning"])
 
         self.cell.observe("abb", self.abb)
         plc(True)
@@ -102,9 +271,16 @@ class RealOperationTest(unittest.TestCase):
         self.assertFalse(self.cell.status()["liveStartLatched"])
         plc(True)
         self.assertTrue(self.cell.status()["liveRunning"])
-        plc(True, running=False)
+        plc(True, stop=True)
+        self.assertFalse(self.cell.status()["liveRunning"])
         plc(True)
         self.assertFalse(self.cell.status()["liveRunning"])
+        plc(False)
+        plc(True)
+        self.assertTrue(self.cell.status()["liveRunning"])
+        plc(True, running=False)
+        plc(True)
+        self.assertTrue(self.cell.status()["liveRunning"])
 
     def test_persisted_settings_remember_mapping_and_wait_after_restart(self):
         self.cell.apply_plan(self.plan)
@@ -365,7 +541,7 @@ class RealOperationTest(unittest.TestCase):
         self.cell.settings = self.cell.settings.model_copy(update={"liveBlueprint": program})
 
         def observe(io):
-            plc = self.plc.model_copy(update={"io": {"I0.0": 0, **io}})
+            plc = self.plc.model_copy(update={"io": {"I0.0": emergency_off, **io}})
             self.cell.observe("plc", plc)
 
         robot = self.abb.model_copy(update={"io": {"DO10_3": 0, "DI10_14": 0}})
@@ -383,16 +559,16 @@ class RealOperationTest(unittest.TestCase):
         self.assertEqual(run0["stepIndex"], 0)
         self.assertEqual(run0["triggeredBy"], "PLC Q8.6 = 1")
 
-        # UV arrival and the old physical input do not complete the ordinary infeed step.
+        # UV arrival interlocks the belt. The ordinary infeed step still needs its own sensor.
         self.now.return_value = 102.2
-        observe({"Q8.6": 1, "I2.2": 1, "M4.4": 1, "M4.7": 0, "I0.0": 0})
+        observe({"Q8.6": 1, "I2.2": 0, "M4.4": 1, "M4.7": 0})
         waiting_ir = self.cell.status()["blueprintRun"]
         self.assertEqual(waiting_ir["state"], "running")
         self.assertEqual(waiting_ir["stepIndex"], 0)
-        self.assertEqual(waiting_ir["waitingFor"], "等待 PLC M4.7 = 1")
+        self.assertEqual(waiting_ir["waitingFor"], "等待 PLC I2.2 = 1")
 
         # Ordinary infeed arrival completes step 0 and waits for robot DO10_3 = 1.
-        observe({"Q8.6": 0, "M4.7": 1, "I0.0": 0})
+        observe({"Q8.6": 0, "I2.2": 1})
         wait1 = self.cell.status()["blueprintRun"]
         self.assertEqual(wait1["state"], "waiting")
         self.assertEqual(wait1["stepIndex"], 1)
@@ -405,16 +581,16 @@ class RealOperationTest(unittest.TestCase):
         self.assertEqual(run1["stepIndex"], 1)
         self.assertEqual(run1["triggeredBy"], "机器人 DO10_3 = 1")
 
-        # Emergency stop PLC I0.0=1 pauses immediately.
+        # The emergency stop input pauses the real blueprint immediately.
         self.now.return_value = 103.2
-        observe({"Q8.6": 0, "I2.2": 0, "I0.0": 1})
+        observe({"Q8.6": 0, "I2.2": 0, "I0.0": emergency_on})
         paused = self.cell.status()["blueprintRun"]
         self.assertEqual(paused["state"], "paused")
         self.assertIn("急停", paused["waitingFor"])
 
         # Release E-stop and complete step 1 -> waits for robot DI10_14 = 1.
         self.now.return_value = 104.0
-        observe({"Q8.6": 0, "I2.2": 0, "I0.0": 0})
+        observe({"Q8.6": 0, "I2.2": 0})
         self.cell.observe("abb", robot)
         self.now.return_value = 105.0
         observe({"Q8.6": 0})
@@ -429,16 +605,16 @@ class RealOperationTest(unittest.TestCase):
         self.cell.observe("abb", robot.model_copy(update={"io": {"DO10_3": 0, "DI10_14": 1}}))
         self.assertEqual(self.cell.status()["blueprintRun"]["triggeredBy"], "机器人 DI10_14 = 1")
         self.now.return_value = 107.2
-        observe({"Q8.6": 0, "I2.2": 0, "I0.0": 0})
+        observe({"Q8.6": 0, "I2.2": 0})
         self.assertEqual(self.cell.status()["blueprintRun"]["state"], "completed")
 
         # Rising edge on PLC Q8.6=1 starts the next cycle cleanly.
-        observe({"Q8.6": 1, "I2.2": 0, "I0.0": 0})
+        observe({"Q8.6": 1, "I2.2": 0})
         next_cycle = self.cell.status()["blueprintRun"]
         self.assertEqual(next_cycle["state"], "running")
         self.assertEqual(next_cycle["stepIndex"], 0)
 
-    def test_uv_step_uses_m44_to_confirm_arrival(self):
+    def test_uv_step_uses_physical_sensor_or_m44_to_confirm_arrival(self):
         program = BlueprintProgramModel(steps=[BlueprintStepModel(
             id="s-1", kind="uv_convey_to_infrared", label="UV 输送", stage="cure",
             duration=1.0, inputAddress="M4.4", outputAddress="Q8.7",
@@ -447,10 +623,10 @@ class RealOperationTest(unittest.TestCase):
         self.cell.observe("abb", self.abb)
         self.cell.observe("plc", PlcObservation(io={start_signal: 0}, running=False))
         self.cell.observe("plc", self.plc.model_copy(update={"stage": "cure", "io": {
-            start_signal: 1, "Q8.7": 1, "I1.7": 1,
+            start_signal: 1, "Q8.7": 1, "I1.7": 0,
         }}))
         self.assertEqual(self.cell.status()["blueprintRun"]["state"], "running")
         self.now.return_value += 1.1
-        self.assertEqual(self.cell.status()["blueprintRun"]["waitingFor"], "等待 PLC M4.4 = 1")
+        self.assertEqual(self.cell.status()["blueprintRun"]["waitingFor"], "等待 PLC I1.7 = 1")
         self.cell.observe("plc", self.plc.model_copy(update={"stage": "cure", "io": {"M4.4": 1}}))
         self.assertEqual(self.cell.status()["blueprintRun"]["state"], "completed")

@@ -126,6 +126,10 @@ export const ASSETS: Asset[] = [
 
 export const usesRobotTool = (asset: Asset) => asset.kind === "robot" && asset.filename === ROBOT_MODEL;
 
+export function sceneRobotJoints(instance: Instance, builtInRobot: boolean): JointAngles {
+  return instance.robotJoints ?? (builtInRobot ? PROCESS.robotEditorZeroJointsDeg as JointAngles : DEFAULT_ROBOT_JOINTS);
+}
+
 function resolveBundledGantry(asset: Asset, files: SceneBundle["files"]): Asset {
   if (asset.kind === "gantry" && !Object.hasOwn(files, asset.id) &&
       (asset.filename === priorGantryModel || (asset.id === GANTRY.id && asset.filename === legacyGantryModel))) {

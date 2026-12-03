@@ -2,6 +2,7 @@ import robotPoints from "../../shared/robot-io-map.json";
 import memoryPoints from "../../shared/plc-memory-map.json";
 import { CONVEYOR_ARRIVAL } from "../sim/conveyorFeedback";
 import { PROCESS } from "../sim/types";
+import { WORKCELL_BINDINGS, WORKCELL_POINTS, workcellPointByAddress } from "../sim/workcellIo";
 
 export type PlcMemoryArea = "I" | "Q" | "M" | "V";
 export type RobotIoArea = "DI" | "DO";
@@ -62,23 +63,23 @@ function shortLabel(entry: { address: string; name: string }) {
   return `${entry.address} ${shortName}`;
 }
 
-export const PLC_INPUT_OPTIONS: [string, string][] = PLC_MEMORY_MAP
-  .filter(entry => (entry.area === "I" || entry.area === "M" || entry.area === "V") && PLC_BIT_PATTERN.test(entry.address))
+const automaticPoints = WORKCELL_POINTS.filter(point => point.mode !== "manual");
+function automaticOptions(pattern: RegExp): [string, string][] {
+  return automaticPoints.filter(point => pattern.test(point.address))
+    .map(point => [shortLabel({ address: point.address, name: point.label }), point.address]);
+}
+
+export const PLC_INPUT_OPTIONS = automaticOptions(/^[IMV]\d+\.[0-7]$/);
+
+export const PLC_PLAN_INPUT_OPTIONS: [string, string][] = PLC_MEMORY_MAP
+  .filter(entry => (entry.area === "I" || entry.area === "M") && PLC_BIT_PATTERN.test(entry.address))
   .map(entry => [shortLabel(entry), entry.address]);
 
-export const PLC_PLAN_INPUT_OPTIONS = PLC_INPUT_OPTIONS.filter(([, address]) => !address.startsWith("V"));
+export const PLC_OUTPUT_OPTIONS = automaticOptions(/^[QMV]\d+\.[0-7]$/);
 
-export const PLC_OUTPUT_OPTIONS: [string, string][] = PLC_MEMORY_MAP
-  .filter(entry => (entry.area === "Q" || entry.area === "M" || entry.area === "V") && PLC_BIT_PATTERN.test(entry.address))
-  .map(entry => [shortLabel(entry), entry.address]);
+export const PLC_I_ONLY_OPTIONS = automaticOptions(/^I\d+\.[0-7]$/);
 
-export const PLC_I_ONLY_OPTIONS: [string, string][] = PLC_MEMORY_MAP
-  .filter(entry => entry.area === "I" && PLC_BIT_PATTERN.test(entry.address))
-  .map(entry => [shortLabel(entry), entry.address]);
-
-export const PLC_Q_ONLY_OPTIONS: [string, string][] = PLC_MEMORY_MAP
-  .filter(entry => entry.area === "Q" && PLC_BIT_PATTERN.test(entry.address))
-  .map(entry => [shortLabel(entry), entry.address]);
+export const PLC_Q_ONLY_OPTIONS = automaticOptions(/^Q\d+\.[0-7]$/);
 
 export const ROBOT_DI_OPTIONS: [string, string][] = ROBOT_IO_MAP
   .filter(entry => entry.area === "DI")
@@ -96,28 +97,19 @@ export const REAL_WORK_PLAN = [
   { stage: "gantry", input: CONVEYOR_ARRIVAL.uv, output: "Q1.7" },
 ] as const;
 
-export const REAL_IO_POINT_PRESETS: readonly { address: string; action: string; label: string }[] = [
-  { address: "Q8.6", action: "infeed-belt", label: "产品输送带1电源控制" },
-  { address: "I2.2", action: "infeed-sensor", label: "输送带1物料检测" },
-  { address: "DO10_4", action: "robot-gripper", label: "机器人夹爪输出" },
-  { address: "DO10_3", action: "dispense-needle", label: "机器人喷胶输出" },
-  { address: "Q1.5", action: "camera-light", label: "视觉检测照明" },
-  { address: "M10.5", action: "vision-ok", label: "视觉结果 OK" },
-  { address: "M10.6", action: "vision-ng", label: "视觉结果 NG" },
-  { address: "Q8.7", action: "uv-belt", label: "产品输送带2电源控制" },
-  { address: "Q8.4", action: "uv-lamp", label: "UV光源电源控制" },
-  { address: "I1.7", action: "uv-sensor", label: "YZ平台物料到达检测" },
-  { address: "Q1.7", action: "gantry-gripper", label: "YZ平台夹爪" },
-];
+const actionIds = new Set(PROCESS.ioActions.map(action => action.id));
+export const REAL_IO_POINT_PRESETS = Object.entries(WORKCELL_BINDINGS).flatMap(([action, binding]) => {
+  const address = binding.output[0] ?? binding.feedback[0];
+  return address && actionIds.has(action) ? [{
+    address, action, label: workcellPointByAddress.get(address)?.label ?? lookupRobotIo(address)?.name ?? address,
+  }] : [];
+});
 
-export const SIMULATION_IO_POINT_PRESETS = [
-  ...REAL_IO_POINT_PRESETS,
-  { address: PROCESS.visionSignals.done, action: "vision-done", label: "视觉检测完成" },
-  { address: "Q0.0", action: "gantry-x", label: "Axis_0_PUL（Y 轴横移调试）" },
-  { address: "Q0.1", action: "gantry-y", label: "Axis_1_PUL（Z 轴下降调试）" },
-];
+export const SIMULATION_IO_POINT_PRESETS = REAL_IO_POINT_PRESETS;
 
 export function describePlcAddress(address: string): string {
+  const point = workcellPointByAddress.get(address);
+  if (point) return `${address} ${point.label}`;
   const entry = PLC_MEMORY_MAP.find(item => item.address === address);
   return entry ? `${entry.address} ${entry.name}` : address;
 }

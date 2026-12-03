@@ -1,12 +1,14 @@
 from contextlib import contextmanager
+import json
 from pathlib import Path
 import socket
 import struct
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import unittest
+from unittest.mock import MagicMock, patch
 
-from server.operation import Workcell
+from server.operation import AbbObservation, PlcObservation, Workcell
 from server.plc_collector import (
     AREA_DB,
     AREA_I,
@@ -15,10 +17,12 @@ from server.plc_collector import (
     PlcCollectorManager,
     PlcCollectorUpdate,
     S7Client,
+    WebPlcSampler,
     infer_plc_stage,
     poll_plc_once,
     unpack_bits,
 )
+from server.plc_web import WebPlcClient, WebPlcCredentials, WebPlcError
 
 
 def _recv_exact(sock: socket.socket, n: int) -> bytes:
@@ -207,6 +211,134 @@ class PlcCollectorTests(unittest.TestCase):
         self.assertNotIn("VD702", obs.registers)
         self.assertIsNone(summary["yAxisPos"])
         self.assertEqual(obs.registers["VD706"], 1.5)
+
+    def test_web_sampling_batches_reads_and_refreshes_background_registers_less_often(self):
+        values = {"ID0": 0x05000000, "MD0": 0x06000010, "VB710": 2,
+                  "VD702": int.from_bytes(struct.pack(">f", -315.25), "big"), "VD4216": 25}
+        connection = MagicMock()
+        requests = []
+
+        def response():
+            body = json.loads(connection.request.call_args.args[2])
+            method = body["method"]
+            params = body["params"]
+            requests.append((method, len(params) if isinstance(params, list) else 0))
+            if method == "login":
+                result = {"cookie": "test-session"}
+            elif method == "get_permission":
+                result = {"permission": {"write": True}}
+            elif method == "read":
+                self.assertEqual(connection.request.call_args.args[3]["Cookie"], "Session-Id=test-session")
+                result = {"data": [{"var": item["var"], "code": 0, "value": values.get(item["var"], 0)}
+                                   for item in params]}
+            else:
+                result = {"code": 0}
+            reply = MagicMock(status=200)
+            reply.__enter__.return_value = reply
+            reply.read.return_value = json.dumps({"id": body["id"], "result": result}).encode()
+            return reply
+
+        connection.getresponse.side_effect = response
+        with patch("server.plc_web._PlcHttpsConnection", return_value=connection), \
+             patch("server.plc_collector.time.monotonic", return_value=100.0) as clock:
+            sampler = WebPlcSampler(WebPlcClient("localhost", WebPlcCredentials("user", "digest")))
+            try:
+                first, summary = sampler.poll()
+                self.assertEqual((summary["pointCount"], summary["registerCount"]), (408, 58))
+                self.assertTrue(summary["webWriteAllowed"])
+                self.assertEqual((first.io["I0.2"], first.io["V710.1"], first.registers["MB3"]), (1, 1, 16))
+                self.assertEqual(first.registers["VD702"], -315.25)
+                self.assertEqual(first.registers["VD4216"], 25)
+
+                values.update(VD702=0, VD4216=30)
+                clock.return_value = 100.5
+                second, _ = sampler.poll()
+                self.assertEqual(second.registers["VD702"], 0)
+                self.assertEqual(second.registers["VD4216"], 25)
+                self.assertEqual(requests, [("login", 0), ("get_permission", 0), ("read", 32),
+                                            ("read", 32), ("read", 15), ("read", 30)])
+
+                clock.return_value = 104.0
+                third, _ = sampler.poll()
+                self.assertEqual(third.registers["VD4216"], 30)
+            finally:
+                sampler.close()
+        self.assertEqual(requests[-1], ("logout", 0))
+
+    def test_vision_write_is_visit_scoped_and_sends_done_after_the_exclusive_result(self):
+        with TemporaryDirectory() as tmp:
+            cell = Workcell(Path(tmp) / "workcell.json")
+            manager = PlcCollectorManager(cell, Path(tmp) / "plc.json")
+            robot = AbbObservation(running=False, joints=[0] * 6, tcpM=[0, 0, 0], goShuchu=1)
+
+            def pcb():
+                cell.observe("abb", robot.model_copy(update={"goShuchu": 2}))
+                cell.observe("abb", robot.model_copy(update={"goShuchu": 4}))
+                return cell.vision_target()
+
+            cell.observe("plc", PlcObservation(io={"M0.0": 1, "I0.0": 0, "I0.3": 0}, running=False))
+            cell.observe("abb", robot)
+            cycle, visit = pcb()
+            manager.offer_vision_result(cycle, visit, "RO", "ok")
+            self.assertEqual(manager.vision_write_status()["state"], "read-only")
+            manager.config = manager.config.model_copy(update={"accessMode": "read-write"})
+            connection = MagicMock()
+            writes = []
+            reject = set()
+
+            def response():
+                method = json.loads(connection.request.call_args.args[2])
+                if method["method"] == "write":
+                    params = method["params"]
+                    writes.append({item["var"]: item["value"] for item in params})
+                    out = [{"var": item["var"], "code": 3004 if item["var"] in reject else 0} for item in params]
+                else:
+                    out = []
+                reply = MagicMock(status=200)
+                reply.__enter__.return_value = reply
+                reply.read.return_value = json.dumps({"id": method["id"], "result": {"data": out}}).encode()
+                return reply
+
+            connection.getresponse.side_effect = response
+            with patch("server.plc_web._PlcHttpsConnection", return_value=connection):
+                client = WebPlcClient("localhost", WebPlcCredentials("test", "digest"))
+            client._cookie = "Session-Id=test"
+            with self.assertRaises(WebPlcError):
+                client.write_vision_bits({"M10.4": 1})
+            client.write_allowed = True
+            with self.assertRaises(ValueError):
+                client.write_vision_bits({"Q8.6": 1})
+            sampler = WebPlcSampler(client)
+            sample = PlcObservation(io={"M0.0": 1, "M10.4": 1, "M10.5": 1}, running=False)
+
+            cell.observe("abb", robot.model_copy(update={"goShuchu": 5}))
+            cycle, visit = pcb()
+            manager.offer_vision_result(cycle, visit, "NG", "ng")
+            manager._service_vision(sampler, sample, manager.config)
+            self.assertEqual(writes, [{"M10.4": 0}, {"M10.5": 0, "M10.6": 1}, {"M10.4": 1}])
+            self.assertEqual(manager.vision_write_status()["state"], "sent")
+            manager.offer_vision_result(cycle, visit, "DUPLICATE", "ok")
+            manager._service_vision(sampler, sample, manager.config)
+            self.assertEqual(len(writes), 3)
+
+            cell.observe("abb", robot.model_copy(update={"goShuchu": 6}))
+            manager._service_vision(sampler, sample, manager.config)
+            manager._service_vision(sampler, sample, manager.config)
+            self.assertEqual(writes[3:], [{"M10.4": 0}, {"M10.5": 0, "M10.6": 0}])
+            cycle, visit = pcb()
+            manager.offer_vision_result(cycle, visit, "FAIL", "ok")
+            reject.add("M10.6")
+            manager._service_vision(sampler, sample, manager.config)
+            self.assertEqual(writes[5:], [{"M10.4": 0}, {"M10.5": 1, "M10.6": 0}])
+            self.assertEqual(manager.vision_write_status()["state"], "failed")
+
+            cell.observe("abb", robot.model_copy(update={"goShuchu": 5}))
+            cycle, visit = pcb()
+            manager.offer_vision_result(cycle, visit, "STOP", "ng")
+            cell.observe("plc", PlcObservation(io={"M0.0": 1, "I0.3": 1}, running=False))
+            manager._service_vision(sampler, sample, manager.config)
+            self.assertEqual(manager.vision_write_status()["state"], "expired")
+            self.assertEqual(len(writes), 7)
 
 
 if __name__ == "__main__":

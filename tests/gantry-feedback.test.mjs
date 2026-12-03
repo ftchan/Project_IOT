@@ -4,7 +4,7 @@ import { after, before, test } from "node:test";
 import { Group, Object3D } from "three";
 import { createServer } from "vite";
 
-let vite, GantryFollower, Gantry, gantryReading;
+let vite, GantryFollower, Gantry, Runtime, gantryReading;
 
 before(async () => {
   vite = await createServer({
@@ -13,6 +13,7 @@ before(async () => {
   });
   ({ GantryFollower, gantryReading } = await vite.ssrLoadModule("/src/sim/gantryFeedback.ts"));
   ({ Gantry } = await vite.ssrLoadModule("/src/scene/devices.ts"));
+  ({ Runtime } = await vite.ssrLoadModule("/src/scene/Runtime.ts"));
 });
 
 after(async () => { await vite?.close(); });
@@ -20,6 +21,24 @@ after(async () => { await vite?.close(); });
 function nearly(actual, expected) {
   assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} differs from ${expected}`);
 }
+
+test("monitor gripper feedback overrides and releases the published gantry jaw pose", () => {
+  const root = new Group();
+  root.name = "gantry";
+  const jaw = new Object3D();
+  jaw.name = "left_jaw";
+  root.add(jaw);
+  const gantry = new Gantry(root, { left: jaw.name });
+  const item = { action: gantry, instance: { driven: true, gantryGripperOpen: false } };
+  const runtime = Object.assign(Object.create(Runtime.prototype), { device: () => item, editorPoseChanged() {} });
+  runtime.restoreArticulation(item);
+  const closed = jaw.position.x;
+  runtime.setIoAction("gantry-gripper", false, false);
+  assert.notEqual(jaw.position.x, closed);
+  runtime.setIoAction("gantry-gripper", undefined, false);
+  nearly(jaw.position.x, closed);
+  gantry.dispose();
+});
 
 test("Y has a right-end zero and positive Z feedback lowers the model from its centered zero", () => {
   const follower = new GantryFollower();

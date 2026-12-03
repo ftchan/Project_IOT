@@ -3,9 +3,17 @@ import { cameraApi } from "./api";
 
 const usb = /usb|uvc|industrial|工业/i;
 
+function usbInput(devices: readonly MediaDeviceInfo[]) {
+  return devices.find(device => device.kind === "videoinput" && device.deviceId && usb.test(device.label));
+}
+
+function accessDenied(error: unknown) {
+  return error instanceof DOMException && ["NotAllowedError", "SecurityError"].includes(error.name);
+}
+
 function cameraError(error: unknown) {
+  if (accessDenied(error)) return "相机访问未获授权，请检查浏览器与系统的相机权限";
   if (error instanceof DOMException) {
-    if (error.name === "NotAllowedError") return "相机访问未获授权，请检查浏览器与系统的相机权限";
     if (error.name === "NotReadableError") return "无法读取相机，请关闭占用相机的应用";
     if (["NotFoundError", "OverconstrainedError"].includes(error.name)) return "所选 USB 相机不可用";
     if (error.name === "NotSupportedError") return "当前浏览器不支持访问这台 USB 相机";
@@ -42,8 +50,9 @@ export function useUsbCamera(enabled: boolean) {
     let browserEvents: AbortController | undefined;
     let busy = false;
     let rescanQueued = false;
+    let browserAccessRequested = false;
+    let browserAccessDenied = false;
     let timer: number;
-    let deniedDevice: string | undefined;
     let healthFailures = 0;
     let previewUrl = "";
     let previewAttempts = 0;
@@ -105,7 +114,8 @@ export function useUsbCamera(enabled: boolean) {
       if (busy || controller.signal.aborted) return;
       busy = true;
       window.clearTimeout(timer);
-      let deviceId: string | undefined;
+      const requestAccess = browserAccessRequested;
+      browserAccessRequested = false;
       try {
         const token = hosted.current;
         if (token) {
@@ -115,22 +125,16 @@ export function useUsbCamera(enabled: boolean) {
         if (browserStream) return;
 
         const result = await cameraApi.devices(controller.signal);
-        const browserDevices = result.native ? [] : await media?.enumerateDevices() ?? [];
-        const device = result.native ? result.devices[0] : browserDevices.find(
-          item => item.kind === "videoinput" && item.deviceId && usb.test(item.label),
-        );
         if (controller.signal.aborted) return;
-        if (!device) {
-          deniedDevice = undefined;
-          setProblem("");
-          return;
-        }
-        deviceId = device.deviceId;
-        if (deviceId === deniedDevice) return;
-        setOpening(true);
-        setProblem("");
         if (result.native) {
-          const opened = await cameraApi.open(deviceId);
+          const device = result.devices[0];
+          if (!device) {
+            setProblem("未检测到 USB 工业相机");
+            return;
+          }
+          setOpening(true);
+          setProblem("");
+          const opened = await cameraApi.open(device.deviceId);
           if (controller.signal.aborted) {
             void cameraApi.close(opened.token).catch(() => {});
             return;
@@ -139,7 +143,32 @@ export function useUsbCamera(enabled: boolean) {
           showHostedPreview(opened.token);
           setCanCapture(true);
         } else {
-          if (!element || !media?.getUserMedia) throw new Error("相机需要本机地址或 HTTPS 页面");
+          if (browserAccessDenied) return;
+          if (!element || !media?.getUserMedia) {
+            throw new Error(window.isSecureContext ? "当前浏览器不支持相机访问" : "相机需要本机地址或 HTTPS 页面");
+          }
+          const inputs = await media.enumerateDevices();
+          if (controller.signal.aborted) return;
+          const hasNamedCamera = inputs.some(input => input.kind === "videoinput" && input.deviceId && input.label);
+          let device = usbInput(inputs);
+          if (!device && !hasNamedCamera && requestAccess) {
+            setProblem("请在浏览器提示中允许相机访问");
+            const permissionStream = await media.getUserMedia({ video: true, audio: false });
+            try {
+              if (controller.signal.aborted) return;
+              device = usbInput(await media.enumerateDevices());
+            } finally {
+              permissionStream.getTracks().forEach(track => track.stop());
+            }
+          }
+          if (controller.signal.aborted) return;
+          if (!device) {
+            setProblem(hasNamedCamera || requestAccess ? "未检测到 USB 工业相机" : "点击检测连接并允许相机访问");
+            return;
+          }
+          const { deviceId } = device;
+          setOpening(true);
+          setProblem("");
           const stream = await media.getUserMedia({
             video: { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
             audio: false,
@@ -187,7 +216,7 @@ export function useUsbCamera(enabled: boolean) {
         setOnline(true);
       } catch (error) {
         if (!controller.signal.aborted) {
-          if (error instanceof DOMException && error.name === "NotAllowedError") deniedDevice = deviceId;
+          if (accessDenied(error)) browserAccessDenied = true;
           disconnect(cameraError(error));
         }
       } finally {
@@ -201,12 +230,13 @@ export function useUsbCamera(enabled: boolean) {
     }
 
     function rescan() {
-      deniedDevice = undefined;
+      browserAccessDenied = false;
       if (busy) rescanQueued = true;
       else void refresh();
     }
 
     detectConnection.current = () => {
+      browserAccessRequested = true;
       setOpening(true);
       rescan();
     };

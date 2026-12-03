@@ -255,6 +255,11 @@
 }
 .handoff-readings { border-collapse: collapse; width: 100%; margin: 10px 0; font-variant-numeric: tabular-nums; }
 .handoff-readings th, .handoff-readings td { padding: 5px; border-bottom: 1px solid var(--ef-rule); text-align: left; }
+.workcell-point-table { overflow: auto; max-height: 34rem; }
+.workcell-point-table th { white-space: nowrap; }
+.point-override-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.point-override-controls input { width: 7rem; }
+.point-override-controls button[aria-pressed="true"] { outline: 2px solid currentColor; }
 
 .operation-abb[data-connected="true"] {
   border-color: var(--ef-ink);

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { LINE_API, type Cycle } from "../sim/types";
 import { time } from "../vision/presentation";
-import "./cycle-comparison.css";
+import "./routing-evidence.css";
 
 const destinations = { uv: "UV 入口", finished: "成品区", reject: "废料区" };
 type RoutingState = Pick<Cycle, "destination" | "routingConflict" | "routingEvents">;

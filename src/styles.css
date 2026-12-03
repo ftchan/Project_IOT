@@ -1904,6 +1904,15 @@ svg {
 .node-list dd {
   font-family: var(--ef-font-mono);
 }
+.node-list .robot-feedback > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px;
+}
+.robot-feedback dd {
+  white-space: nowrap;
+}
 
 @media (max-width: 1000px) {
   .blueprint-grid {
@@ -2531,6 +2540,10 @@ svg {
   }
 }
 @media (max-width: 960px) {
+  .route-replay .world {
+    bottom: auto;
+    height: max(var(--body-top), 54dvh);
+  }
   .trace-workbench {
     padding: max(var(--body-top), 54dvh) var(--edge) var(--edge);
   }

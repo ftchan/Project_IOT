@@ -87,6 +87,7 @@ export interface BlueprintLiveTelemetry {
   elapsed: number;
   totalDuration: number;
   activeSignals: readonly string[];
+  goShuchu?: import("../sim/types").RobotWorkState;
   joints: [number, number, number, number, number, number];
   waitingFor?: string | null;
   triggeredBy?: string | null;

@@ -496,7 +496,7 @@
 }
 
 .quality-photo-legend [data-mark="target"] { background: #37ccfa; }
-.quality-photo-legend [data-mark="glue"] { background: #56c334; }
+.quality-photo-legend [data-mark="glue"], .quality-photo-legend [data-mark="board"] { background: #56c334; }
 .quality-photo-legend [data-mark="gap"] { background: #ff8718; }
 .quality-photo-legend [data-mark="width"] { background: #2357bf; }
 .quality-photo-legend [data-mark="residue"] { background: #c74ddd; }

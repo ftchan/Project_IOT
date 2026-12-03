@@ -34,6 +34,7 @@ from .operation import (
     PROCESS,
     robot_io_from_signals,
 )
+from .workcell_io import ROBOT_STATE_SIGNAL, robot_state_from_signals
 
 ROOT = Path(__file__).resolve().parents[1]
 LINE = PROCESS["line"]
@@ -42,6 +43,7 @@ RWS_TIMEOUT = 2.2
 MAX_RWS_BYTES = 2 * 1024 * 1024
 MIN_MOTION_INTERVAL = 0.4
 IDLE_MOTION_INTERVAL = 1.2
+TRACE_MOTION_INTERVAL = 0.125
 
 
 class AbbCollectorConfig(BaseModel):
@@ -129,7 +131,10 @@ def _parse_rws_items(raw: bytes, kind: str | None = None, title: str | None = No
                 continue
             if title is not None and item_title and item_title != title:
                 continue
-            items.append({k: str(v) for k, v in item.items() if not k.startswith("_") and v is not None})
+            fields = {k: str(v) for k, v in item.items() if not k.startswith("_") and v is not None}
+            if item_title:
+                fields["_title"] = item_title
+            items.append(fields)
         return items
     root = ElementTree.fromstring(raw)
     items = []
@@ -163,17 +168,32 @@ def rws_optional_state(client, url: str, kind: str, title: str | None = None, ti
         return None
 
 
-def rws_signals(client, base_url: str, timeout: float = RWS_TIMEOUT) -> tuple[list[AbbSignal], dict[str, int]]:
+def rws_signals(client, base_url: str, timeout: float = RWS_TIMEOUT, *, cache=None) -> tuple[list[AbbSignal], dict[str, int]]:
     raw = rws_get(client, base_url + "/rw/iosystem/signals?json=1", timeout=timeout)
     rows = _parse_rws_items(raw)
     signals: list[AbbSignal] = []
     seen = set()
+    if cache:
+        cache.group_path = None
     for row in rows:
         sig_type = (row.get("type") or "").upper()
         name = (row.get("name") or row.get("_title") or "").strip()
-        if sig_type not in {"DI", "DO"} or not name or name in seen:
+        if sig_type not in {"DI", "DO", "GO"} or not name or name in seen:
             continue
-        raw_val = (row.get("lvalue") or "0").strip()
+        raw_val = (row.get("lvalue") or "").strip()
+        if sig_type == "GO":
+            title = row.get("_title", "").split("/")
+            if cache and name.lower() == ROBOT_STATE_SIGNAL and len(title) == 3 and all(title):
+                cache.group_path = "/".join(quote(part, safe="") for part in title)
+            try:
+                numeric = float(raw_val)
+            except ValueError:
+                continue
+            if not math.isfinite(numeric) or not numeric.is_integer():
+                continue
+            seen.add(name)
+            signals.append(AbbSignal(name=name, type="GO", value=int(numeric), category=(row.get("category") or "")[:80]))
+            continue
         try:
             numeric = int(round(float(raw_val)))
         except ValueError:
@@ -300,6 +320,7 @@ class RwsPollingCache:
         self.resources = {}
         self.running = False
         self.use_default_tcp = False
+        self.group_path = None
 
     def read(self, key, interval, fetch):
         now = time.monotonic()
@@ -415,16 +436,32 @@ def poll_abb_once(
                 module_name = primary_mod or None
                 program = "/".join(v for v in (active_prog_name, primary_mod) if v)
 
-    signals, robot_io = (None, None)
+    signals, robot_io, group_state = (None, None, None)
     if include_signals:
         def read_signals():
             try:
-                values, bits = rws_signals(client, base)
+                values, bits = rws_signals(client, base, cache=cache)
                 return values or None, bits or None
             except (HTTPError, URLError, OSError, ValueError, ElementTree.ParseError, json.JSONDecodeError):
                 return None, None
 
+        cached_signals = cache.resources.get("signals") if cache else None
         signals, robot_io = read("signals", 1.5 if running else 6.0, read_signals)
+        if not cache or cache.resources.get("signals") is not cached_signals:
+            group_state = robot_state_from_signals(signals)
+        if cache and cache.group_path and cache.resources.get("signals") is cached_signals:
+            try:
+                row = rws_optional_state(client, f"{base}/rw/iosystem/signals/{cache.group_path}?json=1", "ios-signal")
+                if row and row.get("type", "").upper() == "GO":
+                    group_state = robot_state_from_signals([
+                        AbbSignal(name=ROBOT_STATE_SIGNAL, type="GO", value=float(row["lvalue"])),
+                    ])
+            except (HTTPError, URLError, OSError, ValueError, KeyError):
+                pass
+            signals = [signal for signal in signals or () if
+                       signal.type != "GO" or signal.name.lower() != ROBOT_STATE_SIGNAL]
+            if group_state is not None:
+                signals.append(AbbSignal(name=ROBOT_STATE_SIGNAL, type="GO", value=group_state))
 
     return AbbObservation(
         running=running,
@@ -432,7 +469,8 @@ def poll_abb_once(
         tcpM=position,
         tcpValid=tcp_valid,
         io=robot_io,
-        signals=signals,
+        signals=signals or None,
+        goShuchu=group_state,
         opMode=op_mode or None,
         ctrlState=ctrl_state or None,
         execState=exec_state,
@@ -503,6 +541,9 @@ class AbbCollectorManager:
         with self.lock:
             self.connected = False
             self.error = ""
+        self._wake.set()
+
+    def request_sample(self):
         self._wake.set()
 
     def status(self) -> dict:
@@ -581,6 +622,7 @@ class AbbCollectorManager:
             "program": obs.program,
             "line": obs.line,
             "signalCount": len(obs.signals or []),
+            "goShuchu": obs.goShuchu,
             "programLines": len(program_source.lines) if program_source else 0,
         }
 
@@ -656,8 +698,11 @@ class AbbCollectorManager:
                     self.error = ""
                     self.sample_count += 1
                 failures = 0
-                interval = max(float(cfg.interval), MIN_MOTION_INTERVAL if obs.running else IDLE_MOTION_INTERVAL)
-                self._wake.wait(max(.10, interval - (time.monotonic() - started)))
+                motion_active = obs.running or obs.goShuchu is not None
+                recording = self.workcell.trace_recording_active()
+                interval = (TRACE_MOTION_INTERVAL if recording else
+                            max(float(cfg.interval), MIN_MOTION_INTERVAL if motion_active else IDLE_MOTION_INTERVAL))
+                self._wake.wait(max(.04 if recording else .10, interval - (time.monotonic() - started)))
                 continue
             except HTTPError as err:
                 detail = f"机器人 RWS 认证或接口错误（HTTP {err.code}）"

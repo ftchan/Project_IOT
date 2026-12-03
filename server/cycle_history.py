@@ -106,7 +106,16 @@ def routing_rows(db, ids):
     return grouped
 
 
-def cycle_summary(cycle_id, duration, shots, receipts):
+def cycle_ends(db, ids):
+    rows = db.execute(f"""
+        SELECT cycle_id, status, elapsed, observed_ms FROM operation_cycle_ends
+        WHERE cycle_id IN ({','.join('?' for _ in ids)})
+    """, ids)
+    return {row["cycle_id"]: {"cycleId": row["cycle_id"], "status": row["status"],
+                              "elapsed": row["elapsed"], "observedAtMs": row["observed_ms"]} for row in rows}
+
+
+def cycle_summary(cycle_id, duration, shots, receipts, end=None):
     arrivals = [event for event in receipts if event["phase"] == "completed"]
     terminals = [event for event in arrivals if event["destination"] in ("finished", "reject")]
     relevant = terminals or arrivals or receipts
@@ -119,13 +128,21 @@ def cycle_summary(cycle_id, duration, shots, receipts):
     contradictory_arrivals = "reject" in destinations and bool(destinations - {"reject"})
     conflict |= contradictory_arrivals
     verdict = last["verdict"] if last else (chosen["result"] if chosen else None)
+    robot_end = end["status"] if end and end["status"] in ("ok", "ng") else None
+    if robot_end:
+        conflict |= verdict in ("ok", "ng") and verdict != robot_end
+        verdict = robot_end
     decision_id = last["inspectionId"] if last else (chosen["sessionId"] if chosen else None)
-    return {
+    summary = {
         "cycleId": cycle_id, "duration": duration, "captureCount": len(shots),
         "result": verdict, "decisionInspectionId": decision_id,
-        "destination": terminals[-1]["destination"] if terminals and not contradictory_arrivals else None,
+        "destination": (("finished" if robot_end == "ok" else "reject") if robot_end else
+                        (terminals[-1]["destination"] if terminals and not contradictory_arrivals else None)),
         "routingConflict": conflict,
     }
+    if end:
+        summary["end"] = end
+    return summary
 
 
 def cycle_list(archive, limit, cycle_id=None):
@@ -162,14 +179,16 @@ def cycle_list(archive, limit, cycle_id=None):
         if not ids:
             return []
         routes = routing_rows(db, ids)
+        ends = cycle_ends(db, ids)
     shots = inspections(ids)
-    return [cycle_summary(i, recent[i][1], shots[i], routes[i]) for i in ids]
+    return [cycle_summary(i, recent[i][1], shots[i], routes[i], ends.get(i)) for i in ids]
 
 
 def replay_observations(rows, include_frames):
-    frames, events = [], []
+    frames, events, plc_samples = [], [], []
     plc = abb = None
     last_stage = None
+    last_abb_id = None
     for row in rows:
         stage = row["stage"]
         if stage not in stages:
@@ -184,26 +203,36 @@ def replay_observations(rows, include_frames):
             if not include_frames:
                 continue
             plc = row, json.loads(row["payload"])
+            plc_samples.append({"elapsed": row["elapsed"], "stage": stage,
+                                "validUntil": row["elapsed"] + sample_timeout,
+                                "io": plc[1].get("io", {}), "registers": plc[1].get("registers", {})})
         else:
             abb = row, json.loads(row["payload"])
-        if not plc or not abb or plc[0]["stage"] != stage or abb[0]["stage"] != stage:
+        if not abb or abb[0]["stage"] != stage or abb[0]["id"] == last_abb_id:
             continue
-        age = abs(plc[0]["observed_ms"] - abb[0]["observed_ms"]) / 1000
-        if age > sample_timeout:
+        pose = abb[0]
+        age = abs(plc[0]["observed_ms"] - pose["observed_ms"]) / 1000 if plc and plc[0]["stage"] == stage else None
+        paired = age is not None and age <= sample_timeout
+        if not paired and not pose["cycle_id"].startswith("JOB-"):
             continue
+        plc_data = plc[1] if paired else {}
+        last_abb_id = pose["id"]
         index = stages[stage]
         frames.append({
-            "source": "live", "cycleId": row["cycle_id"], "sequence": row["id"], "elapsed": row["elapsed"],
+            "source": "live", "cycleId": pose["cycle_id"], "sequence": pose["id"], "elapsed": pose["elapsed"],
             "stage": stage, "stageIndex": index, "stageProgress": 0, "captures": [],
-            "observedAt": utc_stamp(row["observed_ms"]), "validUntil": row["elapsed"] + sample_timeout - age,
-            "plc": {"io": plc[1]["io"], "registers": plc[1].get("registers", {}), "step": index + 1, "captureSeq": 0},
+            "observedAt": utc_stamp(pose["observed_ms"]),
+            "validUntil": pose["elapsed"] + sample_timeout - (age if paired else 0),
+            "plc": {"io": plc_data.get("io", {}), "registers": plc_data.get("registers", {}),
+                    "step": index + 1, "captureSeq": 0},
             "abb": {key: value for key, value in abb[1].items() if key != "running"},
         })
     frames.sort(key=lambda frame: (frame["elapsed"], frame["sequence"]))
-    return frames, events
+    plc_samples.sort(key=lambda sample: sample["elapsed"])
+    return frames, events, plc_samples
 
 
-def read_trace(db, cycle_id, stage=None, limit=700):
+def read_trace(db, cycle_id, stage=None, limit=PROCESS["trajectoryPointLimit"]):
     where = "cycle_id=?" + (" AND stage=?" if stage else "")
     args = (cycle_id, stage) if stage else (cycle_id,)
     modern = db.execute(f"SELECT 1 FROM operation_trace WHERE {where} LIMIT 1", args).fetchone()
@@ -247,8 +276,8 @@ def read_cycle(archive, cycle_id, include_frames=True, include_trace=False):
                         COUNT(*) OVER (PARTITION BY device) AS total FROM operation_samples WHERE cycle_id=?
                 )
                 SELECT operation_samples.* FROM ranked JOIN operation_samples USING(id)
-                WHERE rn=total OR (rn-1) % MAX(1,(total+1197)/1199)=0 ORDER BY observed_ms,id
-            """, (cycle_id,)).fetchall()
+                WHERE rn=total OR (rn-1) % MAX(1,(total+?-3)/(?-1))=0 ORDER BY observed_ms,id
+            """, (cycle_id, PROCESS["trajectoryPointLimit"], PROCESS["trajectoryPointLimit"])).fetchall()
         else:
             rows = db.execute("""
                 WITH boundaries AS (
@@ -260,6 +289,7 @@ def read_cycle(archive, cycle_id, include_frames=True, include_trace=False):
             """, (cycle_id,)).fetchall()
         rollup = db.execute("SELECT elapsed FROM operation_cycle_rollup WHERE cycle_id=?", (cycle_id,)).fetchone()
         receipts = routing_rows(db, [cycle_id])[cycle_id]
+        end = cycle_ends(db, [cycle_id]).get(cycle_id)
         trace = read_trace(db, cycle_id) if include_trace else {}
         timings = [dict(row) for row in db.execute("""
             SELECT stage, visit, MAX(CASE WHEN phase='start' THEN elapsed END) AS startElapsed,
@@ -277,7 +307,7 @@ def read_cycle(archive, cycle_id, include_frames=True, include_trace=False):
     shots = inspections([cycle_id])[cycle_id]
     if not rows and not receipts and not shots and not timings and not rollup:
         raise HTTPException(404, "工件记录不存在")
-    frames, events = replay_observations(rows, include_frames)
+    frames, events, plc_samples = replay_observations(rows, include_frames)
     if timings:
         timed_stages = {visit["stage"] for visit in timings if visit["startElapsed"] is not None}
         events = [event for event in events if event.get("stage") not in timed_stages]
@@ -290,9 +320,11 @@ def read_cycle(archive, cycle_id, include_frames=True, include_trace=False):
                            "result": shot["result"], "observedAt": shot["capturedAt"]})
     duration = max([rollup["elapsed"] if rollup else 0] + [row["elapsed"] for row in rows] + [event["at"] for event in events] +
                    [item[key] for item in timings for key in ("startElapsed", "endElapsed") if item[key] is not None], default=0)
-    summary = cycle_summary(cycle_id, duration, shots, receipts)
+    summary = cycle_summary(cycle_id, duration, shots, receipts, end)
     result = {**summary, "captures": shots, "frames": frames, "events": sorted(events, key=lambda e: e["at"]),
               "routingEvents": receipts, "stageTimings": timings, **trace}
+    if include_frames:
+        result["plcSamples"] = plc_samples
     return result
 
 
@@ -304,7 +336,7 @@ def history_router(archive, workcell):
         def guard():
             with workcell.production_event_access(run) as allowed:
                 if not allowed:
-                    raise HTTPException(412, "当前没有匹配的自动作业，生产事件未入库。")
+                    raise HTTPException(412, "当前没有匹配的真实作业，生产事件未入库。")
                 yield
 
         with guard():

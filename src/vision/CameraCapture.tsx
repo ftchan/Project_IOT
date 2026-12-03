@@ -67,12 +67,12 @@ export function CameraCapture({ onCaptured, extraActions }: {
 
   return <div className="camera-capture">
     <div className="camera-feed">
-      <video ref={video} muted playsInline aria-label="USB 摄像头实时预览" />
+      <video ref={video} autoPlay muted playsInline hidden={!camera.stream} aria-label="USB 摄像头实时预览" />
       {camera.preview && <img key={camera.preview} src={camera.preview} alt="USB 摄像头实时预览"
         onError={() => camera.previewFailed(camera.preview)} />}
       {!camera.online && <div className="camera-placeholder">
         <CameraOff aria-hidden="true" size={28} />
-        <span role="status">{camera.opening ? "正在检测 USB 摄像头…" : camera.problem || "未接入 USB 摄像头"}</span>
+        <span role="status">{camera.problem || (camera.opening ? "正在检测 USB 摄像头…" : "未接入 USB 摄像头")}</span>
         <Button disabled={camera.opening} onClick={camera.detectConnection}>检测连接</Button>
       </div>}
     </div>

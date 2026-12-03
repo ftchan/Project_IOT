@@ -1,0 +1,194 @@
+"""Authenticated, read-only access to the Siemens S7-200 SMART Web API."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from hashlib import sha256, sha512
+from http.client import HTTPException, HTTPSConnection
+import json
+import os
+from pathlib import Path
+import re
+import ssl
+from typing import Any
+
+
+_MAX_READ_ITEMS = 32
+_MAX_RESPONSE_BYTES = 64 * 1024
+_COOKIE = re.compile(r"(?:Session-Id=)?[A-Za-z0-9+/=_-]+")
+_WIDTHS = {"B": 1, "W": 2, "D": 4}
+
+
+class WebPlcError(RuntimeError):
+    """A WebPLC connection or response could not be used."""
+
+
+def _unprotect_password(value: str) -> str:
+    if os.name != "nt":
+        raise ValueError("此 WebPLC 凭据由 Windows 加密，请使用环境变量配置账号。")
+
+    import ctypes
+    from ctypes import wintypes
+
+    class DataBlob(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("data", ctypes.c_void_p)]
+
+    encrypted = bytes.fromhex(value)
+    buffer = ctypes.create_string_buffer(encrypted)
+    source = DataBlob(len(encrypted), ctypes.cast(buffer, ctypes.c_void_p))
+    result = DataBlob()
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    if not crypt32.CryptUnprotectData(ctypes.byref(source), None, None, None, None, 1, ctypes.byref(result)):
+        raise ValueError("当前 Windows 用户无法解密 WebPLC 凭据。")
+    try:
+        return ctypes.string_at(result.data, result.size).decode("utf-16-le")
+    finally:
+        ctypes.memset(result.data, 0, result.size)
+        kernel32.LocalFree(result.data)
+
+
+@dataclass(frozen=True)
+class WebPlcCredentials:
+    username: str
+    password_digest: str = field(repr=False)
+    certificate_sha256: str = ""
+
+    @classmethod
+    def load(cls, host: str, path: Path) -> WebPlcCredentials:
+        username = os.environ.get("IOT_PLC_WEB_USERNAME", "")
+        password = os.environ.get("IOT_PLC_WEB_PASSWORD", "")
+        fingerprint = os.environ.get("IOT_PLC_WEB_CERT_SHA256", "")
+        if not username and not password:
+            try:
+                saved = json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError as error:
+                raise ValueError("请先配置 WebPLC 的账号和密码。") from error
+            except (OSError, ValueError) as error:
+                raise ValueError("无法读取 WebPLC 凭据配置。") from error
+            if not isinstance(saved, dict) or saved.get("host") != host:
+                raise ValueError("保存的 WebPLC 凭据与当前 PLC 地址不匹配。")
+            username = saved.get("username")
+            fingerprint = saved.get("certificateSha256", "")
+            protected = saved.get("protectedPassword")
+            if not isinstance(protected, str) or not re.fullmatch(r"[0-9a-fA-F]+", protected):
+                raise ValueError("WebPLC 凭据格式无效。")
+            password = _unprotect_password(protected)
+
+        if not isinstance(username, str) or not username.strip() or not password:
+            raise ValueError("请同时配置 WebPLC 的账号和密码。")
+        if not isinstance(fingerprint, str):
+            raise ValueError("WebPLC 的 SHA-256 证书指纹无效。")
+        fingerprint = fingerprint.strip().replace(":", "").lower()
+        if fingerprint and not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+            raise ValueError("WebPLC 的 SHA-256 证书指纹须为 64 位十六进制数。")
+        return cls(username.strip(), sha512(password.encode("utf-8")).hexdigest(), fingerprint)
+
+
+class _PlcHttpsConnection(HTTPSConnection):
+    def __init__(self, host: str, fingerprint: str, timeout: float):
+        context = ssl.create_default_context()
+        if fingerprint:
+            # A configured pin authenticates the PLC even with a factory certificate.
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+        super().__init__(host, port=443, timeout=timeout, context=context)
+        self._fingerprint = fingerprint
+
+    def connect(self):
+        super().connect()
+        if self._fingerprint and sha256(self.sock.getpeercert(binary_form=True)).hexdigest() != self._fingerprint:
+            self.close()
+            raise WebPlcError("WebPLC HTTPS 证书指纹与本机配置不匹配。")
+
+
+class WebPlcClient:
+    def __init__(self, host: str, credentials: WebPlcCredentials, timeout: float = 2.5):
+        self._connection = _PlcHttpsConnection(host, credentials.certificate_sha256, timeout)
+        self._credentials = credentials
+        self._cookie = ""
+        self._request_id = 0
+        self.write_allowed = False
+
+    def _rpc(self, method: str, params: Any) -> dict:
+        self._request_id += 1
+        body = json.dumps({"jsonrpc": "2.0", "id": self._request_id, "method": method, "params": params},
+                          separators=(",", ":")).encode("utf-8")
+        headers = {"Content-Type": "application/json; charset=utf-8", "Connection": "keep-alive"}
+        if self._cookie:
+            headers["Cookie"] = self._cookie
+        try:
+            self._connection.request("POST", "/Web_api", body, headers)
+            with self._connection.getresponse() as response:
+                if response.status != 200:
+                    raise WebPlcError(f"WebPLC 返回 HTTP {response.status}。")
+                data = response.read(_MAX_RESPONSE_BYTES + 1)
+            if len(data) > _MAX_RESPONSE_BYTES:
+                raise WebPlcError("WebPLC 响应超过大小上限。")
+            payload = json.loads(data)
+        except (OSError, HTTPException, ValueError) as error:
+            self._connection.close()
+            raise WebPlcError(f"WebPLC {method} 请求未收到有效响应。") from error
+        if not isinstance(payload, dict) or str(payload.get("id")) != str(self._request_id):
+            raise WebPlcError("WebPLC 返回了不匹配的响应。")
+        result = payload.get("result")
+        if isinstance(result, dict) and result.get("code", 0) == 0:
+            return result
+        error = payload.get("error", result)
+        code = error.get("code") if isinstance(error, dict) else None
+        suffix = f"（错误码 {code}）" if type(code) is int else ""
+        raise WebPlcError(f"WebPLC {method} 失败{suffix}。")
+
+    def _login(self):
+        login = self._rpc("login", {"username": self._credentials.username, "password": self._credentials.password_digest})
+        token = login.get("cookie")
+        if not isinstance(token, str) or not _COOKIE.fullmatch(token):
+            raise WebPlcError("WebPLC 未返回有效的登录会话。")
+        self._cookie = token if token.startswith("Session-Id=") else f"Session-Id={token}"
+        permissions = self._rpc("get_permission", None).get("permission")
+        self.write_allowed = isinstance(permissions, dict) and permissions.get("write") is True
+
+    def read(self, addresses: tuple[str, ...]) -> dict[str, int]:
+        if not self._cookie:
+            self._login()
+        values: dict[str, int] = {}
+        for offset in range(0, len(addresses), _MAX_READ_ITEMS):
+            batch = addresses[offset : offset + _MAX_READ_ITEMS]
+            data = self._rpc("read", [{"var": address, "mode": "unsigned"} for address in batch]).get("data")
+            if not isinstance(data, list) or len(data) != len(batch):
+                raise WebPlcError("WebPLC 返回的读取项数量不匹配。")
+            for address, item in zip(batch, data, strict=True):
+                if not isinstance(item, dict) or item.get("var") != address or item.get("code") != 0:
+                    raise WebPlcError(f"WebPLC 无法读取 {address}。")
+                value = item.get("value")
+                if type(value) is not int or not 0 <= value < 1 << (8 * _WIDTHS[address[1]]):
+                    raise WebPlcError(f"WebPLC 返回的 {address} 数值无效。")
+                values[address] = value
+        return values
+
+    def write_vision_bits(self, values: dict[str, int]):
+        if not self._cookie or not self.write_allowed:
+            raise WebPlcError("WebPLC 会话未授予写入权限。")
+        if not values or any(address not in {"M10.4", "M10.5", "M10.6"} or value not in (0, 1)
+                             for address, value in values.items()):
+            raise ValueError("只能写入视觉握手的 M10.4–M10.6 位。")
+        params = [{"var": address, "mode": "unsigned", "value": value} for address, value in values.items()]
+        result = self._rpc("write", params)
+        data = result.get("data")
+        if not isinstance(data, list) or len(data) != len(values):
+            raise WebPlcError("WebPLC 返回的写入项数量不匹配。")
+        for address, item in zip(values, data, strict=True):
+            if not isinstance(item, dict) or item.get("var") != address or item.get("code") != 0:
+                raise WebPlcError(f"WebPLC 无法写入视觉结果位 {address}。")
+
+    def close(self):
+        try:
+            if self._cookie:
+                self._rpc("logout", None)
+        except WebPlcError:
+            pass
+        finally:
+            self._cookie = ""
+            self._connection.close()

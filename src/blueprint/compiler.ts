@@ -1,6 +1,6 @@
 import type * as Blockly from "blockly";
 import { PLC_PLAN_INPUT, WORK_PLAN_OUTPUT, type Operation } from "../scene/document";
-import { CONVEYOR_ARRIVAL } from "../sim/conveyorFeedback";
+import { CONVEYOR_ARRIVAL, CONVEYOR_INTERLOCK } from "../sim/conveyorFeedback";
 import { PROCESS, STEPS } from "../sim/types";
 import { describePlcAddress, describeRobotIoAddress, REAL_WORK_PLAN } from "./plcMemoryMap";
 import type { BlueprintProgram, BlueprintStep } from "./types";
@@ -13,8 +13,7 @@ const UV = PROCESS.blueprintUv;
 function conveyorArrivalInput(block: Blockly.Block, conveyor: keyof typeof CONVEYOR_ARRIVAL) {
   const arrival = CONVEYOR_ARRIVAL[conveyor];
   const input = fieldString(block, "IN", arrival);
-  const legacy = conveyor === "infeed" ? "I2.2" : "I1.7";
-  return input === legacy ? arrival : input;
+  return input === CONVEYOR_INTERLOCK[conveyor] ? arrival : input;
 }
 
 export function updateConveyorBlocks(workspace: Blockly.Workspace) {
@@ -165,6 +164,7 @@ export function compileWorkspace(
             duration: Math.max(2.4, flashSeconds + 1.4),
             outputAddress,
             inputAddress: "M10.7",
+            feedbackAddresses: FEEDBACK.abb_inspect_camera,
           });
           break;
         }
@@ -290,12 +290,12 @@ export function compileWorkspace(
         }
         case "io_gantry_x": {
           const target = fieldString(block, "POSE", "pick");
-          pushStep({ blockId, kind: "set_gantry_x", label: `龙门水平轴移至${gantryXLabel(target)}`, stage: "gantry", duration: 1.3, target, outputAddress: "Q0.0" });
+          pushStep({ blockId, kind: "set_gantry_x", label: `滑台 Y 轴移至${gantryXLabel(target)}`, stage: "gantry", duration: 1.3, target, feedbackAddresses: ["VD702"] });
           break;
         }
         case "io_gantry_y": {
           const target = fieldString(block, "POSE", "raised");
-          pushStep({ blockId, kind: "set_gantry_y", label: `龙门垂直轴移至${gantryYLabel(target)}`, stage: "gantry", duration: 1.1, target, outputAddress: "Q0.1" });
+          pushStep({ blockId, kind: "set_gantry_y", label: `滑台 Z 轴移至${gantryYLabel(target)}`, stage: "gantry", duration: 1.1, target, feedbackAddresses: ["VD802"] });
           break;
         }
         case "io_gantry_gripper": {

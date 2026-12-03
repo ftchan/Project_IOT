@@ -19,6 +19,7 @@ from starlette.concurrency import run_in_threadpool
 import numpy as np
 
 from .operation_archive import utc_stamp
+from .local_access import is_local
 from .vision import (MAX_UPLOAD, SAMPLES, Evaluation, adjudicate, combined_overlay, evaluate, findings_for,
                      image_from_bytes, image_quality, jpeg, measure_glue, recipe)
 from .vision_profiles import encoded_recipe, recipe_digest
@@ -37,7 +38,7 @@ class CreateSession(BaseModel):
 
 
 def utc_now():
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+    return utc_stamp(round(datetime.now(timezone.utc).timestamp() * 1000))
 
 
 @lru_cache(maxsize=4)
@@ -292,6 +293,8 @@ def capture_context(request: Request):
 @router.get("/plc-handoff")
 def plc_handoff(request: Request):
     cell = request.app.state.workcell
+    collector = getattr(request.app.state, "plc_collector", None)
+    transmission = collector.vision_write_status() if collector else None
     context = cell.capture_context()
     shot = None
     if context["mode"] == "bound":
@@ -300,8 +303,8 @@ def plc_handoff(request: Request):
                 SELECT s.id, json_extract(c.result,'$.status') AS verdict FROM sessions s
                 JOIN captures c ON c.session_id=s.id AND c.sequence=2
                 WHERE s.source='camera' AND s.workpiece=? AND json_extract(c.result,'$.inspectionVisit')=?
-                ORDER BY c.recorded DESC, s.rowid DESC LIMIT 1
-            """, (context["cycleId"], context["token"])).fetchone()
+                ORDER BY (s.id = ?) DESC, c.recorded DESC, s.rowid DESC LIMIT 1
+            """, (context["cycleId"], context["token"], transmission["inspectionId"] if transmission else "")).fetchone()
     snapshot = cell.snapshot()
     current = cell.capture_context()
     active = current["mode"] == "bound" and current["token"] == context["token"]
@@ -314,7 +317,8 @@ def plc_handoff(request: Request):
         io = {}
     return {"cycleId": context["cycleId"] if active else None, "inspectionId": shot["id"] if active and shot else None,
             "verdict": verdict, "expected": expected if active else None,
-            "readback": {bit: io.get(bit) for bit in (*expected, "I3.6", "Q8.4")}}
+            "transmission": transmission,
+            "readback": {bit: io.get(bit) for bit in (*expected, "M10.0", "M10.1", "I3.6", "Q8.4")}}
 
 
 @router.post("/camera-capture", status_code=201)
@@ -327,7 +331,8 @@ async def camera_capture(request: Request, background: BackgroundTasks, binding:
     image = await read_upload(request)
     trigger = str(triggerId) if triggerId else None
     request_id = trigger or (str(requestId) if requestId else None)
-    valid = context.get("triggerId") == trigger if trigger else cell.capture_context()["token"] == expected
+    current = cell.capture_context()
+    valid = current["token"] == expected and (not trigger or current.get("triggerId") == trigger)
     if context["mode"] == "unavailable" or expected != context["token"] or not valid:
         if request_id:
             with database() as connection:
@@ -337,8 +342,13 @@ async def camera_capture(request: Request, background: BackgroundTasks, binding:
                     return saved
         raise HTTPException(409, context.get("reason", "拍照期间工件或工序已切换，请确认当前工件后重新拍照"))
     saved = await run_in_threadpool(save_camera_capture, image, context, request_id, recorded, trigger=bool(trigger))
+    capture = saved["captures"][0]
+    collector = getattr(request.app.state, "plc_collector", None)
+    if (collector and is_local(request) and context["mode"] == "bound" and saved["workpiece"] == context["cycleId"] and
+            capture.get("inspectionVisit") == context["token"]):
+        collector.offer_vision_result(saved["workpiece"], context["token"], saved["id"], capture["status"])
     if cell.reserve_quality_announcement(saved["id"]):
-        background.add_task(announce_quality, cell, saved["id"], saved["workpiece"], saved["captures"][0],
+        background.add_task(announce_quality, cell, saved["id"], saved["workpiece"], capture,
                             "live", context.get("traceStartMs"))
     return saved
 

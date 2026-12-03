@@ -85,9 +85,10 @@ export function usePlayer(refreshUi = true) {
     setError(null);
   }, []);
 
-  const readFrame = useCallback(() => playback ? frameFromHistory(playback.cycle, readElapsed(playback)) : null, [playback]);
+  const readTime = useCallback(() => playback ? readElapsed(playback) : 0, [playback]);
+  const readFrame = useCallback(() => playback ? frameFromHistory(playback.cycle, readTime()) : null, [playback, readTime]);
 
   // A lightweight UI tick re-renders the timeline, while Three.js interpolates independently.
   void refresh;
-  return { playback, elapsed, playing, loading, error, pin, seek, toggle, changeSpeed, follow, readFrame };
+  return { playback, elapsed, playing, loading, error, pin, seek, toggle, changeSpeed, follow, readFrame, readTime };
 }

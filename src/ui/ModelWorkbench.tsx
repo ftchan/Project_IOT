@@ -1,16 +1,16 @@
 import { Box, Copy, Eye, EyeOff, Focus, Lock, Magnet, Move, Play, Plus, RotateCcw, Scale, Trash2, Unlock } from "lucide-react";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { Euler, MathUtils, Quaternion, Vector3 } from "three";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PROCESS, type JointAngles, type Vec3 } from "../sim/types";
-import { ASSETS, DEFAULT_ROBOT_JOINTS, MAX_EDITOR_JOINT_ANGLE, usesRobotTool, type AssetKind, type Instance, type SceneDocument } from "../scene/document";
+import { ASSETS, MAX_EDITOR_JOINT_ANGLE, sceneRobotJoints, usesRobotTool, type AssetKind, type Instance, type SceneDocument } from "../scene/document";
 import type { Transform } from "../scene/Runtime";
 import { copyInstances, moveToParent, removeInstances } from "../scene/edits";
 import type { SceneEditorProps } from "./Editor";
-import { Button, Panel } from "./common";
+import { Button, formatJointAngle, Panel } from "./common";
 import { ReferenceMeasurement } from "./ReferenceMeasurement";
 
 function NumberField({ axis, label, value, step, update }: {
@@ -52,6 +52,16 @@ function parentCandidates(doc: SceneDocument, selected: Instance) {
 
 const axes = ["X", "Y", "Z"] as const;
 const robotAxes = ["J1", "J2", "J3", "J4", "J5", "J6"] as const;
+
+function RobotFeedback({ feed }: Pick<SceneEditorProps, "feed">) {
+  const abb = useSyncExternalStore(feed.subscribe, feed.getAbbLive);
+  return <section className="mb-4">
+    <div className="transform-heading"><h3>ABB 实时读数</h3></div>
+    <dl className="axis-fields robot-feedback">{robotAxes.map((axis, index) =>
+      <div key={axis}><dt>{axis}</dt><dd>{formatJointAngle(abb?.joints[index])}</dd></div>)}</dl>
+  </section>;
+}
+
 const robotZero = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), PROCESS.robotBase.yaw);
 const inverseRobotZero = robotZero.clone().invert();
 const noMount = ":none"; // Scene IDs cannot contain a colon.
@@ -177,15 +187,16 @@ function Properties({ props, selected }: { props: SceneEditorProps; selected: In
       </TabsContent>}
       <TabsContent value="motion" className="editor-panel-content node-list">
         {single && kind === "robot" && <section className="mb-4">
-          <div className="transform-heading"><h3>机器人轴角度 <small>°</small></h3></div>
+          <div className="transform-heading"><h3>场景零点姿态 <small>°</small></h3></div>
           <div className="axis-fields">{robotAxes.map((axis, index) =>
-            <NumberField key={axis} axis={axis} label="轴角度" step={.1} value={(single.robotJoints ?? DEFAULT_ROBOT_JOINTS)[index]}
+            <NumberField key={axis} axis={axis} label="轴角度" step={.1} value={sceneRobotJoints(single, builtInRobot(single))[index]}
               update={value => props.patchSelection(item => {
-                const robotJoints: JointAngles = [...(item.robotJoints ?? DEFAULT_ROBOT_JOINTS)];
+                const robotJoints: JointAngles = [...sceneRobotJoints(item, builtInRobot(item))];
                 robotJoints[index] = MathUtils.clamp(value, -MAX_EDITOR_JOINT_ANGLE, MAX_EDITOR_JOINT_ANGLE);
                 return { robotJoints };
               })} />)}</div>
         </section>}
+        {single?.driven && kind === "robot" && <RobotFeedback feed={props.feed} />}
         {single && kind === "gantry" && <section className="mb-4">
           <div className="transform-heading"><h3>龙门架夹爪</h3></div>
           <div className="flex gap-2" role="group" aria-label="龙门架夹爪">

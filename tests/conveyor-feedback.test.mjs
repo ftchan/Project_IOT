@@ -137,27 +137,27 @@ test("Blockly debug keeps ordinary infeed stopped until both simulated arrival b
   assert.ok(belt.opening > 0);
 });
 
-test("Blockly presets and legacy conveyor blocks compile to the new PLC arrival addresses", () => {
+test("Blockly presets use physical sensors and preserve the mapped interlock feedback", () => {
   const ws = new Blockly.Workspace();
   try {
     Blockly.serialization.workspaces.load(compiler.createDefaultWorkspaceState(), ws);
     const ordinary = ws.getBlockById("step-infeed");
     const uv = ws.getBlockById("step-uv-sensor");
-    assert.equal(ordinary.getFieldValue("IN"), "M4.7");
-    assert.equal(uv.getFieldValue("IN"), "M4.4");
-    ordinary.setFieldValue("I2.2", "IN");
-    uv.setFieldValue("I1.7", "IN");
+    assert.equal(ordinary.getFieldValue("IN"), "I2.2");
+    assert.equal(uv.getFieldValue("IN"), "I1.7");
+    ordinary.setFieldValue("M4.7", "IN");
+    uv.setFieldValue("M4.4", "IN");
     const wait = ws.newBlock("plc_wait_input");
     wait.setFieldValue("I2.2", "ADDR");
     compiler.updateConveyorBlocks(ws);
-    assert.equal(ordinary.getFieldValue("IN"), "M4.7");
-    assert.equal(uv.getFieldValue("IN"), "M4.4");
+    assert.equal(ordinary.getFieldValue("IN"), "I2.2");
+    assert.equal(uv.getFieldValue("IN"), "I1.7");
     assert.equal(wait.getFieldValue("ADDR"), "I2.2");
     const { program, workPlan } = compiler.compileWorkspace(ws, Blockly.serialization.workspaces.save(ws));
-    assert.equal(program.steps.find(step => step.kind === "infeed_to_infrared").inputAddress, "M4.7");
-    assert.equal(program.steps.find(step => step.kind === "uv_convey_to_infrared").inputAddress, "M4.4");
-    assert.equal(workPlan.find(step => step.stage === "infeed").input, "M4.7");
-    assert.equal(workPlan.find(step => step.stage === "gantry").input, "M4.4");
+    assert.equal(program.steps.find(step => step.kind === "infeed_to_infrared").inputAddress, "I2.2");
+    assert.equal(program.steps.find(step => step.kind === "uv_convey_to_infrared").inputAddress, "I1.7");
+    assert.equal(workPlan.find(step => step.stage === "infeed").input, "I2.2");
+    assert.equal(workPlan.find(step => step.stage === "gantry").input, "I1.7");
     assert.deepEqual(validateWorkPlan(workPlan), workPlan);
   } finally {
     ws.dispose();
@@ -239,9 +239,9 @@ test("standard automatic blueprint shows both complete PLC-controlled branches",
       visionDecisions,
     }, undefined, elapsed * 1000);
   };
-  assert.ok(draw("automatic_ready", .9).activeSignals.some(signal => signal.includes("DI10_10")));
+  assert.ok(draw("automatic_ready", .9).activeSignals.includes("go_shuchu=1"));
   assert.equal(belt.travel, 0);
-  assert.ok(draw("infeed_to_infrared", .95).activeSignals.some(signal => signal.includes("DI10_6")));
+  assert.ok(draw("infeed_to_infrared", .95).activeSignals.some(signal => signal.includes("I2.2")));
   assert.equal(belt.infrared, true);
   assert.equal(belt.opening, 0);
   assert.ok(draw("abb_pick_and_dispense", .7).activeSignals.some(signal => signal.includes("DO10_3")));
@@ -251,7 +251,8 @@ test("standard automatic blueprint shows both complete PLC-controlled branches",
   assert.equal(pending.stepLabel, "等待相机判定");
   assert.ok(aim.distanceTo(scene.waste.position) > .1);
   const rejected = draw(reject, .99, { [reject]: "ng" });
-  assert.ok(rejected.activeSignals.includes("Q2.1 / DI10_15 = 0"));
+  assert.ok(rejected.activeSignals.some(signal => signal.startsWith("M10.6")));
+  assert.equal(rejected.goShuchu, 6);
   assert.equal(uv.travel, 0);
   assert.equal(uv.lamp, false);
   assert.ok(board.position.equals(scene.waste.position));
@@ -260,7 +261,8 @@ test("standard automatic blueprint shows both complete PLC-controlled branches",
   const decisions = { [reject]: "ng", [accept]: "ok" };
   const handoff = draw(accept, .72, decisions);
   assert.ok(handoff.activeSignals.some(signal => signal.includes("I3.6")));
-  assert.ok(handoff.activeSignals.includes("Q2.1 / DI10_15 = 1"));
+  assert.ok(handoff.activeSignals.some(signal => signal.startsWith("M10.5")));
+  assert.notEqual(handoff.goShuchu, 5);
   assert.ok(board.position.equals(scene.motion.uvDwell));
   draw("uv_convey_and_cure", .5, decisions);
   assert.ok(board.position.equals(scene.motion.uvDwell));
@@ -270,8 +272,8 @@ test("standard automatic blueprint shows both complete PLC-controlled branches",
   draw("uv_convey_to_infrared", .96, decisions);
   assert.equal(uv.lamp, false);
   assert.equal(uv.infrared, true);
-  assert.ok(draw("gantry_pick_pcb", .95, decisions).activeSignals.some(signal => signal.includes("I2.0")));
-  draw("gantry_place_finished", 1, decisions);
+  assert.ok(draw("gantry_pick_pcb", .95, decisions).activeSignals.some(signal => signal.includes("M4.1")));
+  assert.equal(draw("gantry_place_finished", 1, decisions).goShuchu, 5);
   assert.ok(board.position.equals(finished.position));
   scene.finishedBox.clear();
 });

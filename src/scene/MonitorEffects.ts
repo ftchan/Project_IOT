@@ -3,7 +3,7 @@ import {
   Scene, ShaderMaterial, Vector2, Vector3,
 } from "three";
 import { getEffectiveTheme } from "../ui/theme";
-import { MonitorLabels, type DeviceLabel } from "./MonitorLabels";
+import { MonitorLabels } from "./MonitorLabels";
 
 const haloOpacity = .84;
 
@@ -215,21 +215,12 @@ export class MonitorEffects {
     this.stageHalo.material.uniforms.uCornerColor.value.set(isDark ? "#fff85a" : "#aa8206");
   }
 
-  setLayout(table: Object3D | null, devices: readonly DeviceLabel[]) {
+  setLayout(table: Object3D | null, hasDevices: boolean) {
     const origin = table?.getWorldPosition(new Vector3()) ?? new Vector3();
-    this.floor.visible = devices.length > 0;
+    this.floor.visible = hasDevices;
     this.positionFloor(origin);
     this.contactShadow.visible = false;
     if (table) this.positionTableEffects(table);
-    this.labels.setDevices(devices);
-  }
-
-  setTraceFloor(origin: Vector3) {
-    this.positionFloor(origin);
-    this.floor.visible = true;
-    this.contactShadow.visible = this.stageHalo.visible = false;
-    this.labels.setDevices([]);
-    this.labels.setStage(null, 0, "", false);
   }
 
   private positionFloor(origin: Vector3) {
@@ -264,16 +255,18 @@ export class MonitorEffects {
     this.contactShadow.visible = true;
   }
 
-  setStage(at: Vector3 | null, size: readonly [number, number, number], label: string, warm: boolean, elapsed: number) {
+  setStage(at: Vector3 | null, size: readonly [number, number, number], label: string, warm: boolean, elapsed: number,
+    highlight?: { at: Vector3 | null; size: readonly [number, number, number] }) {
     this.elapsed = elapsed;
-    this.stageHalo.visible = !!at;
-    const [width, height, depth] = size;
-    this.labels.setStage(at, height * .54, label, warm);
-    if (!at) return;
+    this.labels.setStage(at, size[1] * .54, label, warm);
+    const haloAt = highlight ? highlight.at : at;
+    this.stageHalo.visible = !!haloAt;
+    if (!haloAt) return;
 
+    const [width, , depth] = highlight?.size ?? size;
     this.stageHalo.scale.set(width * 1.2, 1, depth * 1.2);
     // Offset the indicator from the contact plane while keeping it below the PCB's top.
-    this.stageHalo.position.set(at.x, at.y + .002, at.z);
+    this.stageHalo.position.set(haloAt.x, haloAt.y + .002, haloAt.z);
   }
 
   resize(width: number, height: number, bufferWidth: number, bufferHeight: number, labelRight: number, labelTop: number) {

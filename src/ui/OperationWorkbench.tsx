@@ -1,5 +1,6 @@
 import { Database, Plus, Trash2 } from "lucide-react";
 import { QualityHandoff } from "./QualityHandoff";
+import { WorkcellIoPanel } from "./WorkcellIoPanel";
 import {
   useEffect,
   useRef,
@@ -28,7 +29,9 @@ import {
   type ConveyorDirection,
   type ConveyorDirections,
   type IoPointStatus,
+  type PlcAccessMode,
   type PlcCollectorStatus,
+  type PlcCollectorSummary,
 } from "../sim/types";
 import type { TelemetryFeed } from "../sim/useTelemetry";
 import {
@@ -298,11 +301,13 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
   const plcIO = useSyncExternalStore(feed.subscribe, feed.getPlcIO);
   const plcRegisters = useSyncExternalStore(feed.subscribe, feed.getPlcRegisters);
   const [collector, setCollector] = useState<PlcCollectorStatus | null>(null);
+  const [accessMode, setAccessMode] = useState<PlcAccessMode>("read-only");
   const [host, setHost] = useState("192.168.2.1");
   const [port, setPort] = useState("102");
   const [localTsap, setLocalTsap] = useState("0100");
   const [remoteTsap, setRemoteTsap] = useState("0200");
   const [interval, setIntervalSec] = useState("0.25");
+  const [webInterval, setWebInterval] = useState("0.5");
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [problem, setProblem] = useState("");
@@ -319,11 +324,13 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
         setCollector(data);
         if (!initialized.current) {
           initialized.current = true;
+          setAccessMode(data.accessMode);
           setHost(data.host);
           setPort(String(data.port));
           setLocalTsap(data.localTsap);
           setRemoteTsap(data.remoteTsap);
           setIntervalSec(String(data.interval));
+          setWebInterval(String(data.webInterval));
         }
       } catch {
         // Keep current state when offline.
@@ -337,6 +344,20 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
     };
   }, []);
 
+  const usesWebPlc = accessMode === "read-write";
+
+  function connectionSettings() {
+    const settings = { host: host.trim(), accessMode };
+    if (usesWebPlc) return { ...settings, webInterval: Number(webInterval) || 0.5 };
+    return {
+      ...settings,
+      port: Number(port) || 102,
+      localTsap: localTsap.trim().toUpperCase(),
+      remoteTsap: remoteTsap.trim().toUpperCase(),
+      interval: Number(interval) || 0.25,
+    };
+  }
+
   async function save(enabledOverride?: boolean) {
     if (busy) return;
     setBusy(true);
@@ -344,12 +365,8 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
     setFeedback("");
     try {
       const payload = {
+        ...connectionSettings(),
         enabled: enabledOverride ?? (collector?.enabled ?? true),
-        host: host.trim(),
-        port: Number(port) || 102,
-        localTsap: localTsap.trim().toUpperCase(),
-        remoteTsap: remoteTsap.trim().toUpperCase(),
-        interval: Number(interval) || 0.25,
       };
       const res = await fetch(LINE_API + "/plc/collector", {
         method: "PUT",
@@ -362,7 +379,8 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
       }
       const saved = (await res.json()) as PlcCollectorStatus;
       setCollector(saved);
-      setFeedback(saved.enabled ? "Siemens PLC 实时采集已保存并启动。" : "Siemens PLC 实时采集已停止。");
+      const protocol = saved.accessMode === "read-write" ? "WebPLC" : "S7comm";
+      setFeedback(saved.enabled ? `已保存 ${protocol} 采集配置。` : "Siemens PLC 实时采集已停止。");
     } catch (cause) {
       setProblem(cause instanceof Error ? cause.message : "保存 PLC 采集配置失败。");
     } finally {
@@ -376,33 +394,22 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
     setProblem("");
     setFeedback("");
     try {
-      const payload = {
-        host: host.trim(),
-        port: Number(port) || 102,
-        localTsap: localTsap.trim().toUpperCase(),
-        remoteTsap: remoteTsap.trim().toUpperCase(),
-      };
       const res = await fetch(LINE_API + "/plc/collector/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(connectionSettings()),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => null);
         throw new Error(typeof err?.detail === "string" ? err.detail : "连接 Siemens PLC 失败。");
       }
-      const result = (await res.json()) as {
-        latencyMs: number;
-        pduSize: number;
-        mode: string;
-        running: boolean;
-        pointCount: number;
-        registerCount: number;
-        activeCounts: Record<"I" | "Q" | "M" | "V", number>;
-      };
+      const result = (await res.json()) as PlcCollectorSummary & { latencyMs: number };
       const modeLabel = result.mode === "auto" ? "自动模式" : result.mode === "manual" ? "手动模式" : "待机";
+      const connection = usesWebPlc
+        ? `WebPLC · 写权限${result.webWriteAllowed ? "已授权" : "未授权"}`
+        : `S7comm · PDU ${result.pduSize}`;
       setFeedback(
-        `连接成功（${result.latencyMs} ms │ PDU ${result.pduSize}）│ ${modeLabel} │ ${result.running ? "运行中" : "已停止"} │ ` +
+        `连接成功（${result.latencyMs} ms │ ${connection}）│ ${modeLabel} │ ${result.running ? "运行中" : "已停止"} │ ` +
         `${result.pointCount} 路位点 · ${result.registerCount} 个寄存器（高电平 I:${result.activeCounts.I} Q:${result.activeCounts.Q} M:${result.activeCounts.M} V:${result.activeCounts.V}）`,
       );
     } catch (cause) {
@@ -426,7 +433,7 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
         <div>
           <h2 id="plc-collector-heading">PLC 实时接入</h2>
           <p className="operation-note">
-            通过只读 S7comm（ISO-on-TCP 102）实时采集西门子 S7-200 SMART 的 I / Q / M / V 存储区点位与轴控状态。
+            只读模式通过 S7comm 采集。读写模式使用 WebPLC，并在相机质检出结果后发送 M10.4、M10.5、M10.6。
           </p>
         </div>
         <div className="operation-abb-status-col">
@@ -448,7 +455,8 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
 
       {collector?.connected && summary && (
         <div className="operation-abb-livebar ef-field">
-          <span>模式：{modeLabel}</span>
+          <span>PLC 工况：{modeLabel}</span>
+          {collector.accessMode === "read-write" && <span>WebPLC 写权限：{summary.webWriteAllowed ? "已授权" : "未授权"}</span>}
           <span>运行：{summary.running ? "运行中" : "已停止"}</span>
           <span>有效高电平：{highCount} / {summary.pointCount}</span>
           <span>I:{summary.activeCounts.I} Q:{summary.activeCounts.Q} M:{summary.activeCounts.M} V:{summary.activeCounts.V}</span>
@@ -471,31 +479,43 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
         }}
       >
         <div>
+          <Label htmlFor="plc-access-mode">模式</Label>
+          <Select value={accessMode} onValueChange={(value: PlcAccessMode) => setAccessMode(value)} disabled={busy}>
+            <SelectTrigger id="plc-access-mode" className="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="read-only">只读</SelectItem>
+              <SelectItem value="read-write">读写</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div>
           <Label htmlFor="plc-s7-host">PLC 地址（IP）</Label>
           <Input id="plc-s7-host" value={host} onChange={(e) => setHost(e.target.value)} disabled={busy} spellCheck={false} />
         </div>
+        {!usesWebPlc && <>
+          <div>
+            <Label htmlFor="plc-s7-port">S7 端口</Label>
+            <Input id="plc-s7-port" type="number" min={1} max={65535} value={port} onChange={(e) => setPort(e.target.value)} disabled={busy} />
+          </div>
+          <div>
+            <Label htmlFor="plc-s7-local-tsap">本地 TSAP</Label>
+            <Input id="plc-s7-local-tsap" value={localTsap} onChange={(e) => setLocalTsap(e.target.value)} disabled={busy} spellCheck={false} />
+          </div>
+          <div>
+            <Label htmlFor="plc-s7-remote-tsap">远端 TSAP</Label>
+            <Input id="plc-s7-remote-tsap" value={remoteTsap} onChange={(e) => setRemoteTsap(e.target.value)} disabled={busy} spellCheck={false} />
+          </div>
+        </>}
         <div>
-          <Label htmlFor="plc-s7-port">S7 端口</Label>
-          <Input id="plc-s7-port" type="number" min={1} max={65535} value={port} onChange={(e) => setPort(e.target.value)} disabled={busy} />
-        </div>
-        <div>
-          <Label htmlFor="plc-s7-local-tsap">本地 TSAP</Label>
-          <Input id="plc-s7-local-tsap" value={localTsap} onChange={(e) => setLocalTsap(e.target.value)} disabled={busy} spellCheck={false} />
-        </div>
-        <div>
-          <Label htmlFor="plc-s7-remote-tsap">远端 TSAP</Label>
-          <Input id="plc-s7-remote-tsap" value={remoteTsap} onChange={(e) => setRemoteTsap(e.target.value)} disabled={busy} spellCheck={false} />
-        </div>
-        <div>
-          <Label htmlFor="plc-s7-interval">采样间隔（秒）</Label>
+          <Label htmlFor="plc-interval">采样间隔（秒）</Label>
           <Input
-            id="plc-s7-interval"
+            id="plc-interval"
             type="number"
-            min={0.05}
-            max={5}
+            min={usesWebPlc ? 0.5 : 0.05}
+            max={usesWebPlc ? 2 : 5}
             step={0.05}
-            value={interval}
-            onChange={(e) => setIntervalSec(e.target.value)}
+            value={usesWebPlc ? webInterval : interval}
+            onChange={(e) => usesWebPlc ? setWebInterval(e.target.value) : setIntervalSec(e.target.value)}
             disabled={busy}
           />
         </div>
@@ -667,7 +687,7 @@ export function OperationWorkbench({
         <header className="operation-debug-header">
           <div className="operation-io-title">
             <h2 id="io-debug-heading" ref={ioHeading} tabIndex={-1}>
-              IO调试
+              仿真 I/O 调试
             </h2>
             <p id="io-debug-description" className="operation-note">
               {debugEnabled
@@ -698,6 +718,7 @@ export function OperationWorkbench({
       <AbbCollectorPanel feed={feed} />
       <PlcCollectorPanel feed={feed} />
       <QualityHandoff />
+      <WorkcellIoPanel feed={feed} />
       <Panel className="operation-panel operation-debug" aria-labelledby="quality-announcement-heading">
         <header className="operation-debug-header">
           <div className="operation-io-title">
@@ -902,9 +923,9 @@ export function OperationWorkbench({
           >
             <h3 id="operation-points-heading">现场工序 I/O 点位绑定</h3>
             <p className="operation-note">
-              {status?.planValid || debugEnabled
-                ? `已保存 ${status?.pointCount ?? 0} 个现场点位。`
-                : "填写并应用真实作业的工序点位。"}
+              {status?.planValid
+                ? `已保存 ${status.pointCount} 个现场点位。`
+                : status?.plan.length ? "核对已绑定的工序点位。" : "当前使用标准工序点位，可按现场接线调整。"}
             </p>
             {STEPS.map(step => {
               const entry = plan.find(item => item.stage === step.id) ?? { stage: step.id, input: "", output: "" };

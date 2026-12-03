@@ -2185,3 +2185,9 @@
     transition: none;
   }
 }
+.viewport-tool-error {
+  margin: 0;
+  padding: .25rem;
+  font-size: .75rem;
+  overflow-wrap: anywhere;
+}

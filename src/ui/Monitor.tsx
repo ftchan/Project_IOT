@@ -35,13 +35,16 @@ import {
   type WorkcellStatus,
 } from "../sim/types";
 import { rapidPosition, RAPID_FIRST_LINE, RAPID_PREVIEW } from "../sim/rapid";
+import { PLC_MODE_SELECTOR, ROBOT_STATE_SIGNAL, readPlcSelectedMode, robotStateLabel } from "../sim/workcellIo";
 import {
   abbCtrlStateInfo,
   abbOpModeInfo,
   Button,
+  formatJointAngle,
   Panel,
   ViewportTools,
   liveOperationLabel,
+  workpieceEndLabel,
   type Mode,
 } from "./common";
 import { InspectionPanel, type InspectionSelection } from "./InspectionPanel";
@@ -121,11 +124,7 @@ function JointReading({ index, angle }: { index: number; angle?: number }) {
     <div className="joint-cell">
       <div className="joint-head">
         <dt>J{index + 1}</dt>
-        <dd className="joint-angle">
-          {angle === undefined
-            ? "—"
-            : (angle > 0 ? "+" : "") + angle.toFixed(1) + "°"}
-        </dd>
+        <dd className="joint-angle">{formatJointAngle(angle)}</dd>
       </div>
       <span className="joint-track" aria-hidden="true">
         {angle !== undefined && angle !== 0 && (
@@ -362,6 +361,7 @@ function AbbControllerSection({ abbLive, workcell }: { abbLive: AbbLiveData | nu
       </dl>
       {online && (
         <div className="abb-live-meta ef-field">
+          <span>{ROBOT_STATE_SIGNAL}={abbLive?.goShuchu ?? "—"} · {robotStateLabel(abbLive?.goShuchu)}</span>
           <span>程序 {abbLive?.program || "未加载"}</span>
           {abbLive?.line !== undefined && <span>第 {abbLive.line} 行</span>}
           {tcpText && <span>TCP {tcpText}</span>}
@@ -387,14 +387,14 @@ function ioPriority(groups: readonly (readonly [string, readonly string[]])[]) {
 }
 
 const ROBOT_PRIORITY = ioPriority([
-  ["启动、停止与运行状态", ["DI10_10", "DI10_11", "DI10_9", "DI10_7", "DI10_8", "DO10_10", "DO10_11", "DO10_12"]],
+  ["启动、停止与运行状态", [ROBOT_STATE_SIGNAL, "DI10_10", "DI10_11", "DI10_9", "DI10_7", "DI10_8", "DO10_10", "DO10_11", "DO10_12"]],
   ["喷胶与夹爪", ["DO10_3", "DO10_4", "DI10_4", "DI10_5"]],
   ["进料、质检与 UV 交接", ["DI10_6", "DI10_14", "DI10_15", "DO10_5"]],
 ]);
 
 const PLC_PRIORITY = ioPriority([
   ["启动、停止与急停", [
-    "I0.2", "I0.3", "I0.0", "M0.2", "M0.3", "M0.0", "M0.1", "Q8.2", "Q8.3", "Q8.1", "Q12.7", "I3.3", "I3.4", "I3.5",
+    PLC_MODE_SELECTOR, "I0.2", "I0.3", "I0.0", "M0.2", "M0.3", "M0.0", "M0.1", "Q8.2", "Q8.3", "Q8.1", "Q12.7", "I3.3", "I3.4", "I3.5",
   ]],
   ["普通传送带", ["Q8.6", "I2.2", "M4.7", "Q12.6"]],
   ["抓取与点胶", ["I1.3", "I1.4", "M4.3", "M4.2", "Q12.4", "Q12.5", "Q1.6"]],
@@ -410,6 +410,9 @@ function normalizeAbbSignals(abbLive: AbbLiveData | null): AbbSignal[] {
     const address = meta?.area === signal.type ? meta.address : signal.name;
     const direct = address.toLowerCase() === signal.name.toLowerCase();
     if (!signals.has(address) || direct) signals.set(address, { ...signal, name: address });
+  }
+  if (abbLive?.goShuchu !== undefined) {
+    signals.set(ROBOT_STATE_SIGNAL, { name: ROBOT_STATE_SIGNAL, type: "GO", value: abbLive.goShuchu });
   }
   for (const [name, value] of Object.entries(abbLive?.io ?? {})) {
     const canonical = lookupRobotIo(name)?.address ?? name;
@@ -497,7 +500,7 @@ function AbbSignalsSection({ abbLive, workcell }: { abbLive: AbbLiveData | null;
       <section className="io-panel-section" aria-labelledby="abb-io-heading">
         <SectionHead
           id="abb-io-heading"
-          title="机器人 DI / DO 信号"
+          title="机器人 DI / DO / GO 信号"
           meta={enriched.length > 0 ? `DI ${diHigh}/${diList.length} │ DO ${doHigh}/${doList.length}` : "0 路"}
         />
         {enriched.length === 0 ? (
@@ -695,8 +698,8 @@ function PlcLiveSection({ plcIO, plcRegisters, workcell }: {
   const vHigh = allPoints.filter(p => p.area === "V" && p.high).length;
   const totalHigh = iHigh + qHigh + mHigh + vHigh;
 
-  const isAuto = Boolean(plcIO?.["M0.1"]);
-  const isManual = Boolean(plcIO?.["M0.0"]);
+  const plcMode = readPlcSelectedMode(plcIO);
+  const modeSelector = plcIO?.[PLC_MODE_SELECTOR];
   const isRunning = Boolean(plcIO?.["M0.2"]);
   const isStopped = Boolean(plcIO?.["M0.3"]);
   const emergencyInput = plcIO?.["I0.0"];
@@ -755,9 +758,12 @@ function PlcLiveSection({ plcIO, plcRegisters, workcell }: {
         ) : (
           <>
             <dl className="status-matrix">
-              <div className="status-matrix-cell" data-tone={isAuto ? "active" : isManual ? "warn" : "standby"}>
+              <div className="status-matrix-cell" data-tone={plcMode === "auto" ? "active" : plcMode === "manual" ? "warn" : "standby"}>
                 <dt>运行模式</dt>
-                <dd><strong>{isAuto ? "自动模式" : isManual ? "手动模式" : "未知"}</strong></dd>
+                <dd>
+                  <strong>{plcMode === "auto" ? "自动模式" : plcMode === "manual" ? "手动模式" : "未知"}</strong>
+                  <span className="ef-field">{PLC_MODE_SELECTOR}={modeSelector == null ? "—" : Number(modeSelector)}</span>
+                </dd>
               </div>
               <div className="status-matrix-cell" data-tone={isRunning ? "active" : "standby"}>
                 <dt>设备运行</dt>
@@ -902,17 +908,24 @@ function ProductPanel({
   const [subTab, setSubTab] = useState<ProductSubTab>("overview");
   const subTabRefs = useRef<Partial<Record<ProductSubTab, HTMLButtonElement | null>>>({});
   const debugActive = Boolean(workcell?.ioDebugEnabled);
+  const job = mode === "following" && !debugActive ? workcell?.monitorJob : null;
   const plcDrivenBlueprint = !debugActive && blueprintTelemetry?.mode === "plc";
   const activeBlueprint = debugActive
     ? (blueprintTelemetry?.mode === "debug" ? blueprintTelemetry : null)
     : (plcDrivenBlueprint ? blueprintTelemetry : null);
-  const activeStageIndex = frame ? frame.stageIndex : activeBlueprint ? activeBlueprint.stageIndex : -1;
-  const elapsedDisplay = frame ? frame.elapsed : activeBlueprint ? activeBlueprint.elapsed : null;
+  const liveStage = mode === "following" && workcell?.liveRunning ? workcell.liveStage : null;
+  const liveEnd = mode === "following" && !debugActive && !frame ? workcell?.liveEnd : null;
+  const stopped = mode === "following" && !debugActive && !frame && workcell?.liveStopped;
+  const activeStageIndex = frame?.stageIndex ?? activeBlueprint?.stageIndex ?? STEPS.findIndex(step => step.id === liveStage);
+  const elapsedDisplay = job ? job.duration ?? Math.max(0, (Date.now() - job.startedAtMs) / 1000) :
+    frame?.elapsed ?? activeBlueprint?.elapsed ?? liveEnd?.elapsed ?? (liveStage ? workcell?.liveElapsed ?? null : null);
   const jointAngles = frame?.abb.joints ?? abbLive?.joints ?? activeBlueprint?.joints;
   const blueprintProgress = activeBlueprint && activeBlueprint.totalDuration > 0
     ? clamp(activeBlueprint.elapsed / activeBlueprint.totalDuration) * 100
     : 0;
-  const statusSubtitle = activeBlueprint
+  const statusSubtitle = job
+    ? job.running ? workcell?.abb === "online" ? "正在记录 TCP 轨迹" : "作业已开始，等待机器人数据" : "本次 TCP 轨迹记录已结束"
+    : activeBlueprint
     ? activeBlueprint.mode === "plc" && activeBlueprint.waitingFor
       ? `${activeBlueprint.stepIndex + 1}/${activeBlueprint.stepCount} │ ${activeBlueprint.waitingFor}`
       : activeBlueprint.mode === "plc" && activeBlueprint.triggeredBy
@@ -923,10 +936,9 @@ function ProductPanel({
   const abbOnline = Boolean(abbLive) && workcell?.abb === "online";
   const plcOnline = Boolean(plcIO) && workcell?.plc === "online";
   const abbOp = abbOnline ? abbOpModeInfo(abbLive?.opMode) : null;
-  const plcAuto = Boolean(plcIO?.["M0.1"]);
-  const plcManual = Boolean(plcIO?.["M0.0"]);
+  const plcMode = readPlcSelectedMode(plcIO);
   const abbTone = !abbOnline ? "standby" : abbOp?.tone === "warn" ? "warn" : abbLive?.running ? "active" : "ready";
-  const plcTone = !plcOnline ? "standby" : plcManual ? "warn" : plcIO?.["M0.2"] ? "active" : "ready";
+  const plcTone = !plcOnline ? "standby" : plcMode === "manual" ? "warn" : plcIO?.["M0.2"] ? "active" : "ready";
 
   const robotSignals = normalizeAbbSignals(abbLive);
   const robotHighList = robotSignals.filter(sig => Boolean(sig.value));
@@ -956,13 +968,10 @@ function ProductPanel({
           <div className="production-summary-main">
             <span className="production-summary-label">当前工序</span>
             <h2>
-              {frame
-                ? (STEPS[frame.stageIndex]?.label ?? frame.stage)
-                : activeBlueprint
-                  ? (STEPS[activeBlueprint.stageIndex]?.label ?? activeBlueprint.stepLabel)
-                  : abbLive
-                    ? (abbLive.running ? "机器人实机运行" : "机器人实机待机")
-                    : "等待数据"}
+              {job ? job.running ? STEPS[activeStageIndex]?.label ?? "作业进行中" : "作业已结束" :
+                stopped ? "作业强制结束" : liveEnd ? workpieceEndLabel(liveEnd) :
+                STEPS[activeStageIndex]?.label ?? frame?.stage ?? activeBlueprint?.stepLabel ??
+                (abbLive ? abbLive.running ? "机器人实机运行" : "机器人实机待机" : "等待数据")}
             </h2>
             <p className="production-summary-sub" role="status">{statusSubtitle}</p>
           </div>
@@ -985,7 +994,8 @@ function ProductPanel({
             <span className="production-device-name">机器人</span>
             <span className="ef-state-pill" data-tone={abbTone}>
               {abbOnline
-                ? `${abbOp?.label ?? "在线"} │ ${abbLive?.running ? "运行中" : "待机"}${abbLive?.speedRatio !== undefined ? ` ${abbLive.speedRatio}%` : ""}`
+                ? `${abbOp?.label ?? "在线"} │ ${abbLive?.goShuchu != null ? robotStateLabel(abbLive.goShuchu) :
+                  abbLive?.running ? "运行中" : "待机"}`
                 : "未连接"}
             </span>
           </div>
@@ -993,7 +1003,7 @@ function ProductPanel({
             <span className="production-device-name">PLC</span>
             <span className="ef-state-pill" data-tone={plcTone}>
               {plcOnline
-                ? `${plcAuto ? "自动" : plcManual ? "手动" : "在线"} │ ${plcIO?.["M0.2"] ? "运行中" : plcIO?.["M0.3"] ? "已停止" : "待机"}`
+                ? `${plcMode === "auto" ? "自动" : plcMode === "manual" ? "手动" : "在线"} │ ${plcIO?.["M0.2"] ? "运行中" : plcIO?.["M0.3"] ? "已停止" : "待机"}`
                 : "未连接"}
             </span>
           </div>
@@ -1142,7 +1152,7 @@ function ProductPanel({
                         <span className="production-stage-duration">
                           {frame?.source === "simulation" && (current || complete)
                             ? seconds(elapsed)
-                            : !frame && activeBlueprint && current
+                            : current
                               ? "执行中"
                               : !frame && activeBlueprint && complete
                                 ? "完成"
@@ -1674,10 +1684,41 @@ function MonitorRail({ props, open }: { props: Props; open: boolean }) {
 
 export function Monitor(props: Props) {
   const { panelOpen, setPanelOpen } = props;
+  const [jobPending, setJobPending] = useState(false);
+  const [jobError, setJobError] = useState("");
+  const jobRequest = useRef(false);
+  const job = props.workcell?.monitorJob;
+  const recording = job?.running === true;
   useEffect(() => {
     setPanelOpen(true);
   }, [props.tab, setPanelOpen]);
   const panelLabel = panelOpen ? "收起面板" : "展开面板";
+
+  async function toggleJob() {
+    if (jobRequest.current || !props.workcell) return;
+    jobRequest.current = true;
+    setJobPending(true);
+    setJobError("");
+    try {
+      const response = await fetch(LINE_API + "/monitor-job", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(recording ? { action: "stop", cycleId: job.cycleId } : { action: "start" }),
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!response.ok) {
+        const error = await response.json().catch(() => null);
+        throw new Error(typeof error?.detail === "string" ? error.detail : "作业指令未完成，请重试。");
+      }
+      if (!recording && props.mode !== "following") props.onResume();
+    } catch (error) {
+      setJobError(error instanceof Error ? error.message : "作业指令未完成，请重试。");
+    } finally {
+      jobRequest.current = false;
+      setJobPending(false);
+    }
+  }
+
   return (
     <div className="monitor-controls" inert={waitingForEntry(props.entry)}>
       <h1 className="sr-only">全景监控</h1>
@@ -1694,7 +1735,16 @@ export function Monitor(props: Props) {
         trace={props.trace}
         onTrace={props.onTrace}
         onReset={props.onReset}
-      />
+      >
+        <Button tone="plain" aria-label={recording ? "停止作业" : "开始作业"} aria-pressed={recording}
+          title={props.workcell?.ioDebugEnabled ? "退出仿真 I/O 调试后可记录实机轨迹" : undefined}
+          disabled={jobPending || !props.workcell || props.workcell.ioDebugEnabled}
+          onClick={() => void toggleJob()}>
+          <span className="viewport-tool-icon" aria-hidden="true">{recording ? <Square /> : <Play />}</span>
+          <span>{recording ? "停止" : "开始"}</span>
+        </Button>
+        {jobError && <p className="viewport-tool-error" role="alert">{jobError}</p>}
+      </ViewportTools>
       <MonitorRail props={props} open={panelOpen} />
     </div>
   );

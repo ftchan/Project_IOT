@@ -34,16 +34,17 @@ export function glueRows(glue: NonNullable<VisionCapture["glue"]>) {
 
 export function measurements(shot?: VisionCapture, compact = false): MeasurementRow[] {
   const { pose, glue } = shot ?? {};
-  if (shot?.sequence === 1 && pose) {
+  if (pose && (shot?.sequence === 1 || pose.method === "outline")) {
     const positioning: MeasurementRow[] = [
       ["PCB 中心", pose.boardCenterPx.join(" / ") + " px"],
-      ["U6 目标中心", pose.targetCenterPx.join(" / ") + " px"],
       ["PCB 方向", pose.angleDeg.toFixed(2) + "°"],
     ];
-    return compact ? positioning : [...positioning,
-      ["配准内点", pose.inliers + " · " + pose.matchPct + "%"],
-      ["重投影误差中位值", pose.reprojectionPx + " px"],
-    ];
+    if (pose.targetCenterPx) positioning.splice(1, 0, ["U6 目标中心", pose.targetCenterPx.join(" / ") + " px"]);
+    if (!compact && pose.inliers != null && pose.matchPct != null && pose.reprojectionPx != null) {
+      positioning.push(["配准内点", pose.inliers + " · " + pose.matchPct + "%"],
+        ["重投影误差中位值", pose.reprojectionPx + " px"]);
+    }
+    return positioning;
   }
   if (!glue) return [];
   const { presence, coverage, gap, location, median, range, spread, spill, residue } = glueRows(glue);

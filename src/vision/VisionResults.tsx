@@ -45,8 +45,10 @@ function AttentionFindings({ findings }: { findings: VisionCapture["findings"] }
 function Measurements({ shot, selected, grouped = false }: {
   shot?: VisionCapture; selected: ShotNumber; grouped?: boolean;
 }) {
-  const title = selected === 1 ? "定位测量" : "胶路测量";
-  const rows = grouped ? [] : measurements(shot);
+  const outlineOnly = shot?.pose?.method === "outline";
+  const positioning = selected === 1 || outlineOnly;
+  const title = positioning ? "定位测量" : "胶路测量";
+  const rows = grouped && !outlineOnly ? [] : measurements(shot);
   const groups = grouped ? glueMeasurementGroups(shot) : [];
   const findings = selected === 2 ? shot?.findings.filter(finding => finding.level === "attention") ?? [] : [];
   const otherFindings = groups.length ? findings.filter(finding =>
@@ -55,7 +57,7 @@ function Measurements({ shot, selected, grouped = false }: {
     <div className="vision-panel-heading"><div><ScanLine size={19} /><h2>{title}</h2></div>
       {shot && <StatusBadge tone={statusTone(shot)}>{status(shot)}</StatusBadge>}
     </div>
-    {selected === 2 && shot && <div className="vision-decision">
+    {(selected === 2 || outlineOnly) && shot && <div className="vision-decision">
       <p>{shot.reason}</p>
       {Boolean(shot.checks?.length) && <details open={shot.status !== "ok"}>
         <summary>判定依据与配方限值</summary>
@@ -81,7 +83,7 @@ function Measurements({ shot, selected, grouped = false }: {
     </>}
     {groups.length === 0 && rows.length === 0 && (!shot || selected === 1) && <p className="muted">{shot?.reason ?? "暂无测量"}</p>}
     {(groups.length > 0 || rows.length > 0) && <small className="vision-unit">
-      {selected === 1 ? "原图坐标 · 左上角为原点" : "校正像素 · 未标定"}
+      {positioning ? "原图坐标 · 左上角为原点" : "校正像素 · 未标定"}
     </small>}
   </Panel>;
 }
@@ -98,8 +100,10 @@ function EvidenceBar({ session, annotated, onToggleAnnotation }: {
   </div>;
 }
 
-function AnnotationLegend({ sequence, combined = false }: { sequence: ShotNumber; combined?: boolean }) {
-  const labels = sequence === 2
+function AnnotationLegend({ sequence, combined = false, outlineOnly = false }: {
+  sequence: ShotNumber; combined?: boolean; outlineOnly?: boolean;
+}) {
+  const labels = outlineOnly ? [["board", "PCB 外框"]] : sequence === 2
     ? [...(combined ? [["board", "PCB 外框"]] : []), ["guide", combined ? "目标胶路与中心" : "目标胶路"],
       ["red", "红色分割"], ["gap", "疑似缺口或溢胶"], ["width", "胶宽越限"], ["residue", "区域外粘胶"]]
     : [["red", "PCB 外框"], ["guide", "U6 目标"]];
@@ -128,7 +132,8 @@ export function VisionResults({ session, selected, onSelect, annotated, onToggle
           <Evidence sequence={1} shot={first} selected={selected === 1} annotated={annotated} />
           <Evidence sequence={2} shot={second} selected={selected === 2} annotated={annotated} />
         </div>
-        {annotated && selectedCapture?.located && <AnnotationLegend sequence={selected} />}
+        {annotated && selectedCapture?.located && <AnnotationLegend sequence={selected}
+          outlineOnly={selectedCapture.pose?.method === "outline"} />}
       </Panel>
       <TabsContent value={String(selected)} className="vision-measurement-panel">
         <Measurements shot={selectedCapture} selected={selected} />
@@ -176,7 +181,8 @@ export function VisionRecordDetails({ record, onPreview }: { record: VisionRecor
   return <div className="vision-record-content">
     <p className="vision-record-metadata">{session.workpiece} · {session.recipe.name} · v{session.recipe.revision}</p>
     <Evidence sequence={sequence} shot={shot} annotated combined={combined} showHeading={false} onPreview={onPreview}
-      legend={shot.located && <AnnotationLegend sequence={sequence} combined={combined} />} />
+      legend={shot.located && <AnnotationLegend sequence={sequence} combined={combined}
+        outlineOnly={shot.pose?.method === "outline"} />} />
     <Measurements shot={shot} selected={sequence} grouped={sequence === 2} />
   </div>;
 }

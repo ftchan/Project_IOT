@@ -200,11 +200,11 @@ export function registerWorkcellBlocks() {
     {
       type: "step_automatic_ready",
       message0: PROCESS.blueprintAutoReady.label,
-      message1: "自动反馈 I3.3 · 机器人启动 Q8.2",
+      message1: "I0.2 启动 · M0.1 自动 · M0.2 运行 · go_shuchu=1",
       previousStatement: null,
       nextStatement: null,
       style: "process_blocks",
-      tooltip: "仿真 I0.2 触发后，先演示自动模式、电机上电回读及机器人启动，再开始送板。",
+      tooltip: "仿真 I0.2 触发后，显示 PLC 自动与运行状态，等待机器人就绪。",
     },
     {
       type: "step_infeed_to_infrared",
@@ -217,7 +217,7 @@ export function registerWorkcellBlocks() {
       previousStatement: null,
       nextStatement: null,
       style: "process_blocks",
-      tooltip: "PCB 到达普通带红外位置后停住。I2.2 / M4.7 回读到料，PLC Q12.6 通知机器人 DI10_6 取板。",
+      tooltip: "Q8.6 启动普通传送带，I2.2 检到 PCB 或 M4.7 联锁时停止。",
     },
     {
       type: "step_abb_pick_and_dispense",
@@ -243,7 +243,7 @@ export function registerWorkcellBlocks() {
       previousStatement: null,
       nextStatement: null,
       style: "process_blocks",
-      tooltip: "M10.7 表示自动补光请求。Q1.5 点亮照明，工件在相机位置等待分流。",
+      tooltip: "go_shuchu=4 进入视觉检查。M10.7 请求补光，Q1.5 同步实际照明输出。",
     },
     {
       type: "step_abb_place_to_uv",
@@ -400,7 +400,7 @@ export function registerWorkcellBlocks() {
     // 5. 龙门滑台单步控制
     {
       type: "io_gantry_x",
-      message0: "龙门 X 轴 → %1 (Q0.0)",
+      message0: "滑台 Y 轴 → %1 (VD702)",
       args0: [{ type: "field_dropdown", name: "POSE", options: GANTRY_X_POSES }],
       previousStatement: null,
       nextStatement: null,
@@ -408,7 +408,7 @@ export function registerWorkcellBlocks() {
     },
     {
       type: "io_gantry_y",
-      message0: "龙门 Y 轴 → %1 (Q0.1)",
+      message0: "滑台 Z 轴 → %1 (VD802)",
       args0: [{ type: "field_dropdown", name: "POSE", options: GANTRY_Y_POSES }],
       previousStatement: null,
       nextStatement: null,

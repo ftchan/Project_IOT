@@ -2,15 +2,16 @@ export type VisionSource = "samples" | "camera" | "files";
 export type ShotNumber = 1 | 2;
 
 interface Pose {
+  method?: "outline";
   boardCenterPx: [number, number];
-  targetCenterPx: [number, number];
+  targetCenterPx?: [number, number];
   angleDeg: number;
   imageSizePx: [number, number];
   boardCornersPx?: Array<[number, number]>;
   targetCornersPx?: Array<[number, number]>;
-  inliers: number;
-  matchPct: number;
-  reprojectionPx: number;
+  inliers?: number;
+  matchPct?: number;
+  reprojectionPx?: number;
 }
 
 interface Glue {

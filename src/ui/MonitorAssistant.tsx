@@ -7,7 +7,7 @@ import { AnimatedCircularProgressBar } from "@/components/ui/animated-circular-p
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
-import { clamp, fmtTime, STEPS, type Frame, type QualityAnnouncement } from "../sim/types";
+import { clamp, fmtTime, STEPS, type Frame, type QualityAnnouncement, type WorkpieceEnd } from "../sim/types";
 import { Button, formatBeijingDateTime } from "./common";
 import { AssistantVoicePicker } from "./AssistantVoicePicker";
 import { InspectionEvidenceCard } from "./InspectionEvidence";
@@ -302,11 +302,13 @@ function AssistantContextUsage({ usage, configuredLimit }: { usage?: TokenUsage 
   );
 }
 
-export function MonitorAssistant({ active, visible = true, frame, qualityAnnouncements = noQualityAnnouncements, onEvidence, onCommand, answerQuestion }: {
+export function MonitorAssistant({ active, visible = true, frame, qualityAnnouncements = noQualityAnnouncements,
+  workpieceEnd, onEvidence, onCommand, answerQuestion }: {
   active: boolean;
   visible?: boolean;
   frame: Frame | null;
   qualityAnnouncements?: QualityAnnouncement[];
+  workpieceEnd?: WorkpieceEnd | null;
   onEvidence(shot: 1 | 2, id?: string): void;
   onCommand: SpeechCommandHandler;
   answerQuestion?(question: string): Reply;
@@ -324,6 +326,7 @@ export function MonitorAssistant({ active, visible = true, frame, qualityAnnounc
   const [floatHovered, setFloatHovered] = useState(false);
   const [qualityBubble, setQualityBubble] = useState<{ id: string; problem?: string; played?: boolean }>();
   const lastQualityCapture = useRef<string>(undefined);
+  const lastWorkpieceAnnouncement = useRef<string>(undefined);
   const qualityBubbleElement = useRef<HTMLElement>(null);
   const seenQualityTurns = useRef(new Set<string>());
   const [localOnly, setLocalOnly] = useState(false);
@@ -473,6 +476,15 @@ export function MonitorAssistant({ active, visible = true, frame, qualityAnnounc
       enqueueQuality(event.text, false, event.id);
     }
   }, [active, visible, qualityAnnouncements]);
+  useEffect(() => {
+    if (!active || !visible || !workpieceEnd || Date.now() - workpieceEnd.observedAtMs >= 60000) return;
+    const id = `workpiece-${workpieceEnd.status}-${workpieceEnd.observedAtMs}-${workpieceEnd.cycleId}`;
+    if (lastWorkpieceAnnouncement.current === id) return;
+    lastWorkpieceAnnouncement.current = id;
+    const completion = workpieceEnd.status === "ok" ? "合格电路板已放到成品托盘，作业完成。" :
+      workpieceEnd.status === "ng" ? "不合格电路板已放到废料托盘，作业完成。" : "作业已强制结束。";
+    enqueueQuality(completion, false, id);
+  }, [active, visible, workpieceEnd]);
   useEffect(() => {
     if (!qualityBubble?.played) return;
     const timer = window.setTimeout(() => {

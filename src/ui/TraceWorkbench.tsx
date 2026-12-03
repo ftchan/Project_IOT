@@ -23,12 +23,23 @@ import {
   Button,
   ResultBadge,
   ViewportTools,
+  workpieceEndLabel,
 } from "./common";
-import { CycleComparison, StageTimings } from "./CycleComparison";
 import { RoutingEvidence } from "./RoutingEvidence";
 import { VisionRecordDialog } from "../vision/VisionRecordDialog";
 import type { VisionRecordSelection } from "../vision/VisionResults";
 import { TraceDiagnosisSummary } from "./TraceDiagnosis";
+
+function StageTimings({ cycle }: { cycle: Cycle }) {
+  return <section><h4>PLC 工序事件计时</h4>{cycle.stageTimings?.length ? <ul>
+    {cycle.stageTimings.map(item => <li key={item.stage + item.visit}>
+      {STEPS.find(step => step.id === item.stage)?.label ?? item.stage} · 第 {item.visit} 次 ·
+      {item.source === "io" && " I/O 识别 · "}
+      起 {item.startElapsed ?? "—"} s / 止 {item.endElapsed ?? "—"} s ·
+      {item.startElapsed !== null && item.endElapsed !== null ? " 耗时 " + Number((item.endElapsed - item.startElapsed).toFixed(3)) + " s" : " 起止事件未齐"}
+    </li>)}
+  </ul> : <p>暂无 PLC 工序起止事件</p>}</section>;
+}
 
 interface Props {
   registerRail(node: HTMLElement | null): void;
@@ -128,9 +139,9 @@ function PlaybackControls({
   const [record, setRecord] = useState<VisionRecordSelection | null>(null);
   if (!cycle) return null;
   return (
-    <div className="trace-playback" role="region" aria-label="回放时间轴">
+    <div className="trace-playback" role="region" aria-label="场景回放时间轴">
       <div className="trace-transport">
-        <strong>回放时间轴</strong>
+        <strong>场景回放</strong>
         <Button
           disabled={loading}
           aria-label={playing ? "暂停" : "播放"}
@@ -287,7 +298,6 @@ export function TraceWorkbench(props: Props) {
               <Button onClick={props.onRetry}>重试</Button>
             </div>
           )}
-          <CycleComparison cycles={cycles} selected={recordId ?? undefined} />
           <div className="trace-field">
             <h2 id={stageSelectId} className="trace-field-label">流程选择</h2>
             <Select
@@ -307,7 +317,9 @@ export function TraceWorkbench(props: Props) {
                 className="trace-select-options"
               >
                 {STEPS.map((step, index) => (
-                  <SelectItem key={step.id} value={String(index)} disabled={reviewing && !cycle?.events.some(event => event.stage === step.id)}>
+                  <SelectItem key={step.id} value={String(index)} disabled={reviewing &&
+                    !cycle?.events.some(event => event.type === "stage" && event.stage === step.id) &&
+                    !cycle?.frames.some(sample => sample.stage === step.id)}>
                     {step.label}
                   </SelectItem>
                 ))}
@@ -318,6 +330,9 @@ export function TraceWorkbench(props: Props) {
             {props.archivedPoints ? `已载入 ${props.archivedPoints} 个归档轨迹点` :
               samples.length ? `当前 ${samples.length} 个遥测样本` : "当前工序暂无轨迹点"}
           </p>
+          {reviewing && cycle?.end && <p className="trace-history-message">
+            {workpieceEndLabel(cycle.end)} │ {fmtTime(cycle.end.elapsed)}
+          </p>}
           {!reviewing && !following && (
             <Button
               className="trace-follow"

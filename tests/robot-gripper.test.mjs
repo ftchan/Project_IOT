@@ -1,23 +1,26 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
-import { MathUtils, Quaternion, Vector3 } from "three";
+import { MathUtils, Object3D, Quaternion, Vector3 } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { createServer } from "vite";
 
-let vite, Robot, bindings, toolBindings, processModel, home;
+let vite, Conveyor, Gantry, Robot, Runtime, robotAsset, bindings, toolBindings, processModel, home, sceneRobotJoints;
 before(async () => {
   vite = await createServer({
     configFile: false, cacheDir: "node_modules/.vite-gripper-test", appType: "custom",
     optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, ws: false, hmr: false, watch: null },
   });
-  ({ Robot } = await vite.ssrLoadModule("/src/scene/devices.ts"));
-  const { ASSETS } = await vite.ssrLoadModule("/src/scene/document.ts");
+  ({ Conveyor, Gantry, Robot } = await vite.ssrLoadModule("/src/scene/devices.ts"));
+  ({ Runtime } = await vite.ssrLoadModule("/src/scene/Runtime.ts"));
+  const { ASSETS, sceneRobotJoints: getSceneAngles } = await vite.ssrLoadModule("/src/scene/document.ts");
   const { PROCESS } = await vite.ssrLoadModule("/src/sim/types.ts");
-  bindings = ASSETS.find(asset => asset.kind === "robot").nodeBindings;
+  robotAsset = ASSETS.find(asset => asset.kind === "robot");
+  bindings = robotAsset.nodeBindings;
   toolBindings = ASSETS.find(asset => asset.kind === "gripper").nodeBindings;
   processModel = PROCESS;
   home = PROCESS.robotHomeJointsDeg;
+  sceneRobotJoints = getSceneAngles;
 });
 after(async () => { await vite?.close(); });
 
@@ -30,46 +33,188 @@ async function loadRig(path) {
   return (await new GLTFLoader().parseAsync(JSON.stringify({ asset, scene, scenes, nodes: rigNodes }), "")).scene;
 }
 
-function jawDirection(jaws) {
-  return new Vector3(1, 0, 0).applyQuaternion(jaws.getWorldQuaternion(new Quaternion()));
-}
+test("live readings drive the published editor pose on all six axes in the monitor GLB", async t => {
+  async function rig(folder) {
+    const group = await loadRig(folder + "六轴机器人.glb");
+    const model = await loadRig(folder + "夹爪.glb");
+    const action = new Robot(group, bindings, { model, bindings: toolBindings });
+    group.position.fromArray(processModel.robotBase.position);
+    group.rotation.y = processModel.robotBase.yaw;
+    group.scale.setScalar(processModel.robotBase.scale);
+    t.after(() => action.dispose());
+    return { action, group, asset: robotAsset };
+  }
+  const [editor, monitor] = await Promise.all([rig("../models/"), rig("../models/monitor/")]);
+  function nodes({ action, group }) {
+    group.updateMatrixWorld(true);
+    const names = ["J1", "J2", "J3", "J4", "J5", "J6", bindings.tool, "Wrist_Adapter_Seat", toolBindings.left, toolBindings.right];
+    return [...names.map(name => group.getObjectByName(name)), action.tcp, action.workpieceGrip];
+  }
+  function assertSamePose() {
+    const expected = nodes(editor);
+    nodes(monitor).forEach((node, i) => {
+      assert.ok(node.matrixWorld.elements.every((x, j) => Math.abs(x - expected[i].matrixWorld.elements[j]) < 1e-6),
+        node.name || "tool contact");
+    });
+  }
+  let feedback;
+  const runtime = Object.assign(Object.create(Runtime.prototype), {
+    handlers: { readAbbLive: () => feedback }, device: kind => kind === "robot" ? monitor : undefined,
+    reducedMotion: { matches: false }, renderer: { shadowMap: {} }, lastShadowAt: 0, visiblePath: false,
+    ioActions: new Map(), ioTickAt: 0, boardRotation: new Quaternion(), parentRotation: new Quaternion(),
+    invalidate() {}, editorPoseChanged() {},
+  });
+  const table = new Object3D(), board = new Object3D();
+  table.rotation.y = .6;
+  table.add(board);
+
+  for (const instance of [{}, { robotJoints: [12, -8, 6, -4, 107, 366] }]) {
+    const zero = sceneRobotJoints(instance, true);
+    runtime.restoreArticulation({ ...monitor, instance });
+    runtime.restoreArticulation({ ...editor, instance });
+    runtime.clearLiveAbbTracking();
+    feedback = { joints: [...home] };
+    runtime.applyLiveAbb(100);
+    runtime.ioPoseDirty = true;
+    runtime.applyMonitorIo(100, null, feedback, false, false, [], { "I1.3": 0, "I1.4": 1 });
+    assertSamePose();
+    assert.deepEqual(monitor.action.getJointAngles(), home);
+
+    for (let axis = 0; axis < 6; axis++) {
+      const delta = axis % 2 ? -23 : 17;
+      const target = [...zero];
+      target[axis] += delta;
+      const reading = [...home];
+      reading[axis] += delta;
+      editor.action.setJointAngles(target, "scene");
+      runtime.setRobotPose(monitor.action, { source: "live", abb: { joints: reading } });
+      assertSamePose();
+      assert.deepEqual(monitor.action.getJointAngles(), reading);
+    }
+
+    // Reconnecting mid-motion must reuse the taught Home. Returning to it must settle exactly.
+    const offsets = [-12, 8, -6, 4, 15, -30];
+    feedback = { joints: home.map((angle, i) => angle + offsets[i]) };
+    runtime.clearLiveAbbTracking();
+    runtime.applyLiveAbb(200);
+    editor.action.setJointAngles(zero.map((angle, i) => angle + offsets[i]), "scene");
+    assertSamePose();
+    const grip = monitor.action.workpieceGrip;
+    const worldGrip = grip.getWorldPosition(new Vector3());
+    runtime.followRobotWithBoard(board, table, monitor.action, table.worldToLocal(worldGrip.clone()));
+    assert.ok(board.getWorldPosition(new Vector3()).distanceTo(worldGrip) < 1e-6);
+    assert.ok(board.getWorldQuaternion(new Quaternion()).angleTo(grip.getWorldQuaternion(new Quaternion())) < 1e-6);
+    feedback = { joints: [...home] };
+    for (let time = 216; time < 1500; time += 16) runtime.applyLiveAbb(time);
+    editor.action.setJointAngles(zero, "scene");
+    assertSamePose();
+    assert.deepEqual(monitor.action.getJointAngles(), home);
+  }
+});
+
+test("PLC arrivals and jaw feedback move the board through the shared live scene before I0.3", () => {
+  const parent = new Object3D();
+  const group = new Object3D();
+  parent.add(group);
+  const pcb = { group, instance: { position: [0, 0, 0], rotation: [0, 0, 0, 1], visible: true } };
+  const robotRoot = new Object3D();
+  robotRoot.name = "robot";
+  const robot = new Robot(robotRoot, {});
+  const slide = new Object3D();
+  slide.name = "gantry";
+  const grip = new Object3D();
+  grip.name = "grip";
+  slide.add(grip);
+  const gantry = new Gantry(slide, { grip: grip.name });
+  const belt = Object.assign(Object.create(Conveyor.prototype), {
+    setDirection() {}, setInfrared() {}, setGuideOpening() {}, setTravel() {},
+    advanceWorkpiece(board, distance) {
+      board.position.x += distance;
+      return { atSensor: false, travel: distance };
+    },
+  });
+  const devices = {
+    pcb, robot: { action: robot }, gantry: { action: gantry, instance: {} }, belt: { action: belt },
+  };
+  const pickup = new Vector3(.3, .1, 0), uvDwell = new Vector3(.5, .1, 0), uvExit = new Vector3(.8, .1, 0);
+  const finished = new Vector3(.9, .16, 0);
+  const runtime = Object.assign(Object.create(Runtime.prototype), {
+    handlers: { readWorkcell: () => ({ liveCycleId: "manual-board" }) },
+    device: kind => devices[kind], ioActions: new Map(), ioTickAt: 0,
+    ioTravel: { belt: 0, uv: 0 },
+    position: new Vector3(), boardDirection: new Vector3(), hudPosition: new Vector3(),
+    boardRotation: new Quaternion(), parentRotation: new Quaternion(),
+    workpieceMotion: { pickup, uvDwell, uvExit },
+    finishedBox: { place: () => ({ position: finished, rotation: new Quaternion() }) },
+    invalidate() {}, editorPoseChanged() {},
+  });
+  const abb = { joints: home, io: {} };
+  const plc = {
+    "M0.2": 0, "I1.3": 0, "I1.4": 1, "M4.1": 0, "M4.0": 1,
+    [processModel.stopSignal]: 1 - processModel.stopActiveLevel,
+    "I0.0": 1 - processModel.emergencyStopActiveLevel,
+  };
+  let time = 0;
+  const sample = (changes, productionActive = true) => {
+    Object.assign(plc, changes);
+    runtime.applyMonitorIo(time += 50, null, abb, false, productionActive, [], plc);
+  };
+
+  sample({ "Q8.6": 1 });
+  const advanced = group.position.x;
+  assert.ok(advanced > 0);
+  sample({ "Q8.6": 0 });
+  assert.equal(group.position.x, advanced);
+  sample({ "M4.7": 1 });
+  assert.ok(group.position.equals(pickup));
+  sample({ "M4.7": 0, "I1.3": 1, "I1.4": 0 });
+  assert.equal(runtime.livePart.carrier, "robot");
+
+  robot.tcp.position.set(.12, .6, .2);
+  sample({ "Q1.5": 1, "M10.4": 1, "M10.5": 1 });
+  assert.ok(group.position.distanceTo(new Vector3(.12, .6, .2 + processModel.robotGripOffset)) < 1e-6);
+  abb.io.DO10_5 = 1;
+  sample({ "I1.3": 0, "I1.4": 1 });
+  assert.ok(group.position.equals(uvDwell));
+  sample({ "M4.4": 1 });
+  assert.ok(group.position.equals(uvExit));
+  sample({ "M4.4": 0, "M4.1": 1, "M4.0": 0 });
+  assert.equal(runtime.livePart.carrier, "gantry");
+  grip.position.set(.85, .25, 0);
+  sample({});
+  assert.ok(group.position.equals(grip.position));
+  sample({ "M4.1": 0, "M4.0": 1 });
+  assert.ok(group.position.equals(finished));
+  sample({ [processModel.stopSignal]: processModel.stopActiveLevel, "Q8.6": 1 });
+  assert.equal(runtime.processingLiveWorkpiece, false);
+  assert.ok(group.position.equals(finished));
+
+  abb.io.DO10_5 = 0;
+  sample({ [processModel.stopSignal]: 1 - processModel.stopActiveLevel, "M4.7": 1 });
+  sample({ "M4.7": 0, "I1.3": 1, "I1.4": 0 });
+  assert.equal(runtime.livePart.carrier, "robot");
+  runtime.monitorWorkcell = { liveEnd: { cycleId: "manual-board", status: "ok" } };
+  abb.goShuchu = 5;
+  sample({}, false);
+  assert.equal(runtime.processingLiveWorkpiece, false);
+  assert.ok(group.position.equals(finished));
+  sample({ "M4.4": 1, "M4.1": 1 }, false);
+  assert.ok(group.position.equals(finished));
+
+  runtime.monitorWorkcell = { liveMode: "manual", liveStopped: true, manualIoOverrides: { "M2.2": true } };
+  sample({ "M4.4": 0, "M4.1": 0, "Q8.6": 0, [processModel.stopSignal]: processModel.stopActiveLevel }, false);
+  assert.ok(group.position.x > 0 && group.position.x < pickup.x);
+  runtime.monitorWorkcell.manualIoOverrides["I2.2"] = true;
+  sample({}, false);
+  assert.ok(group.position.equals(pickup));
+  runtime.monitorWorkcell.manualIoOverrides = {};
+  sample({}, false);
+  assert.equal(runtime.processingLiveWorkpiece, false);
+  robot.dispose();
+  gantry.dispose();
+});
 
 for (const path of ["../models/六轴机器人.glb", "../models/monitor/六轴机器人.glb"]) {
-  test(`Home alignment and live wrist motion in ${path}`, async t => {
-    const root = await loadRig(path);
-    const tool = { model: await loadRig(path.replace("六轴机器人", "夹爪")), bindings: toolBindings };
-    const robot = new Robot(root, bindings, tool);
-    const jaws = root.getObjectByName("PCB 外缘夹具");
-    const editor = jawDirection(jaws);
-    robot.setJointAngles(home);
-    const tcp = robot.tcp.getWorldPosition(new Vector3());
-    const approach = robot.tcp.getWorldDirection(new Vector3());
-    const expected = editor.clone().projectOnPlane(approach).normalize();
-    const before = MathUtils.radToDeg(jawDirection(jaws).angleTo(expected));
-    const joints = home.map((_, i) => root.getObjectByName(bindings[`j${i + 1}`]));
-    root.updateMatrixWorld(true);
-    const jointTransforms = joints.map(joint => joint.matrixWorld.clone());
-
-    robot.setJointAngles(home, "controller");
-    const aligned = jawDirection(jaws);
-    const error = MathUtils.radToDeg(aligned.angleTo(expected));
-    t.diagnostic(`Home jaw roll error ${before.toFixed(3)}° → ${error.toFixed(5)}°`);
-    assert.ok(error < 0.001);
-    assert.deepEqual(robot.getJointAngles(), home);
-    assert.ok(tcp.distanceTo(robot.tcp.getWorldPosition(new Vector3())) < 1e-7);
-    assert.ok(approach.angleTo(robot.tcp.getWorldDirection(new Vector3())) < 1e-6);
-    root.updateMatrixWorld(true);
-    joints.forEach((joint, i) => assert.deepEqual(joint.matrixWorld.elements, jointTransforms[i].elements));
-
-    const moved = [...home];
-    moved[5] += 30;
-    robot.setJointAngles(moved, "controller");
-    assert.ok(Math.abs(MathUtils.radToDeg(aligned.angleTo(jawDirection(jaws))) - 30) < 0.001);
-    robot.setJointAngles([0, 0, 0, 0, 0, 0]);
-    assert.ok(editor.angleTo(jawDirection(jaws)) < 1e-6);
-    robot.dispose();
-  });
-
   test(`the fixture sits on its underside and the pads retain the pickup datum in ${path}`, async () => {
     const root = await loadRig(path);
     root.scale.setScalar(processModel.robotBase.scale);
@@ -134,6 +279,44 @@ for (const path of ["../models/六轴机器人.glb", "../models/monitor/六轴�
     robot.setJointAngles([0, 0, 0, 0, 30, 0]);
     tool.updateWorldMatrix(true, false);
     assert.ok(new Vector3(0, -1, 0).transformDirection(tool.matrixWorld).angleTo(new Vector3(0, -1, 0)) > .1);
+    robot.dispose();
+  });
+
+  test(`the scene's J5 zero is 90° and both jaws point down in ${path}`, async () => {
+    const root = await loadRig(path);
+    root.rotation.y = processModel.robotBase.yaw;
+    root.scale.setScalar(processModel.robotBase.scale);
+    const model = await loadRig(path.replace("六轴机器人", "夹爪"));
+    const robot = new Robot(root, bindings, { model, bindings: toolBindings });
+    const angles = sceneRobotJoints({}, true);
+    assert.deepEqual(angles, [0, 0, 0, 0, 90, 0]);
+    const wrist = root.getObjectByName(bindings.tool);
+    const adapter = root.getObjectByName("Wrist_Adapter");
+    const seat = root.getObjectByName("Wrist_Adapter_Seat");
+    const left = root.getObjectByName(toolBindings.left), right = root.getObjectByName(toolBindings.right);
+    const down = new Vector3(0, -1, 0);
+    const jawDown = jaw => down.clone().applyQuaternion(jaw.getWorldQuaternion(new Quaternion()));
+
+    robot.setJointAngles(angles);
+    wrist.updateWorldMatrix(true, false);
+    const wristPose = wrist.matrixWorld.clone();
+    const tcpPose = robot.tcp.getWorldPosition(new Vector3());
+    const modelDirection = jawDown(left);
+    robot.setJointAngles(angles, "scene");
+    assert.deepEqual(robot.getJointAngles(), angles);
+    wrist.updateWorldMatrix(true, false);
+    assert.ok(wrist.matrixWorld.equals(wristPose));
+    assert.ok(robot.tcp.getWorldPosition(new Vector3()).distanceTo(tcpPose) < 1e-6);
+    assert.ok(adapter.getWorldPosition(new Vector3()).distanceTo(wrist.getWorldPosition(new Vector3())) < 1e-6);
+    assert.ok(new Vector3(0, 1, 0).applyQuaternion(seat.getWorldQuaternion(new Quaternion())).y > .999999);
+    for (const jaw of [left, right]) assert.ok(jawDown(jaw).distanceTo(down) < 1e-6);
+
+    const moved = [0, 0, 0, 0, 105, 0];
+    assert.deepEqual(sceneRobotJoints({ robotJoints: moved }, true), moved);
+    robot.setJointAngles(moved, "scene");
+    assert.ok(Math.abs(MathUtils.radToDeg(jawDown(left).angleTo(down)) - 15) < 1e-5);
+    robot.setJointAngles(angles);
+    assert.ok(jawDown(left).distanceTo(modelDirection) < 1e-6);
     robot.dispose();
   });
 }

@@ -57,7 +57,7 @@ function morphTarget(object: Object3D | undefined, name: string) {
 
 export class Robot {
   readonly tcp = new Object3D();
-  private readonly toolMount?: { node: Object3D; authored: Quaternion; installed: Quaternion };
+  private readonly fixture?: { adapter: Object3D; sceneRotation: Quaternion };
   private joints: Array<(radians: number) => void>;
   private readonly moveJaws: (opening: number) => void;
   private readonly toolMaterial?: MeshStandardMaterial;
@@ -65,6 +65,7 @@ export class Robot {
   readonly workpieceGrip: Object3D | undefined;
   readonly jawBindings?: Bindings;
   private readonly target = new Vector3();
+  private sceneHome: JointAngles = PROCESS.robotEditorZeroJointsDeg as JointAngles;
   private currentAngles: JointAngles = [0, 0, 0, 0, 0, 0];
 
   constructor(root: Object3D, bindings: Bindings, replacement?: WristTool) {
@@ -99,17 +100,19 @@ export class Robot {
       gripper.scale.setScalar(1 / PROCESS.robotBase.scale);
       this.tcp.add(gripper);
 
+      const flange = new Vector3(0, 0, -grip.position.z * PROCESS.robotBase.scale);
+      const adapter = new Group();
+      adapter.name = "Wrist_Adapter";
+      adapter.position.copy(flange);
+      gripper.add(adapter);
       const contact = new Group();
-      contact.position.set(0, -PROCESS.robotGripDrop, PROCESS.robotGripOffset);
-      gripper.add(contact);
+      contact.position.set(0, -PROCESS.robotGripDrop, PROCESS.robotGripOffset).sub(flange);
+      adapter.add(contact);
       this.workpieceGrip = contact;
-      // With J5 level, the tool's mounting plate is horizontal and the fingers hang below it.
       // Seat the underside of the rear plate on the wrist adapter and keep the taught PCB pickup.
       const underside = new Vector3(-.36, .3333, 0);
       const pad = new Vector3(.426, .05, 0);
-      const flange = new Vector3(0, 0, -grip.position.z * PROCESS.robotBase.scale);
-      const seat = flange.clone();
-      seat.z += .028;
+      const seat = new Vector3(0, 0, .028);
       const padZ = contact.position.z - PROCESS.workpieceSize[2] / 2 + .004;
       const scale = (padZ - seat.z) / (pad.x - underside.x);
       seat.y = contact.position.y + (underside.y - pad.y) * scale;
@@ -118,20 +121,17 @@ export class Robot {
       fit.scale.setScalar(scale);
       fit.position.copy(seat).sub(underside.multiplyScalar(scale).applyQuaternion(fit.quaternion));
       fit.add(model);
-      gripper.add(fit);
       const steel = new MeshStandardMaterial({ color: "#a1aab2", metalness: .65, roughness: .38 });
       this.toolMaterial = steel;
-      const adapter = new Group();
-      adapter.name = "Wrist_Adapter";
-      adapter.position.copy(flange);
       const geometry = this.adapterGeometry = new BoxGeometry();
       const finishes = partMaterials(model);
       const backplate = metalBlock(geometry, finishes.get("Wrist_Fasteners") ?? steel, [0, 0, .003], [.042, .034, .006]);
       const deck = metalBlock(geometry, finishes.get("Wrist_Anodized_Base") ?? steel, [0, seat.y - .003, .021], [.046, .006, .042]);
       backplate.name = "Wrist_Adapter_Flange";
       deck.name = "Wrist_Adapter_Seat";
-      adapter.add(backplate, deck);
-      gripper.add(adapter);
+      backplate.position.add(flange);
+      gripper.add(backplate);
+      adapter.add(fit, deck);
       model.traverse(part => {
         if (!(part instanceof Mesh)) return;
         part.castShadow = part.receiveShadow = true;
@@ -145,25 +145,33 @@ export class Robot {
         moveLeft(0, 0, stroke * closed);
         moveRight(0, 0, -stroke * closed);
       };
-      // Keep the controller's taught Home roll aligned with the neutral jaw line.
-      const orientation = new Quaternion();
-      const jawLine = new Vector3(1, 0, 0).applyQuaternion(gripper.getWorldQuaternion(orientation));
-      this.setJointAngles(PROCESS.robotHomeJointsDeg as JointAngles);
-      jawLine.applyQuaternion(gripper.getWorldQuaternion(orientation).invert());
+      // At the scene's J5 zero of 90°, level the fixture about the flange and keep the wrist pose.
+      const neutral = gripper.getWorldQuaternion(new Quaternion());
+      this.setJointAngles(PROCESS.robotEditorZeroJointsDeg as JointAngles);
+      const sceneRotation = gripper.getWorldQuaternion(new Quaternion()).invert().multiply(neutral);
       this.setJointAngles([0, 0, 0, 0, 0, 0]);
-      const authored = mount.quaternion.clone();
-      const angle = Math.hypot(jawLine.x, jawLine.y) > 1e-6 ? Math.atan2(jawLine.y, jawLine.x) : 0;
-      const roll = new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), angle);
-      this.toolMount = { node: mount, authored, installed: authored.clone().multiply(roll) };
+      this.fixture = { adapter, sceneRotation };
     }
   }
 
-  setJointAngles(angles: JointAngles, source: "model" | "controller" = "model") {
-    if (this.toolMount) {
-      this.toolMount.node.quaternion.copy(source === "controller" ? this.toolMount.installed : this.toolMount.authored);
+  setSceneHome(angles: JointAngles) {
+    this.sceneHome = [...angles];
+    this.setJointAngles(angles, "scene");
+  }
+
+  setJointAngles(angles: JointAngles, source: "model" | "controller" | "scene" = "model") {
+    if (this.fixture) {
+      const { adapter, sceneRotation } = this.fixture;
+      if (source === "model") adapter.quaternion.identity();
+      else adapter.quaternion.copy(sceneRotation);
     }
     this.currentAngles = [...angles] as JointAngles;
-    this.joints.forEach((rotate, i) => rotate(MathUtils.degToRad(angles[i])));
+    this.joints.forEach((rotate, i) => {
+      const degrees = source === "controller"
+        ? this.sceneHome[i] + (angles[i] - PROCESS.robotHomeJointsDeg[i])
+        : angles[i];
+      rotate(MathUtils.degToRad(degrees));
+    });
   }
 
   getJointAngles(): JointAngles {
@@ -468,6 +476,7 @@ export class VisionCamera {
 
 export class Dispenser {
   private needle: ReturnType<typeof restPosition>;
+  private readonly holderMaterials: MeshStandardMaterial[] = [];
   private readonly tip = new Object3D();
   private readonly start = new Vector3();
   private readonly end = new Vector3();
@@ -477,6 +486,16 @@ export class Dispenser {
   constructor(private readonly root: Object3D, bindings: Bindings) {
     const syringe = at(root, bindings, "syringe");
     this.needle = restPosition(syringe);
+    root.getObjectByName("holder")?.traverse(part => {
+      if (!(part instanceof Mesh)) return;
+      const mark = (material: Material) => {
+        if (!(material instanceof MeshStandardMaterial)) return material;
+        const local = material.clone();
+        this.holderMaterials.push(local);
+        return local;
+      };
+      part.material = Array.isArray(part.material) ? part.material.map(mark) : mark(part.material);
+    });
     const nozzle = syringe?.getObjectByName(bindings.needle ?? "needle");
     if (nozzle) {
       const bounds = new Box3().setFromObject(nozzle, true);
@@ -504,6 +523,13 @@ export class Dispenser {
     this.setNeedleExtension(active ? 1 : 0);
   }
 
+  setHolderClosed(closed: boolean) {
+    for (const material of this.holderMaterials) {
+      material.emissive.setHex(closed ? 0x27a765 : 0);
+      material.emissiveIntensity = closed ? .6 : 1;
+    }
+  }
+
   setNeedleExtension(ratio: number) {
     this.needle(0, -PROCESS.glue.needleStroke * ratio);
   }
@@ -529,6 +555,7 @@ export class Dispenser {
   dispose() {
     this.stream.geometry.dispose();
     this.stream.material.dispose();
+    for (const material of this.holderMaterials) material.dispose();
   }
 }
 

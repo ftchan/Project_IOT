@@ -1,4 +1,4 @@
-"""Background Siemens S7-200 SMART S7comm read-only collector for the local workstation backend."""
+"""Background Siemens S7-200 SMART telemetry over S7comm or the Web API."""
 
 from __future__ import annotations
 
@@ -13,14 +13,16 @@ import struct
 from tempfile import NamedTemporaryFile
 from threading import Event, Lock, Thread
 import time
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 from .local_access import require_local
-from .operation import PROCESS, PlcObservation
-from .workcell_stages import high, infer_stage
+from .operation import PROCESS, PlcObservation, sample_timeout, vision_signals
+from .plc_web import WebPlcClient, WebPlcCredentials, WebPlcError
+from .workcell_io import POINTS
+from .workcell_stages import infer_stage
 
 LINE = PROCESS["line"]
 
@@ -42,15 +44,15 @@ _BATCH_IO = (
 )
 _POINTS = json.loads((Path(__file__).resolve().parents[1] / "shared/plc-memory-map.json").read_text(encoding="utf-8"))
 _REGISTER_WIDTH = {"B": 1, "W": 2, "D": 4}
+_ADDRESSES = sorted({point["address"] for point in _POINTS} | POINTS.keys())
 _REGISTERS = {}
-for point in _POINTS:
-    address = point["address"]
+for address in _ADDRESSES:
     match = re.fullmatch(r"([MV])([BWD])(\d+)", address)
     if match:
         area, size, start = match.groups()
         _REGISTERS[address] = area, int(start), _REGISTER_WIDTH[size]
-_V_BIT_BYTES = sorted({int(address[1:].split(".")[0]) for point in _POINTS
-                       if (address := point["address"]).startswith("V") and "." in address})
+_V_BIT_BYTES = sorted({int(address[1:].split(".")[0]) for address in _ADDRESSES
+                       if address.startswith("V") and "." in address})
 _GANTRY_FEEDBACK = PROCESS["gantry"]["plcFeedback"]
 _AXIS_REAL_REGISTERS = {
     axis[field]
@@ -59,9 +61,7 @@ _AXIS_REAL_REGISTERS = {
 }
 
 
-def _v_read_ranges():
-    spans = [(start, start + width) for area, start, width in _REGISTERS.values() if area == "V"]
-    spans.extend((byte, byte + 1) for byte in _V_BIT_BYTES)
+def _merge_ranges(spans):
     ranges = []
     for start, end in sorted(spans):
         if ranges and start <= ranges[-1][1] + 1:
@@ -69,10 +69,18 @@ def _v_read_ranges():
             ranges[-1] = first, max(end, previous_end)
         else:
             ranges.append((start, end))
-    return tuple((AREA_DB, 1, start, end - start) for start, end in ranges)
+    return ranges
+
+
+def _v_read_ranges():
+    spans = [(start, start + width) for area, start, width in _REGISTERS.values() if area == "V"]
+    spans.extend((byte, byte + 1) for byte in _V_BIT_BYTES)
+    return tuple((AREA_DB, 1, start, end - start) for start, end in _merge_ranges(spans))
 
 
 _V_READ_RANGES = _v_read_ranges()
+
+PlcAccessMode = Literal["read-only", "read-write"]
 
 
 class S7ProtocolError(RuntimeError):
@@ -90,11 +98,13 @@ class PlcCollectorConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: StrictBool = True
+    accessMode: PlcAccessMode = "read-only"
     host: str = Field(default="192.168.2.1", min_length=1, max_length=128)
     port: int = Field(default=102, ge=1, le=65535)
     localTsap: str = Field(default="0100", min_length=4, max_length=4)
     remoteTsap: str = Field(default="0200", min_length=4, max_length=4)
     interval: float = Field(default=0.25, ge=0.05, le=10.0)
+    webInterval: float = Field(default=0.5, ge=0.5, le=2.0)
 
     @field_validator("host")
     @classmethod
@@ -115,11 +125,13 @@ class PlcCollectorUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: StrictBool | None = None
+    accessMode: PlcAccessMode | None = None
     host: str | None = Field(default=None, min_length=1, max_length=128)
     port: int | None = Field(default=None, ge=1, le=65535)
     localTsap: str | None = Field(default=None, min_length=4, max_length=4)
     remoteTsap: str | None = Field(default=None, min_length=4, max_length=4)
     interval: float | None = Field(default=None, ge=0.05, le=10.0)
+    webInterval: float | None = Field(default=None, ge=0.5, le=2.0)
 
     @field_validator("host")
     @classmethod
@@ -341,12 +353,17 @@ def _read_registers(m_raw: bytes, v_memory: dict[int, int]) -> dict[str, int | f
     for address, (area, start, width) in _REGISTERS.items():
         raw = bytes(v_memory[start + offset] for offset in range(width)) if area == "V" else m_raw[start : start + width]
         if address in _AXIS_REAL_REGISTERS:
-            value = struct.unpack(">f", raw)[0]
-            if math.isfinite(value):
+            value = _decode_real(raw)
+            if value is not None:
                 registers[address] = value
         else:
             registers[address] = int.from_bytes(raw, "big")
     return registers
+
+
+def _decode_real(raw: bytes) -> float | None:
+    value = struct.unpack(">f", raw)[0]
+    return value if math.isfinite(value) else None
 
 
 def infer_plc_stage(io: dict[str, int]) -> str:
@@ -356,7 +373,11 @@ def infer_plc_stage(io: dict[str, int]) -> str:
 def poll_plc_once(client: S7Client, cycle_state: dict[str, Any] | None = None) -> tuple[PlcObservation, dict[str, Any]]:
     i_raw, q_raw, m_raw = client.read_areas(_BATCH_IO)
     v_memory = _read_v_memory(client)
+    registers = _read_registers(m_raw, v_memory)
+    return _build_sample(i_raw, q_raw, m_raw, v_memory, registers, cycle_state, pdu_size=client.pdu_size)
 
+
+def _build_sample(i_raw, q_raw, m_raw, v_memory, registers, cycle_state, *, pdu_size=None):
     io: dict[str, int] = {}
     io.update(unpack_bits("I", 0, i_raw))           # I0.0..I4.7 (40)
     io.update(unpack_bits("Q", 0, q_raw))           # Q0.0..Q12.7 (104)
@@ -364,38 +385,25 @@ def poll_plc_once(client: S7Client, cycle_state: dict[str, Any] | None = None) -
     io.update(unpack_bits("M", 20, m_raw[20:21]))   # M20.0..M20.7 (8)
     for byte in _V_BIT_BYTES:
         io.update(unpack_bits("V", byte, bytes([v_memory[byte]])))
-    registers = _read_registers(m_raw, v_memory)
-
     running = bool(io.get("M0.2"))
+    mode = "manual" if io.get("M0.0") else ("auto" if io.get("M0.1") else "unknown")
     now = time.monotonic()
     state = cycle_state if cycle_state is not None else {}
     if running:
         previous = state.get("io", {})
         stage = state.get("stage")
-        new_feed = any(io.get(point) and not previous.get(point) for point in ("Q8.6", "M11.0", "I2.2", "M4.7"))
-        next_board = new_feed and state.get("finished", False)
-        if not state.get("cycleId") or next_board:
+        if not state.get("cycleId"):
             state["cycleId"] = "LIVE-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3]
             state["startedAt"] = now
-            state["finished"] = state["gantryHasGripped"] = False
-            state["rejectPending"] = False
-            stage = "infeed" if next_board else None
         cycle_id = state["cycleId"]
         elapsed = round(max(0.0, now - float(state.get("startedAt", now))), 2)
-        if not next_board:
-            stage = infer_stage(io, {}, stage, previous)
-        if stage == "gantry" and high(io, "I2.0", "M4.1"):
-            state["gantryHasGripped"] = True
-        if stage == "inspect" and io.get("M10.4") and io.get("M10.6") and not io.get("M10.5"):
-            state["rejectPending"] = True
-        if ((stage == "gantry" and state.get("gantryHasGripped") and
-                high(io, "I2.1", "M4.0") and not high(io, "I2.0", "M4.1")) or
-                (stage == "inspect" and state.get("rejectPending") and
-                 high(io, "I1.4", "M4.2") and not high(io, "I1.3", "M4.3"))):
-            state["finished"] = True
+        stage = infer_stage(io, {}, stage, previous, mode=mode)
         state.update(io=io, stage=stage)
     else:
-        state.clear()
+        if mode == "auto" and io.get(PROCESS["stopSignal"]) != PROCESS["stopActiveLevel"]:
+            state["io"] = io
+        else:
+            state.clear()
         cycle_id = ""
         elapsed = 0.0
         stage = None
@@ -409,16 +417,16 @@ def poll_plc_once(client: S7Client, cycle_state: dict[str, Any] | None = None) -
         registers=registers,
     )
 
-    mode = "auto" if io.get("M0.1") else ("manual" if io.get("M0.0") else "unknown")
     counts = {
         area: sum(1 for k, v in io.items() if k.startswith(area) and v)
         for area in ("I", "Q", "M", "V")
     }
     summary = {
-        "pduSize": client.pdu_size,
+        "pduSize": pdu_size,
         "mode": mode,
         "running": running,
-        "stopped": bool(io.get("M0.3")),
+        "stage": stage,
+        "stopped": io.get(PROCESS["stopSignal"]) == PROCESS["stopActiveLevel"],
         "pointCount": len(io),
         "registerCount": len(registers),
         "activeCounts": counts,
@@ -437,13 +445,73 @@ def poll_plc_once(client: S7Client, cycle_state: dict[str, Any] | None = None) -
     return obs, summary
 
 
+def _web_read_blocks(area: str, start: int, count: int):
+    blocks = []
+    for size, width in reversed(_REGISTER_WIDTH.items()):
+        while count >= width:
+            blocks.append((f"{area}{size}{start}", start, width))
+            start += width
+            count -= width
+    return tuple(blocks)
+
+
+_WEB_IO_BLOCKS = tuple(_web_read_blocks(area, start, count)
+                       for area, (_, _, start, count) in zip("IQM", _BATCH_IO, strict=True))
+_WEB_V_BIT_BLOCKS = tuple(block
+                          for start, end in _merge_ranges((byte, byte + 1) for byte in _V_BIT_BYTES)
+                          for block in _web_read_blocks("V", start, end - start))
+_WEB_FAST_ADDRESSES = tuple(address for blocks in (*_WEB_IO_BLOCKS, _WEB_V_BIT_BLOCKS)
+                            for address, _, _ in blocks) + tuple(sorted(_AXIS_REAL_REGISTERS))
+_WEB_SLOW_ADDRESSES = tuple(address for address, (area, _, _) in _REGISTERS.items()
+                            if area == "V" and address not in _AXIS_REAL_REGISTERS)
+_WEB_REGISTER_REFRESH = 3.0
+
+
+class WebPlcSampler:
+    def __init__(self, client: WebPlcClient):
+        self.client = client
+        self._refresh_at = 0.0
+        self._registers: dict[str, int] = {}
+
+    def poll(self, cycle_state=None):
+        refresh = time.monotonic() >= self._refresh_at
+        addresses = _WEB_FAST_ADDRESSES + _WEB_SLOW_ADDRESSES if refresh else _WEB_FAST_ADDRESSES
+        values = self.client.read(addresses)
+        if refresh:
+            self._registers = {address: values[address] for address in _WEB_SLOW_ADDRESSES}
+            self._refresh_at = time.monotonic() + _WEB_REGISTER_REFRESH
+
+        i_raw, q_raw, m_raw = (b"".join(values[address].to_bytes(width, "big") for address, _, width in blocks)
+                               for blocks in _WEB_IO_BLOCKS)
+        v_memory = {}
+        for address, start, width in _WEB_V_BIT_BLOCKS:
+            v_memory.update((start + offset, byte)
+                            for offset, byte in enumerate(values[address].to_bytes(width, "big")))
+        registers = dict(self._registers)
+        for address, (area, start, width) in _REGISTERS.items():
+            if area == "M":
+                registers[address] = int.from_bytes(m_raw[start : start + width], "big")
+            elif address in _AXIS_REAL_REGISTERS:
+                value = _decode_real(values[address].to_bytes(width, "big"))
+                if value is not None:
+                    registers[address] = value
+        obs, summary = _build_sample(i_raw, q_raw, m_raw, v_memory, registers, cycle_state)
+        summary["webWriteAllowed"] = self.client.write_allowed
+        return obs, summary
+
+    def close(self):
+        self.client.close()
+
+
 class PlcCollectorManager:
-    """Background S7comm poller managed inside the local workstation backend."""
+    """Poll a single PLC transport and publish its samples to the workcell."""
 
     def __init__(self, workcell, config_path: str | Path):
         self.workcell = workcell
         self.path = Path(config_path)
+        self.web_credentials_path = self.path.with_name("plc-web-credentials.json")
         self.lock = Lock()
+        self._sample_lock = Lock()
         self.config = self._load_config()
         self._stop = Event()
         self._wake = Event()
@@ -455,6 +523,84 @@ class PlcCollectorManager:
         self.sample_count = 0
         self.last_summary: dict[str, Any] | None = None
         self._cycle_state: dict[str, Any] = {}
+        self._vision_write = None
+        self._vision_prepared = None
+
+    def offer_vision_result(self, cycle_id, visit, inspection_id, verdict):
+        target = cycle_id, visit
+        if verdict not in ("ok", "ng") or self.workcell.vision_target() != target:
+            return
+        with self.lock:
+            if self._vision_write and self._vision_write["target"] == target:
+                return
+            state = "queued" if self.config.enabled and self.config.accessMode == "read-write" else "read-only"
+            self._vision_write = {"target": target, "inspectionId": inspection_id, "verdict": verdict, "state": state}
+        self._wake.set()
+
+    def vision_write_status(self, inspection_id=None):
+        with self.lock:
+            entry = self._vision_write
+            if not entry or (inspection_id is not None and inspection_id != entry["inspectionId"]):
+                return None
+            return {key: entry[key] for key in ("inspectionId", "verdict", "state", "error") if key in entry}
+
+    def _service_vision(self, sampler, obs, cfg):
+        target = self.workcell.vision_target()
+        with self.lock:
+            entry = self._vision_write
+            pending = bool(entry and entry["state"] == "queued")
+            if pending and target != entry["target"]:
+                entry["state"] = "expired"
+                pending = False
+            if not isinstance(sampler, WebPlcSampler):
+                return
+            if pending and not sampler.client.write_allowed:
+                entry.update(state="failed", error="WebPLC 用户未授予写入权限。")
+                return
+            if not sampler.client.write_allowed:
+                return
+            finished = (target is None and entry and entry["state"] == "sent" and not entry.get("cleared") and
+                        self.workcell.can_clear_vision_result(entry["target"][0]))
+            if not finished and (target is None or (not pending and target == self._vision_prepared)):
+                return
+
+        def valid():
+            if cfg is not self.config or self._stop.is_set():
+                return False
+            if finished:
+                return self.workcell.can_clear_vision_result(entry["target"][0])
+            return self.workcell.vision_target() == target
+
+        done, ok, ng = (vision_signals[key] for key in ("done", "ok", "ng"))
+        try:
+            if not valid():
+                return
+            if obs.io.get(done):
+                sampler.client.write_vision_bits({done: 0})
+            if pending or obs.io.get(ok) or obs.io.get(ng):
+                if not valid():
+                    return
+                verdict = entry["verdict"] if pending else None
+                sampler.client.write_vision_bits({ok: int(verdict == "ok"), ng: int(verdict == "ng")})
+            if pending:
+                if not valid():
+                    return
+                sampler.client.write_vision_bits({done: 1})
+                with self.lock:
+                    entry["state"] = "sent"
+            if finished:
+                with self.lock:
+                    entry["cleared"] = True
+            else:
+                self._vision_prepared = target
+        except WebPlcError as error:
+            if pending:
+                self._vision_prepared = target
+                with self.lock:
+                    entry.update(state="failed", error=str(error))
+            else:
+                self._vision_prepared = None
+                raise
 
     def _load_config(self) -> PlcCollectorConfig:
         try:
@@ -479,7 +625,7 @@ class PlcCollectorManager:
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stop.clear()
-            self._thread = Thread(target=self._loop, name="plc-s7-collector", daemon=True)
+            self._thread = Thread(target=self._loop, name="plc-collector", daemon=True)
             self._thread.start()
 
     def stop(self):
@@ -491,10 +637,16 @@ class PlcCollectorManager:
 
     def refresh_access(self):
         with self.lock:
-            self.connected = False
-            self.last_summary = None
-            self.error = ""
+            self._reset_status()
+            if self._vision_write and self._vision_write["state"] == "queued":
+                self._vision_write["state"] = "expired"
         self._wake.set()
+
+    def _reset_status(self):
+        self.connected = False
+        self.last_summary = None
+        self.last_sample_ms = self.latency_ms = None
+        self.error = ""
 
     def status(self) -> dict[str, Any]:
         with self.lock:
@@ -502,11 +654,13 @@ class PlcCollectorManager:
             paused = self.workcell.io_debug_enabled
             return {
                 "enabled": cfg.enabled,
+                "accessMode": cfg.accessMode,
                 "host": cfg.host,
                 "port": cfg.port,
                 "localTsap": cfg.localTsap,
                 "remoteTsap": cfg.remoteTsap,
                 "interval": cfg.interval,
+                "webInterval": cfg.webInterval,
                 "connected": self.connected and not paused,
                 "paused": paused,
                 "lastSampleAtMs": self.last_sample_ms,
@@ -518,16 +672,30 @@ class PlcCollectorManager:
 
     def update(self, patch: PlcCollectorUpdate) -> dict[str, Any]:
         with self.lock:
-            updates = patch.model_dump(exclude_unset=True)
-            next_cfg = self.config.model_copy(update=updates)
-            self.config = next_cfg
+            next_cfg = self.config.model_copy(update=patch.model_dump(exclude_none=True))
+            if next_cfg.enabled and next_cfg.accessMode == "read-write":
+                WebPlcCredentials.load(next_cfg.host, self.web_credentials_path)
             self._save_config(next_cfg)
-            if not next_cfg.enabled:
-                self.connected = False
-                self.error = ""
+            if self.config != next_cfg:
+                self._reset_status()
+                if self._vision_write and self._vision_write["state"] == "queued":
+                    self._vision_write["state"] = "expired"
+            self.config = next_cfg
         self._wake.set()
         self.start()
         return self.status()
+
+    def _make_client(self, cfg: PlcCollectorConfig) -> S7Client | WebPlcSampler:
+        if cfg.accessMode == "read-write":
+            credentials = WebPlcCredentials.load(cfg.host, self.web_credentials_path)
+            return WebPlcSampler(WebPlcClient(cfg.host, credentials))
+        return S7Client(cfg.host, cfg.port, _parse_tsap(cfg.localTsap), _parse_tsap(cfg.remoteTsap))
+
+    @staticmethod
+    def _sample(client: S7Client | WebPlcSampler, cycle_state=None):
+        if isinstance(client, WebPlcSampler):
+            return client.poll(cycle_state)
+        return poll_plc_once(client, cycle_state)
 
     def test(self, patch: PlcCollectorUpdate | None = None) -> dict[str, Any]:
         access = self.workcell.live_access_token()
@@ -536,78 +704,108 @@ class PlcCollectorManager:
         with self.lock:
             cfg = self.config
             if patch is not None:
-                cfg = cfg.model_copy(update=patch.model_dump(exclude_unset=True))
-        started = time.monotonic()
-        with S7Client(
-            cfg.host,
-            cfg.port,
-            local_tsap=_parse_tsap(cfg.localTsap),
-            remote_tsap=_parse_tsap(cfg.remoteTsap),
-            timeout=2.5,
-        ) as client:
-            obs, summary = poll_plc_once(client)
+                cfg = cfg.model_copy(update=patch.model_dump(exclude_none=True))
+        if cfg.accessMode == "read-write":
+            with self._sample_lock:
+                with self.lock:
+                    active = self.config.enabled and self.config.accessMode == "read-write" and self.config.host == cfg.host
+                    if active and self._thread and self._thread.is_alive():
+                        # Another login with the same username would invalidate the poller's token.
+                        if self.connected and self.last_summary and self.last_sample_ms is not None:
+                            age = time.time() - self.last_sample_ms / 1000
+                            if 0 <= age <= sample_timeout and access == self.workcell.live_access_token():
+                                return {"ok": True, "latencyMs": self.latency_ms, **self.last_summary}
+                        raise HTTPException(502 if self.error else 409, self.error or "WebPLC 正在等待首个采样，请稍后重试。")
+                return self._test_connection(cfg, access)
+        return self._test_connection(cfg, access)
+
+    def _test_connection(self, cfg, access):
         if access != self.workcell.live_access_token():
             raise HTTPException(409, "实时接入已切换，请重试。")
-        latency_ms = round((time.monotonic() - started) * 1000)
-        return {
-            "ok": True,
-            "latencyMs": latency_ms,
-            "running": obs.running,
-            "stage": obs.stage,
-            **summary,
-        }
+        started = time.monotonic()
+        client = self._make_client(cfg)
+        try:
+            _, summary = self._sample(client)
+            latency_ms = round((time.monotonic() - started) * 1000)
+        finally:
+            client.close()
+        if access != self.workcell.live_access_token():
+            raise HTTPException(409, "实时接入已切换，请重试。")
+        return {"ok": True, "latencyMs": latency_ms, **summary}
 
     def _loop(self):
-        client: S7Client | None = None
+        client: S7Client | WebPlcSampler | None = None
         client_sig = None
-        while not self._stop.is_set():
-            self._wake.clear()
-            with self.lock:
-                cfg = self.config
-            access = self.workcell.live_access_token()
-            if not cfg.enabled or access is None:
-                if client is not None:
-                    client.close()
-                    client = None
-                self._wake.wait(0.5)
-                continue
-            sig = (cfg.host, cfg.port, cfg.localTsap, cfg.remoteTsap, access)
-            if client is None or sig != client_sig:
-                if client is not None:
-                    client.close()
-                client = S7Client(
-                    cfg.host,
-                    cfg.port,
-                    local_tsap=_parse_tsap(cfg.localTsap),
-                    remote_tsap=_parse_tsap(cfg.remoteTsap),
-                    timeout=2.5,
-                )
-                client_sig = sig
-                self._cycle_state.clear()
-            started = time.monotonic()
-            try:
-                obs, summary = poll_plc_once(client, self._cycle_state)
-                if cfg is not self.config or not self.workcell.observe("plc", obs, access=access):
-                    continue
-                elapsed_ms = round((time.monotonic() - started) * 1000)
-                with self.lock:
-                    self.connected = True
-                    self.last_sample_ms = round(time.time() * 1000)
-                    self.latency_ms = elapsed_ms
-                    self.error = ""
-                    self.sample_count += 1
-                    self.last_summary = summary
-                wait = max(0.05, float(cfg.interval) - (time.monotonic() - started))
+        source_sig = None
+        retry_wait = 1.5
+        try:
+            while not self._stop.is_set():
+                self._wake.clear()
+                with self._sample_lock:
+                    with self.lock:
+                        cfg = self.config
+                    access = self.workcell.live_access_token()
+                    if not cfg.enabled or access is None:
+                        if client is not None:
+                            client.close()
+                            client = None
+                        source_sig = None
+                        wait = 0.5
+                    else:
+                        source = (cfg.host, cfg.port, cfg.localTsap, cfg.remoteTsap, access)
+                        sig = (source, cfg.accessMode)
+                        if source != source_sig:
+                            self._cycle_state.clear()
+                            source_sig = source
+                        if sig != client_sig:
+                            if client is not None:
+                                client.close()
+                                client = None
+                            client_sig = sig
+                            self._vision_prepared = None
+                            retry_wait = 1.5
+
+                        started = time.monotonic()
+                        web = cfg.accessMode == "read-write"
+                        try:
+                            if client is None:
+                                client = self._make_client(cfg)
+                            cycle_state = self._cycle_state.copy()
+                            obs, summary = self._sample(client, cycle_state)
+                            with self.lock:
+                                accepted = cfg is self.config and not self._stop.is_set() and self.workcell.observe("plc", obs, access=access)
+                                if accepted:
+                                    self._cycle_state = cycle_state
+                                    self.connected = True
+                                    self.last_sample_ms = round(time.time() * 1000)
+                                    self.latency_ms = round((time.monotonic() - started) * 1000)
+                                    self.error = ""
+                                    self.sample_count += 1
+                                    self.last_summary = summary
+                            if accepted:
+                                self._service_vision(client, obs, cfg)
+                            wait = cfg.webInterval if web else max(0.05, cfg.interval - (time.monotonic() - started))
+                            retry_wait = 1.5
+                        except (OSError, EOFError, S7ProtocolError, WebPlcError, ValueError) as err:
+                            if client is not None:
+                                client.close()
+                                client = None
+                            with self.lock:
+                                if cfg is self.config:
+                                    if not web:
+                                        self._cycle_state.clear()
+                                    self._reset_status()
+                                    if self._vision_write and self._vision_write["state"] == "queued":
+                                        self._vision_write["state"] = "expired"
+                                    self.error = f"无法采集 PLC {cfg.host}:{443 if web else cfg.port}（{err}）"
+                            wait = retry_wait
+                            if web:
+                                retry_wait = min(12.0, retry_wait * 2)
                 self._wake.wait(wait)
-            except (OSError, TimeoutError, EOFError, S7ProtocolError, ValueError) as err:
-                client.close()
-                client = None
-                with self.lock:
-                    self.connected = False
-                    self.error = f"无法采集 PLC {cfg.host}:{cfg.port}（{err}）"
-                self._wake.wait(1.5)
-        if client is not None:
-            client.close()
+        finally:
+            if client is not None:
+                with self._sample_lock:
+                    client.close()
 
 
 def plc_router(workcell, manager: PlcCollectorManager):
@@ -628,7 +826,7 @@ def plc_router(workcell, manager: PlcCollectorManager):
     def test_collector(body: PlcCollectorUpdate | None = None):
         try:
             return manager.test(body)
-        except (OSError, TimeoutError, EOFError, S7ProtocolError) as err:
+        except (OSError, EOFError, S7ProtocolError, WebPlcError) as err:
             raise HTTPException(502, f"无法连接 Siemens PLC：{err}") from err
         except ValueError as err:
             raise HTTPException(422, str(err)) from err

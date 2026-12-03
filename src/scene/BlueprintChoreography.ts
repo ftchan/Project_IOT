@@ -1,6 +1,7 @@
 import { Object3D, Quaternion, Vector3 } from "three";
-import { clamp, lerp, PROCESS, smooth, STEPS, type ConveyorDirections, type IoPointStatus, type JointAngles } from "../sim/types";
-import { CONVEYOR_ARRIVAL, INFEED_SPEED } from "../sim/conveyorFeedback";
+import { clamp, lerp, PROCESS, smooth, STEPS, type ConveyorDirections, type IoPointStatus, type JointAngles, type RobotWorkState } from "../sim/types";
+import { CONVEYOR_ARRIVAL, CONVEYOR_INTERLOCK, INFEED_SPEED, infeedRuns, type InfeedSignals } from "../sim/conveyorFeedback";
+import { ROBOT_STATE_SIGNAL } from "../sim/workcellIo";
 import type { BlueprintLiveTelemetry, BlueprintProgram, BlueprintRunStatus, BlueprintStep } from "../blueprint/types";
 import { Conveyor, Dispenser, Gantry, Robot, VisionCamera } from "./devices";
 import { dispenserOutlets, glueBoardTarget, levelWorkpiecePose, robotForwardAngle, robotPark, swingToWaste, wasteToolOrientation,
@@ -55,6 +56,8 @@ interface MachineState {
   gantryY: number;
   gantryOpening: number;
   activeSignals: string[];
+  goShuchu: RobotWorkState;
+  glueHolderClosed: boolean;
   inspected: boolean;
   verdict: InspectionDecision | null;
   outputs: Record<string, boolean>;
@@ -219,6 +222,8 @@ function initialState(anchors: CalibratedAnchors): MachineState {
     gantryY: anchors.gantryRaisedY,
     gantryOpening: 0.9,
     activeSignals: [],
+    goShuchu: 0,
+    glueHolderClosed: false,
     inspected: false,
     verdict: null,
     outputs: {},
@@ -276,11 +281,12 @@ function evaluateStep(
       s.robotOpening = .9;
       s.gantryY = anchors.gantryRaisedY;
       s.gantryOpening = .9;
-      signals.push("M0.1 自动模式", "DO10_10 机器人自动模式", (step.inputAddress ?? "I3.3") + " 自动模式回读");
+      signals.push("M0.1 自动模式");
       if (t < .25) signals.push(PROCESS.startSignal + " 启动已触发");
-      else if (t < .50) signals.push("Q8.1 电机上电指令", "DI10_9 电机上电");
-      else if (t < .75) signals.push("DO10_11 电机已上电", "I3.4 电机上电回读");
-      else signals.push((step.outputAddress ?? "Q8.2") + " 启动机器人", "DI10_10 机器人启动", "M0.2 设备运行中");
+      else {
+        s.goShuchu = 1;
+        signals.push("M0.2 设备运行中");
+      }
       break;
     }
 
@@ -291,6 +297,8 @@ function evaluateStep(
       s.pcbPos.lerpVectors(prev.pcbPos, target.pcbPos, blend);
       s.pcbYaw = lerp(prev.pcbYaw, target.pcbYaw, blend);
       s.glueFraction = 0;
+      s.goShuchu = 1;
+      s.glueHolderClosed = false;
       s.inspected = false;
       s.verdict = null;
       s.outputs = {};
@@ -324,8 +332,7 @@ function evaluateStep(
       s.infeedInfrared = distance === 0 || t >= BELT_ARRIVAL_PROGRESS;
       s.infeedBeltOn = !s.infeedInfrared;
       if (s.infeedBeltOn) signals.push("M11.0 自动送料", (step.outputAddress ?? "Q8.6") + " 普通传送带运转");
-      else signals.push(step.inputAddress ?? CONVEYOR_ARRIVAL.infeed, "I2.2 红外检测到料",
-        "Q12.6 物料到位通知", "DI10_6 机器人收到取料通知");
+      else signals.push(step.inputAddress ?? CONVEYOR_ARRIVAL.infeed, "I2.2 红外检测到料");
       s.cameraFlash = false;
       s.dispensing = false;
       break;
@@ -347,6 +354,9 @@ function evaluateStep(
 
       s.infeedBeltOn = false;
       s.cameraFlash = false;
+      s.goShuchu = t < .43 ? 2 : 3;
+      s.glueHolderClosed = t >= .38 && t < .93;
+      if (s.glueHolderClosed) signals.push("Q1.6 胶筒固定夹爪", "M4.6 胶筒夹爪闭合到位");
 
       if (t < 0.10) {
         s.robotTarget.lerpVectors(prev.robotTarget, pickAbove, segment(t, 0, 0.10));
@@ -415,6 +425,7 @@ function evaluateStep(
 
     case "abb_inspect_camera": {
       if (prev.pcbCarrier !== "robot") break;
+      s.goShuchu = 4;
       const approach = new Vector3(0.69, 1.06, 0.06);
       s.pcbCarrier = "robot";
       s.robotOpening = PROCESS.robotClosedOpening;
@@ -447,8 +458,8 @@ function evaluateStep(
       if (!s.verdict) break;
       const done = points?.find(point => point.action === "vision-done")?.address ?? PROCESS.visionSignals.done;
       const verdict = points?.find(point => point.action === "vision-" + s.verdict)?.address ?? PROCESS.visionSignals[s.verdict];
-      signals.push(done + " 视觉检测完成", verdict + (s.verdict === "ok" ? " 视觉检测 OK" : " 视觉检测 NG"),
-        "Q2.0 / DI10_14 结果已通知机器人", "Q2.1 / DI10_15 = " + (s.verdict === "ok" ? "1" : "0"));
+      signals.push(`${done} 本机 → PLC 视觉检测完成`,
+        `${verdict} 本机 → PLC 视觉检测 ${s.verdict.toUpperCase()}`);
       if (s.verdict === "ng") {
         if (!waste) {
           signals.push("废料托盘没有可用落点，机器人保持夹持");
@@ -475,6 +486,7 @@ function evaluateStep(
           s.robotOpening = lerp(PROCESS.robotClosedOpening, .9, segment(t, .58, .68));
           signals.push("Q12.5 / DI10_5 夹爪释放指令");
           if (s.robotOpening >= .65) {
+            s.goShuchu = 6;
             s.pcbCarrier = "waste";
             s.wastePose = waste;
             s.pcbPos.copy(waste.position);
@@ -524,7 +536,8 @@ function evaluateStep(
         s.pcbCarrier = "uv";
         s.pcbPos.copy(anchors.uvDwell);
         s.pcbYaw = anchors.deliveryYaw;
-        signals.push("I1.4 / M4.2 夹爪打开到位", "DO10_5 PCB 已放在 UV 灯下", (step.inputAddress ?? "I3.6") + " UV 交接回读");
+        signals.push("I1.4 / M4.2 夹爪打开到位", (step.inputAddress ?? "I3.6") + " UV 交接回读",
+          "M11.1 UV 区物料放置完成");
       }
       break;
     }
@@ -588,7 +601,7 @@ function evaluateStep(
         s.uvInfrared = false;
         signals.push("VD802 龙门抬升");
       }
-      if (s.pcbCarrier === "gantry") signals.push("I2.0 / M4.1 滑台夹爪闭合到位");
+      if (s.pcbCarrier === "gantry") signals.push("M4.1 滑台夹爪闭合到位");
       break;
     }
 
@@ -622,7 +635,7 @@ function evaluateStep(
         s.pcbPos.copy(finishedPosition);
         s.pcbYaw = anchors.uvYaw;
         signals.push((step.outputAddress ?? "Q1.7") + " = 0 滑台夹爪释放");
-        if (s.pcbCarrier === "outfeed") signals.push("I2.1 / M4.0 滑台夹爪打开到位");
+        if (s.pcbCarrier === "outfeed") signals.push("M4.0 滑台夹爪打开到位");
       } else {
         s.gantryX = anchors.gantryDropX;
         s.gantryY = lerp(anchors.gantryDropY, anchors.gantryRaisedY, segment(t, 0.80, 1.0));
@@ -630,8 +643,9 @@ function evaluateStep(
         s.pcbCarrier = "outfeed";
         s.pcbPos.copy(finishedPosition);
         s.pcbYaw = anchors.uvYaw;
-        signals.push("I2.1 / M4.0 滑台夹爪打开到位", "PCB 已放到成品盒槽位");
+        signals.push("M4.0 滑台夹爪打开到位", "PCB 已放到成品盒槽位");
       }
+      if (s.pcbCarrier === "outfeed") s.goShuchu = 5;
       break;
     }
 
@@ -685,12 +699,14 @@ function evaluateStep(
       s.cameraFlash = Boolean(step.active);
       break;
     case "set_gantry_x": {
+      signals.push("VD702 滑台 Y 轴位置");
       const targetX = step.target === "pick" ? anchors.gantryPickX
         : step.target === "drop" ? anchors.gantryDropX : 0;
       s.gantryX = lerp(prev.gantryX, targetX, smooth(t));
       break;
     }
     case "set_gantry_y": {
+      signals.push("VD802 滑台 Z 轴位置");
       const targetY = step.target === "pick" ? anchors.gantryPickY
         : step.target === "drop" ? anchors.gantryDropY : anchors.gantryRaisedY;
       s.gantryY = lerp(prev.gantryY, targetY, smooth(t));
@@ -712,19 +728,20 @@ function evaluateStep(
         }
         if (step.address === "Q8.6") s.infeedBeltOn = Boolean(step.active);
         if (step.address === "Q8.7") s.uvBeltOn = Boolean(step.active);
-        if (step.address === CONVEYOR_ARRIVAL.infeed) s.infeedInfrared = Boolean(step.active);
-        if (step.address === CONVEYOR_ARRIVAL.uv) s.uvInfrared = Boolean(step.active);
+        if (step.address === CONVEYOR_ARRIVAL.infeed || step.address === CONVEYOR_INTERLOCK.infeed) s.infeedInfrared = Boolean(step.active);
+        if (step.address === CONVEYOR_ARRIVAL.uv || step.address === CONVEYOR_INTERLOCK.uv) s.uvInfrared = Boolean(step.active);
+        if (step.address === "Q1.6") s.glueHolderClosed = Boolean(step.active);
       }
       break;
   }
 
-  if (s.pcbCarrier === "belt" && step.kind !== "infeed_to_infrared" && s.infeedBeltOn) {
+  if (s.pcbCarrier === "belt" && step.kind !== "infeed_to_infrared" &&
+      infeedRuns(s.infeedBeltOn, s.infeedInfrared, s.uvInfrared)) {
     const remaining = s.pcbPos.distanceTo(anchors.infeedInfrared);
     const travel = Math.min(remaining, INFEED_SPEED * step.duration * t);
     if (remaining > 0) s.pcbPos.lerp(anchors.infeedInfrared, travel / remaining);
     s.infeedTravel += travel * infeedSign;
     s.infeedInfrared = travel === remaining;
-    s.infeedBeltOn = !s.infeedInfrared;
   }
   if (s.pcbCarrier === "uv" && s.uvBeltOn && !step.kind.startsWith("uv_convey")) {
     const remaining = s.pcbPos.distanceTo(anchors.uvExit);
@@ -733,9 +750,12 @@ function evaluateStep(
     s.uvTravel += travel * uvSign;
     s.uvInfrared = travel === remaining;
     s.uvBeltOn = !s.uvInfrared;
+  } else if (s.pcbCarrier !== "uv" && s.uvBeltOn && !step.kind.startsWith("uv_convey")) {
+    s.uvTravel += INFEED_SPEED * step.duration * t * uvSign;
   }
   if (s.infeedInfrared) signals.push(CONVEYOR_ARRIVAL.infeed);
   if (s.uvInfrared) signals.push(CONVEYOR_ARRIVAL.uv);
+  signals.push(`${ROBOT_STATE_SIGNAL}=${s.goShuchu}`);
   s.activeSignals = Array.from(new Set(signals));
   return s;
 }
@@ -750,6 +770,7 @@ export class BlueprintRunner {
   private localAnchorAt = 0;
   private localBaseElapsed = 0;
   private lastTelemetry: BlueprintLiveTelemetry | null = null;
+  private liveInfeed?: { key: string; at: number; distance: number };
 
   getTelemetry(): BlueprintLiveTelemetry | null {
     return this.lastTelemetry;
@@ -758,6 +779,7 @@ export class BlueprintRunner {
   clear() {
     this.lastRunKey = "";
     this.lastTelemetry = null;
+    this.liveInfeed = undefined;
   }
 
   apply(
@@ -767,6 +789,7 @@ export class BlueprintRunner {
     directions: ConveyorDirections | undefined,
     nowMs: number,
     points?: readonly IoPointStatus[],
+    infeed?: InfeedSignals,
   ): BlueprintLiveTelemetry | null {
     if (!program || !run || run.state === "idle" ||
         (run.state === "waiting" && run.mode !== "plc") || !program.steps.length) {
@@ -850,6 +873,21 @@ export class BlueprintRunner {
       cursor += dur;
     }
 
+    if (mode === "plc" && activeStep.kind === "infeed_to_infrared" && infeed) {
+      const key = `${run.runId}:${activeStepIndex}`;
+      if (this.liveInfeed?.key !== key) this.liveInfeed = { key, at: nowMs, distance: 0 };
+      const motion = this.liveInfeed;
+      const span = anchors.infeedEntry.distanceTo(anchors.infeedInfrared);
+      const moving = infeedRuns(infeed.requested, infeed.infeedArrived, infeed.uvArrived);
+      if (moving) motion.distance = Math.min(span, motion.distance + INFEED_SPEED * Math.max(0, nowMs - motion.at) / 1000);
+      motion.at = nowMs;
+      state.infeedTravel = motion.distance * (infeedReverse ? 1 : -1);
+      state.pcbPos.lerpVectors(anchors.infeedEntry, anchors.infeedInfrared, span ? motion.distance / span : 1);
+      state.infeedBeltOn = infeed.requested;
+      state.infeedInfrared = infeed.infeedArrived || motion.distance === span;
+      state.uvInfrared = infeed.uvArrived;
+    }
+
     this.applyToScene(scene, state, infeedReverse, uvReverse);
 
     const joints: JointAngles = scene.robot?.action.getJointAngles() ?? [0, 0, 0, 0, 0, 0];
@@ -875,6 +913,7 @@ export class BlueprintRunner {
       elapsed,
       totalDuration,
       activeSignals: state.activeSignals,
+      goShuchu: state.goShuchu,
       joints,
       waitingFor: run.waitingFor ?? null,
       triggeredBy: run.triggeredBy ?? null,
@@ -911,7 +950,7 @@ export class BlueprintRunner {
     if (belt) {
       belt.action.setDirection(!infeedReverse);
       belt.action.setTravel(state.infeedTravel);
-      belt.action.setGuideOpening(state.infeedBeltOn ? 0.85 : 0);
+      belt.action.setGuideOpening(infeedRuns(state.infeedBeltOn, state.infeedInfrared, state.uvInfrared) ? 0.85 : 0);
       belt.action.setInfrared(state.infeedInfrared);
     }
     if (uv) {
@@ -925,6 +964,7 @@ export class BlueprintRunner {
     // 4. Camera fill light & dispenser needle
     if (camera) camera.setFlash(state.cameraFlash);
     if (glue) glue.setNeedleExtension(state.needleExtension);
+    glue?.setHolderClosed?.(state.glueHolderClosed);
 
     // 5. PCB attachment & glue bead
     if (pcb) {

@@ -1,33 +1,17 @@
-import { Object3D, OrthographicCamera, Vector3 } from "three";
+import { Vector3, type OrthographicCamera } from "three";
 import { clamp } from "../sim/types";
-import type { AssetKind } from "./document";
-
-export type DeviceLabel = {
-  id: string;
-  name: string;
-  kind: AssetKind;
-  object: Object3D;
-  anchor: Vector3;
-};
 
 const directions = [
   [-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0],
 ] as const;
-const preferredDirection: Record<AssetKind, number> = {
-  table: 6, robot: 0, camera: 2, glue: 3, uv: 6, belt: 4, gantry: 0, pcb: 4, tray: 6, gripper: 2,
-};
 const turns = [0, -1, 1, -2, 2, -3, 3, 4];
 const compactDistances = [16, 36, 60, 86];
 const desktopDistances = [26, 48, 74, 100];
 
-function callout(name: string, deviceId?: string) {
+function callout() {
   const root = document.createElement("div");
-  root.className = "scene-label";
-  if (deviceId) root.dataset.deviceId = deviceId;
-  else {
-    root.classList.add("scene-label-operation");
-    root.setAttribute("aria-hidden", "true");
-  }
+  root.className = "scene-label scene-label-operation";
+  root.style.visibility = "hidden";
   const line = document.createElement("span");
   line.className = "scene-label-line";
   const dot = document.createElement("span");
@@ -35,48 +19,39 @@ function callout(name: string, deviceId?: string) {
   const pill = document.createElement("span");
   pill.className = "scene-marker";
   const text = document.createElement("span");
-  text.textContent = name;
   pill.append(document.createElement("i"), text);
   root.append(line, dot, pill);
   return { root, line, pill, text };
 }
 
-type Callout = ReturnType<typeof callout>;
 type Point = { x: number; y: number };
 type Rect = { left: number; top: number; right: number; bottom: number };
 type Placement = { rect: Rect; point: Point };
 const gap = 8;
 
-function overlaps(a: Rect, b: Rect) {
-  return a.left < b.right + gap && a.right > b.left - gap &&
-    a.top < b.bottom + gap && a.bottom > b.top - gap;
-}
-
 export class MonitorLabels {
   private readonly layer = document.createElement("div");
-  private readonly stage = callout("");
+  private readonly stage = callout();
   private readonly stagePosition = new Vector3();
   private readonly projected = new Vector3();
-  private devices: { target: DeviceLabel; label: Callout }[] = [];
-  private stageVisible = false;
   private viewport = { width: 0, height: 0, right: 0, top: 0 };
 
   constructor(host: HTMLElement) {
     this.layer.className = "scene-labels";
     this.layer.setAttribute("role", "group");
-    this.layer.setAttribute("aria-label", "场景设备");
+    this.layer.setAttribute("aria-label", "当前作业步骤");
+    this.layer.hidden = true;
     host.append(this.layer);
     this.layer.append(this.stage.root);
   }
 
-  setDevices(targets: readonly DeviceLabel[]) {
-    this.devices = targets.map(target => ({ target, label: callout(target.name, target.id) }));
-    this.layer.replaceChildren(this.stage.root, ...this.devices.map(({ label }) => label.root));
-  }
-
   setStage(at: Vector3 | null, height: number, name: string, warm: boolean) {
-    this.stageVisible = !!at && !!name;
-    if (!at) return;
+    this.layer.hidden = !at || !name;
+    if (!at || !name) {
+      this.stage.root.style.visibility = "hidden";
+      if (this.stage.text.textContent) this.stage.text.textContent = "";
+      return;
+    }
     this.stagePosition.copy(at);
     this.stagePosition.y += height;
     if (this.stage.text.textContent !== name) this.stage.text.textContent = name;
@@ -88,6 +63,7 @@ export class MonitorLabels {
   }
 
   update(camera: OrthographicCamera) {
+    if (this.layer.hidden) return;
     camera.updateMatrixWorld();
     const { width, height, right, top } = this.viewport;
     const safe = {
@@ -96,21 +72,8 @@ export class MonitorLabels {
       right: Math.min(right, width - 12),
       bottom: height - (width <= 450 ? 76 : 26),
     };
-    const stagePoint = this.stageVisible
-      ? this.project(this.projected.copy(this.stagePosition), camera, safe)
-      : undefined;
-    const devicePoints = this.devices.map(({ target }) => {
-      target.object.localToWorld(this.projected.copy(target.anchor));
-      return this.project(this.projected, camera, safe);
-    });
-    const anchors = [...devicePoints, stagePoint].filter(point => point !== undefined);
-    const occupied: Rect[] = [];
-    // Measure all pills before moving their elements.
-    const placements = this.devices.map(({ target, label }, index) =>
-      this.place(label, devicePoints[index], preferredDirection[target.kind], safe, occupied, anchors));
-    const stagePlacement = this.place(this.stage, stagePoint, 2, safe, occupied, anchors);
-    this.draw(this.stage, stagePlacement);
-    this.devices.forEach(({ label }, index) => this.draw(label, placements[index]));
+    const point = this.project(this.projected.copy(this.stagePosition), camera, safe);
+    this.draw(point && this.place(point, safe));
   }
 
   private project(point: Vector3, camera: OrthographicCamera, safe: Rect) {
@@ -122,30 +85,27 @@ export class MonitorLabels {
     return { x, y };
   }
 
-  private place(label: Callout, point: Point | undefined, preferred: number, safe: Rect, occupied: Rect[], anchors: Point[]) {
-    if (!point) return;
+  private place(point: Point, safe: Rect) {
     const { x, y } = point;
-    const w = label.pill.offsetWidth;
-    const h = label.pill.offsetHeight;
+    const w = this.stage.pill.offsetWidth;
+    const h = this.stage.pill.offsetHeight;
     if (safe.right - safe.left < w || safe.bottom - safe.top < h) return;
 
     const distances = this.viewport.width <= 780 ? compactDistances : desktopDistances;
     for (const distance of distances) {
       for (const turn of turns) {
-        const [dx, dy] = directions[(preferred + turn + directions.length) % directions.length];
+        const [dx, dy] = directions[(2 + turn + directions.length) % directions.length];
         const left = Math.round(clamp(x - w / 2 + dx * (distance + w / 2), safe.left, safe.right - w));
         const top = Math.round(clamp(y - h / 2 + dy * (distance + h / 2), safe.top, safe.bottom - h));
         const rect = { left, top, right: left + w, bottom: top + h };
-        if (anchors.some(point => point.x >= left - gap && point.x <= rect.right + gap &&
-          point.y >= top - gap && point.y <= rect.bottom + gap)) continue;
-        if (occupied.some(other => overlaps(rect, other))) continue;
-        occupied.push(rect);
+        if (x >= left - gap && x <= rect.right + gap && y >= top - gap && y <= rect.bottom + gap) continue;
         return { rect, point };
       }
     }
   }
 
-  private draw(label: Callout, placement: Placement | undefined) {
+  private draw(placement: Placement | undefined) {
+    const label = this.stage;
     label.root.style.visibility = placement ? "visible" : "hidden";
     if (!placement) return;
     const { rect, point: { x, y } } = placement;
