@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+
+[ "${IOT_WORKCELL_DATA_STAGED:-}" != 1 ] || exit 0
+case "${GIT_INDEX_FILE:-}" in
+  */next-index-*.lock) exit 0 ;; # Path-only commits use a temporary index.
+esac
+
+cd "$(git rev-parse --show-toplevel)"
+if [ ! -f "${IOT_WORKSPACE_DB:-var/workspace.sqlite3}" ] &&
+   [ ! -f "${IOT_OPERATION_DB:-var/operations.sqlite3}" ] &&
+   [ ! -f "${IOT_VISION_DB:-var/vision.sqlite3}" ]; then
+  exit 0
+fi
+
+if [ -n "${IOT_PYTHON:-}" ]; then
+  python_path=$IOT_PYTHON
+elif [ -x .venv/bin/python ]; then
+  python_path=.venv/bin/python
+elif [ -x .venv/Scripts/python.exe ]; then
+  python_path=.venv/Scripts/python.exe
+else
+  printf '%s\n' '无法自动导出场景与轨迹。请创建项目 .venv，或设置 IOT_PYTHON。' >&2
+  exit 1
+fi
+
+exec "$python_path" -m scripts.scene_workspace stage

@@ -334,3 +334,30 @@ test("a replacement gripper keeps its authored mount and jaws", async () => {
   assert.ok(root.getObjectByName(bindings.left).visible && root.getObjectByName(bindings.right).visible);
   robot.dispose();
 });
+
+test("the empty UV belt uses the selected direction while Q8.7 is active", () => {
+  let direction = "forward";
+  const uv = Object.assign(Object.create(Conveyor.prototype), {
+    setInfrared() {},
+    setDirection(reversed) { this.reversed = reversed; },
+    setTravel(distance) { this.travel = distance; },
+  });
+  const runtime = Object.assign(Object.create(Runtime.prototype), {
+    handlers: { readConveyorDirections: () => ({ uv: direction }) },
+    device: kind => kind === "uv" ? { action: uv } : undefined,
+    ioActions: new Map(), ioTravel: { belt: 0, uv: 0 }, ioTickAt: 0, invalidate() {}, editorPoseChanged() {},
+  });
+  const update = (time, arrived) => runtime.applyMonitorIo(time, null, null, false, false, [], { "Q8.7": 1, "I1.7": arrived });
+
+  update(50, 0);
+  assert.equal(uv.reversed, false);
+  assert.ok(uv.travel < 0);
+  const position = uv.travel;
+  update(100, 1);
+  assert.equal(uv.travel, position);
+
+  direction = "reverse";
+  update(150, 0);
+  assert.equal(uv.reversed, true);
+  assert.ok(uv.travel > position);
+});

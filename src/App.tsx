@@ -5,7 +5,7 @@ import { ASSETS, DEFAULT_BUNDLE, DEFAULT_WORK_PLAN, newInstance, validateDocumen
 import type { Runtime, Tool, Transform } from "./scene/Runtime";
 import { controlBlueprintRun } from "./sim/ioDebug";
 import { useTelemetry } from "./sim/useTelemetry";
-import { getCycles, getStageTrace, usePlayer } from "./sim/usePlayer";
+import { deleteCycle, getCycles, getStageTrace, usePlayer } from "./sim/usePlayer";
 import { clamp, PLC_START_SIGNAL, STEPS, type CycleSummary, type Frame, type TracePoint, type Vec3 } from "./sim/types";
 import { developerTools, Header, Notice, workspaceTabs, type DeveloperTool, type Mode, type Route, type Workspace } from "./ui/common";
 import { LoadBoundary, LoadingPanel, MonitorLoading, StartSceneAfterPaint } from "./ui/Loading";
@@ -166,17 +166,17 @@ export function App() {
     let current = true;
     readWorkspace().then(({ revisions, workPlan, notice }) => {
       if (!current) return;
-      const published = revisions?.active ?? DEFAULT_BUNDLE;
-      const plan = workPlan === undefined ? published.document.workPlan ?? DEFAULT_WORK_PLAN : validateWorkPlan(workPlan);
+      const published = revisions.active;
+      const plan = validateWorkPlan(workPlan ?? published.document.workPlan ?? DEFAULT_WORK_PLAN);
       setActive(published);
-      setPrevious(revisions?.previous);
+      setPrevious(revisions.previous);
       if (notice) setProblem(notice);
       if (!edited.current) {
-        if (workPlan !== undefined || revisions?.active.document.workPlan) setSavedPlan(plan);
+        if (workPlan !== undefined || published.document.workPlan) setSavedPlan(plan);
         setDraft(draftAt({ ...published, document: { ...published.document, workPlan: plan } }));
       }
     }).catch(error => {
-      if (current) setProblem(`无法读取本地工作区，已载入默认工作台。${error instanceof Error ? error.message : ""}`);
+      if (current) setProblem(`无法完整加载仓库场景。${error instanceof Error ? error.message : ""}`);
     }).finally(() => {
       if (current) setSceneReady(true);
     });
@@ -405,6 +405,13 @@ export function App() {
     if (cycleId !== null) void pin(cycleId, 0, false, 1, true);
   }
 
+  async function removeTraceRecord(cycleId: string) {
+    await deleteCycle(cycleId);
+    setCycles(records => records.filter(record => record.cycleId !== cycleId));
+    if ((traceRecord ?? latestReplayId) === cycleId) changeTraceRecord(null);
+    retryHistory(attempt => attempt + 1);
+  }
+
   function showCapture(seq: 1 | 2, cycleId?: string) {
     setMonitorPanelOpen(true);
     setMonitorTab("inspection");
@@ -620,6 +627,7 @@ export function App() {
         historyResult={historyResult} cycles={cycles} cycle={traceCycle}
         elapsed={player.elapsed} playing={player.playing} loading={player.loading} speed={player.playback?.speed ?? 1} trace={trace}
         onRecord={changeTraceRecord}
+        onDeleteRecord={removeTraceRecord}
         onRetry={() => { setHistoryResult("loading"); retryHistory(attempt => attempt + 1); }}
         onStage={index => {
           if (!showHistory) { setTraceStage(index); return; }

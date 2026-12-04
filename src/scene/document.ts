@@ -1,3 +1,4 @@
+import sharedWorkspace from "../../shared/scene-workspace.json";
 import { PROCESS, type JointAngles, type Vec3 } from "../sim/types";
 
 export type Quaternion = [number, number, number, number];
@@ -200,10 +201,14 @@ export function referencedModels(assets: Asset[], instances: Instance[], files: 
 
 const yaw = (radians: number): Quaternion => [0, Math.sin(radians / 2), 0, Math.cos(radians / 2)];
 export const DEFAULT_WORKBENCH_ID = "cell-01-workbench";
-const tableTop = 0.718;
 const uvConveyorScaleY = 1.115;
 // Surface heights in the bundled GLBs, measured from their mounting planes.
 export const DEFAULT_CONVEYOR_SCALE_Y = uvConveyorScaleY * 0.10634524 / 0.13776423;
+// Process waypoints use these reference mounts before conversion to a scene's current belt coordinates.
+export const CONVEYOR_REFERENCE_MOUNTS: Readonly<Record<string, Pick<Instance, "position" | "rotation" | "scale"> | undefined>> = {
+  "uv-01": { position: [-0.185, 0.718, 0.485], rotation: yaw(0), scale: [1.08, uvConveyorScaleY, 0.86] },
+  "belt-01": { position: [0.7697, 0.718, -0.1397], rotation: yaw(-Math.PI / 2), scale: [0.75, DEFAULT_CONVEYOR_SCALE_Y, 0.84] },
+};
 
 export function newInstance(asset: Asset, location: Vec3, parentId: string | null, anchorId: string | null): Instance {
   const suffix = Array.from(crypto.getRandomValues(new Uint32Array(2)), n => n.toString(16).padStart(8, "0")).join("");
@@ -213,38 +218,6 @@ export function newInstance(asset: Asset, location: Vec3, parentId: string | nul
     scale: [1, 1, 1], visible: true, driven: false,
   };
 }
-
-function initial(asset: Asset, id: string, position: Vec3, scale: Vec3, angle = 0): Instance {
-  const bench = asset.kind === "table";
-  return {
-    id, assetId: asset.id, label: asset.label, position, rotation: yaw(angle), scale,
-    parentId: bench ? null : DEFAULT_WORKBENCH_ID, anchorId: bench ? null : "table.top",
-    visible: true, driven: !bench && asset.kind !== "tray",
-  };
-}
-
-export const DEFAULT_SCENE: SceneDocument = {
-  schemaVersion: 1, sceneRevision: 1, name: "CELL-01 工作台", units: "m", coordinateSystem: "Y_UP",
-  assets: ASSETS,
-  instances: [
-    // +X is workstation right, and +Z faces the operator.
-    initial(ASSETS[0], DEFAULT_WORKBENCH_ID, [0, 0, 0], [1, 1, 1]),
-    initial(ASSETS[1], "robot-01", PROCESS.robotBase.position as Vec3,
-      [PROCESS.robotBase.scale, PROCESS.robotBase.scale, PROCESS.robotBase.scale], PROCESS.robotBase.yaw),
-    initial(ASSETS[2], "cam-01", [0.632, tableTop, -0.399], [0.69, 0.69, 0.69], Math.PI / 4),
-    initial(ASSETS[3], "dispenser-01", [0.93, tableTop, 0.51], [0.67, 0.58, 0.67], Math.PI),
-    initial(ASSETS[4], "uv-01", [-0.185, tableTop, 0.485], [1.08, uvConveyorScaleY, 0.86]),
-    initial(ASSETS[5], "belt-01", [0.7697, tableTop, -0.1397], [0.75, DEFAULT_CONVEYOR_SCALE_Y, 0.84], -Math.PI / 2),
-    initial(ASSETS[6], "gantry-01", [-0.865, tableTop, 0.1150508], [1.65, 0.84, 0.87], Math.PI / 2),
-    initial(ASSETS[7], "pcb-01", PROCESS.workpiece.infeed as Vec3, [1, 1, 1]),
-    initial(WASTE_TRAY, "waste-tray-01", [-0.25, tableTop, -0.34], [1, 1, 1]),
-    initial(FINISHED_BOX, "finished-box-01", [PROCESS.workpiece.outfeed[0], tableTop, PROCESS.workpiece.outfeed[2]], [1, 1, 1]),
-  ],
-  anchors: [{ id: "table.top", label: "工作台台面", ownerId: DEFAULT_WORKBENCH_ID, position: [0, tableTop, 0] }],
-  workPlan: DEFAULT_WORK_PLAN,
-};
-
-export const DEFAULT_BUNDLE: SceneBundle = { document: DEFAULT_SCENE, files: {} };
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -370,3 +343,6 @@ export function validateDocument(value: unknown): SceneDocument {
   return plan && document.workPlan?.some(item => retiredWorkSteps.has(item.stage))
     ? { ...document, workPlan: plan } : document;
 }
+
+export const DEFAULT_SCENE = validateDocument(sharedWorkspace.active.document);
+export const DEFAULT_BUNDLE: SceneBundle = { document: DEFAULT_SCENE, files: {} };

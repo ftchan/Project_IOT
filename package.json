@@ -4,6 +4,7 @@
   "type": "module",
   "private": true,
   "scripts": {
+    "commit": "node scripts/commit.mjs",
     "dev": "node scripts/serve.mjs",
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && vite build",

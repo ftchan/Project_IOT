@@ -1,5 +1,6 @@
-import { Pause, Play, SkipForward } from "lucide-react";
+import { Pause, Play, SkipForward, Trash2 } from "lucide-react";
 import { useId, useState } from "react";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   Select,
   SelectContent,
@@ -59,6 +60,7 @@ interface Props {
   speed: number;
   trace: boolean;
   onRecord(id: string | null): void;
+  onDeleteRecord(id: string): Promise<void>;
   onRetry(): void;
   onStage(index: number): void;
   onFollow(): void;
@@ -233,8 +235,25 @@ export function TraceWorkbench(props: Props) {
   } = props;
   const recordListId = useId();
   const stageSelectId = useId();
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
   const optionIds = cycles.map((record) => record.cycleId);
   if (recordId && !optionIds.includes(recordId)) optionIds.unshift(recordId);
+
+  async function confirmDelete() {
+    if (!pendingDelete || deleting) return;
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      await props.onDeleteRecord(pendingDelete);
+      setPendingDelete(null);
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : "无法删除往期作业。");
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   return (
     <div className="trace-workbench">
@@ -291,6 +310,12 @@ export function TraceWorkbench(props: Props) {
                 </SelectGroup>
               </SelectContent>
             </Select>
+            {reviewing && cycle && cycles.some(record => record.cycleId === cycle.cycleId) && (
+              <Button tone="plain" disabled={loading || deleting} icon={<Trash2 size={14} aria-hidden="true" />}
+                onClick={() => { setDeleteError(""); setPendingDelete(cycle.cycleId); }}>
+                删除作业
+              </Button>
+            )}
           </div>
           {historyResult === "error" && (
             <div className="trace-history-message">
@@ -360,6 +385,21 @@ export function TraceWorkbench(props: Props) {
         <AxesPanel frame={frame} />
         <TraceDiagnosisSummary frame={frame} />
       </aside>
+      <Dialog open={pendingDelete !== null} onOpenChange={open => { if (!open && !deleting) setPendingDelete(null); }}>
+        <DialogContent showCloseButton={!deleting}>
+          <DialogHeader>
+            <DialogTitle>删除往期作业</DialogTitle>
+            <DialogDescription>删除「{pendingDelete}」的轨迹点云和回放记录。下次导出会把这条删除同步到 Git。</DialogDescription>
+          </DialogHeader>
+          {deleteError && <p role="alert">{deleteError}</p>}
+          <DialogFooter>
+            <Button onClick={() => setPendingDelete(null)} disabled={deleting}>取消</Button>
+            <Button tone="accent" onClick={() => void confirmDelete()} disabled={deleting}>
+              {deleting ? "正在删除…" : "确认删除"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

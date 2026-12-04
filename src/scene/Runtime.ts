@@ -1745,6 +1745,8 @@ export class Runtime {
     this.ioTickAt = time;
     this.ioPoseDirty = false;
     const infeedRunning = infeedRuns(infeed.requested, infeed.infeedArrived, infeed.uvArrived);
+    const uvRunning = signals.get("uv-belt") === true && !infeed.uvArrived;
+    const uvDirection = uvReverse ? 1 : -1;
     const stopped = this.monitorWorkcell?.liveStopped || Number(plc?.[PLC_STOP_SIGNAL]) === PROCESS.stopActiveLevel;
     const halted = !manualPreview && (stopped || Number(plc?.["I0.0"]) === PROCESS.emergencyStopActiveLevel);
 
@@ -1766,7 +1768,7 @@ export class Runtime {
       }
       if (!productionActive || stopped) this.processingLiveWorkpiece = false;
       if (!halted && infeedRunning) this.moveIoBelt("belt", elapsed * INFEED_SPEED);
-      if (!halted && signals.get("uv-belt")) this.moveIoBelt("uv", elapsed * INFEED_SPEED);
+      if (!halted && uvRunning) this.moveIoBelt("uv", elapsed * INFEED_SPEED * uvDirection);
       return;
     }
     const pcb = this.device("pcb");
@@ -1805,7 +1807,7 @@ export class Runtime {
       part.atSensor = part.sensorConfirmed = true;
       this.invalidate();
     }
-    const running = Boolean(plc && !part.atSensor && (onInfeed ? infeedRunning : onUv && signals.get("uv-belt")));
+    const running = Boolean(plc && !part.atSensor && (onInfeed ? infeedRunning : onUv && uvRunning));
     if (belt instanceof Conveyor && (reset || this.ioInfeedRunning !== (onInfeed && running))) {
       this.ioInfeedRunning = onInfeed && running;
       belt.setGuideOpening(this.ioInfeedRunning ? .85 : 0);
@@ -1814,7 +1816,7 @@ export class Runtime {
     if (running && conveyor instanceof Conveyor) {
       const moved = conveyor.advanceWorkpiece(pcb.group, elapsed * INFEED_SPEED);
       part.atSensor = moved.atSensor;
-      if (moved.travel) this.moveIoBelt(onInfeed ? "belt" : "uv", moved.travel);
+      if (moved.travel) this.moveIoBelt(onInfeed ? "belt" : "uv", onInfeed ? moved.travel : Math.abs(moved.travel) * uvDirection);
     }
     if (belt instanceof Conveyor) belt.setInfrared(Boolean(signals.get("infeed-sensor") || (onInfeed && part.atSensor)));
     if (uv instanceof Conveyor) uv.setInfrared(Boolean(signals.get("uv-sensor") || (onUv && part.atSensor)));

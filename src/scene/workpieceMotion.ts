@@ -1,6 +1,6 @@
 import { Matrix4, Object3D, Quaternion, Vector3 } from "three";
 import { clamp, lerp, PROCESS, smooth, type SimulationFrame } from "../sim/types";
-import { DEFAULT_SCENE, type Instance } from "./document";
+import { CONVEYOR_REFERENCE_MOUNTS, type Instance } from "./document";
 import { Conveyor, Dispenser, Gantry, Robot, VisionCamera } from "./devices";
 import type { Board } from "./Board";
 import type { InspectionDecision, WasteBoardPose } from "./workpiecePlacement";
@@ -110,7 +110,7 @@ export function glueBoardTarget(armOrigin: Vector3, outlets: ReturnType<typeof d
 }
 
 function beltCalibration(belt: Belt, parent: Object3D, lift: number) {
-  const standard = DEFAULT_SCENE.instances.find(item => item.id === belt.instance.id);
+  const standard = CONVEYOR_REFERENCE_MOUNTS[belt.instance.id];
   if (!standard || !belt.action) return;
   const inverse = new Matrix4().compose(new Vector3().fromArray(standard.position),
     new Quaternion().fromArray(standard.rotation), new Vector3().fromArray(standard.scale)).invert();

@@ -1,4 +1,4 @@
-"""Published scenes and draft plans in SQLite, with immutable GLBs on disk."""
+"""Git-shared scenes and local publications, with immutable GLBs on disk."""
 
 from contextlib import closing, contextmanager
 from hashlib import sha256
@@ -20,6 +20,9 @@ from .operation import Mapping, stages
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 AssetId = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")]
 MAX_MODEL_BYTES = 256 * 1024 * 1024
+ROOT = Path(__file__).resolve().parents[1]
+SHARED_SCENE = ROOT / "shared/scene-workspace.json"
+SHARED_MODELS = ROOT / "models/workspace"
 
 
 class Scene(BaseModel):
@@ -44,6 +47,17 @@ class Revisions(BaseModel):
     active: Bundle
     previous: Bundle | None = None
     defaultLayoutVersion: int | None = Field(default=None, ge=0)
+
+
+class SharedWorkspace(Revisions):
+    supersedes: list[Digest] = Field(default_factory=list)
+    workPlan: list[dict] | None = None
+
+    def revisions(self):
+        return {key: value for key, value in self.model_dump(exclude={"supersedes", "workPlan"}).items() if value is not None}
+
+    def previous_digests(self):
+        return set(self.supersedes) | ({bundle_digest(self.previous.model_dump())} if self.previous else set())
 
 
 class Publish(BaseModel):
@@ -75,10 +89,53 @@ def encode(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False)
 
 
+def bundle_digest(bundle):
+    return sha256(encode(bundle).encode()).hexdigest()
+
+
+def model_digests(revisions):
+    return {digest for bundle in (revisions.active, revisions.previous) if bundle for digest in bundle.files.values()}
+
+
+def model_matches(path, digest):
+    checksum = sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            checksum.update(chunk)
+    return checksum.hexdigest() == digest
+
+
+def copy_model(digest, source, destination, *, verify_existing=False):
+    path = destination / f"{digest}.glb"
+    if path.is_file() and (not verify_existing or model_matches(path, digest)):
+        return
+    temp = None
+    checksum = sha256()
+    try:
+        destination.mkdir(parents=True, exist_ok=True)
+        with (source / path.name).open("rb") as original, NamedTemporaryFile(dir=destination, suffix=".part", delete=False) as output:
+            temp = Path(output.name)
+            for chunk in iter(lambda: original.read(1024 * 1024), b""):
+                checksum.update(chunk)
+                output.write(chunk)
+        if checksum.hexdigest() != digest:
+            raise HTTPException(409, f"场景模型校验失败（{path.name}）。")
+        os.replace(temp, path)
+    except OSError as error:
+        if not path.is_file() or not model_matches(path, digest):
+            raise HTTPException(503, f"无法同步场景模型（{path.name}）。") from error
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+
+
 class WorkspaceStore:
-    def __init__(self, path, models):
+    def __init__(self, path, models, *, shared_path=None, shared_models=SHARED_MODELS, trace_index=None):
         self.path = Path(path)
         self.models = Path(models)
+        self.shared_path = Path(shared_path) if shared_path is not None else None
+        self.trace_index = Path(trace_index) if trace_index is not None else None
+        self.shared_models = Path(shared_models)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.models.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path)) as db:
@@ -93,6 +150,9 @@ class WorkspaceStore:
                     fingerprint TEXT PRIMARY KEY, origin TEXT NOT NULL,
                     imported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, payload TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS workspace_shared_base (
+                    id INTEGER PRIMARY KEY CHECK(id = 1), active_digest TEXT NOT NULL
+                );
             """)
 
     @contextmanager
@@ -106,12 +166,62 @@ class WorkspaceStore:
         except sqlite3.Error as error:
             raise HTTPException(503, "无法读写本地工作区数据库。") from error
 
-    def read(self):
+    def read_shared(self):
+        if self.shared_path is None:
+            return None
+        try:
+            return SharedWorkspace.model_validate_json(self.shared_path.read_bytes())
+        except (OSError, ValueError) as error:
+            raise HTTPException(503, "无法读取仓库场景 shared/scene-workspace.json。") from error
+
+    def synchronize_shared(self, *, replace=False):
+        shared = self.read_shared()
+        if shared is None:
+            return None
+        snapshot = shared.revisions()
+        release = encode({"revisions": snapshot, "workPlan": shared.workPlan}).encode()
+        if self.trace_index is not None:
+            try:
+                release += b"\0" + self.trace_index.read_bytes()
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                raise HTTPException(503, "无法读取轨迹作业发布索引。") from error
+        shared_digest = sha256(release).hexdigest()
+        with self.database(write=True) as db:
+            row = db.execute("SELECT revisions,work_plan FROM workspace WHERE id=1").fetchone()
+            base = db.execute("SELECT active_digest FROM workspace_shared_base WHERE id=1").fetchone()
+            base_digest = base["active_digest"] if base else None
+            for digest in model_digests(shared):
+                copy_model(digest, self.shared_models, self.models)
+            if base_digest == shared_digest and not replace:
+                return None
+            local = json.loads(row["revisions"]) if row["revisions"] else None
+            local_plan = json.loads(row["work_plan"]) if row["work_plan"] else None
+            if local != snapshot or local_plan != shared.workPlan:
+                if local or local_plan is not None:
+                    self.archive(db, "scene-sync", {"revisions": local, "workPlan": local_plan})
+                db.execute("UPDATE workspace SET revisions=?,work_plan=?,version=version+1 WHERE id=1",
+                           (encode(snapshot), encode(shared.workPlan) if shared.workPlan is not None else None))
+            if base_digest != shared_digest:
+                db.execute("INSERT OR REPLACE INTO workspace_shared_base VALUES(1,?)", (shared_digest,))
+        return None
+
+    def read(self, *, synchronize=True):
+        notice = None
+        try:
+            if synchronize:
+                notice = self.synchronize_shared()
+        except HTTPException as error:
+            notice = error.detail
         with self.database() as db:
             row = db.execute("SELECT * FROM workspace WHERE id=1").fetchone()
-        return {"databaseId": row["database_id"], "version": row["version"],
-                "revisions": json.loads(row["revisions"]) if row["revisions"] else None,
-                "workPlan": json.loads(row["work_plan"]) if row["work_plan"] else None}
+        state = {"databaseId": row["database_id"], "version": row["version"],
+                 "revisions": json.loads(row["revisions"]) if row["revisions"] else None,
+                 "workPlan": json.loads(row["work_plan"]) if row["work_plan"] else None}
+        if notice:
+            state["notice"] = notice
+        return state
 
     def verify_files(self, *bundles):
         for digest in {ref for bundle in bundles if bundle for ref in bundle.files.values()}:
@@ -127,11 +237,13 @@ class WorkspaceStore:
 
     def save_plan(self, body: DraftPlan):
         plan = [step.model_dump() for step in body.workPlan]
+        self.synchronize_shared()
         with self.database(write=True) as db:
             version = self.update(db, body.version, "work_plan=?", (encode(plan),))
         return {"version": version}
 
     def publish(self, body: Publish):
+        self.synchronize_shared()
         self.verify_files(body.active, body.baseline)
         next_revision = max(body.active.document.sceneRevision, body.baseline.document.sceneRevision) + 1
         if next_revision > 2**53 - 1:
@@ -144,6 +256,14 @@ class WorkspaceStore:
             version = self.update(db, body.version, "revisions=?, work_plan=NULL", (encode(revisions),))
         return {"version": version, "sceneRevision": next_revision}
 
+    @staticmethod
+    def archive(db, origin, data):
+        payload = encode(data)
+        fingerprint = sha256(payload.encode()).hexdigest()
+        inserted = db.execute("INSERT OR IGNORE INTO workspace_imports(fingerprint,origin,payload) VALUES(?,?,?)",
+                              (fingerprint, origin, payload)).rowcount
+        return fingerprint, inserted
+
     def import_legacy(self, body: LegacyWorkspace):
         revisions = body.revisions
         if revisions is None and body.workPlan is None:
@@ -152,12 +272,10 @@ class WorkspaceStore:
             self.verify_files(revisions.active, revisions.previous)
         # Store the original metadata even if another browser already populated the workspace.
         data = body.model_dump(exclude={"origin"}, exclude_unset=True)
-        payload = encode(data)
-        fingerprint = sha256(payload.encode()).hexdigest()
+        self.synchronize_shared()
         with self.database(write=True) as db:
             row = db.execute("SELECT revisions,work_plan FROM workspace WHERE id=1").fetchone()
-            inserted = db.execute("INSERT OR IGNORE INTO workspace_imports(fingerprint,origin,payload) VALUES(?,?,?)",
-                                  (fingerprint, body.origin, payload)).rowcount
+            fingerprint, inserted = self.archive(db, body.origin, data)
             if not inserted:
                 return {"id": fingerprint, "status": "alreadyImported"}
             scenes = encode(data["revisions"]) if revisions else None

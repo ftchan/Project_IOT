@@ -84,6 +84,20 @@ def initialize(path):
             ) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS operation_cycle_recent ON operation_cycle_rollup(observed_ms DESC, cycle_id);
             CREATE TABLE IF NOT EXISTS operation_migrations (name TEXT PRIMARY KEY) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS shared_trace_imports (
+                cycle_id TEXT PRIMARY KEY, digest TEXT NOT NULL
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS shared_trace_release (digest TEXT PRIMARY KEY) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS trace_excluded_cycles (
+                cycle_id TEXT PRIMARY KEY, deleted INTEGER NOT NULL
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS trace_release_backups (
+                cycle_id TEXT NOT NULL, digest TEXT NOT NULL, operations TEXT NOT NULL,
+                PRIMARY KEY(cycle_id, digest)
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS shared_trace_captures (
+                cycle_id TEXT PRIMARY KEY, capture_keys TEXT NOT NULL
+            ) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS routing_events (
                 source TEXT NOT NULL,
                 event_id TEXT NOT NULL,

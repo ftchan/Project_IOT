@@ -17,6 +17,13 @@ export async function getCycles(signal?: AbortSignal): Promise<CycleSummary[]> {
   return (await response.json()).cycles;
 }
 
+export async function deleteCycle(id: string): Promise<void> {
+  const response = await fetch(LINE_API + "/cycles/" + encodeURIComponent(id), { method: "DELETE" });
+  if (response.ok) return;
+  const error = await response.json().catch(() => null);
+  throw new Error(typeof error?.detail === "string" ? error.detail : "无法删除往期作业。");
+}
+
 export async function getStageTrace(id: string, stage: string, signal: AbortSignal): Promise<TracePoint[]> {
   const query = new URLSearchParams({ stage });
   const response = await fetch(LINE_API + "/trace/" + encodeURIComponent(id) + "?" + query, { signal, cache: "no-store" });

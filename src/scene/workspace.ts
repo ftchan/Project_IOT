@@ -1,9 +1,20 @@
+import sharedWorkspace from "../../shared/scene-workspace.json";
 import { PROCESS, type Vec3 } from "../sim/types";
-import { DEFAULT_BUNDLE, DEFAULT_CONVEYOR_SCALE_Y, DEFAULT_WORKBENCH_ID, FINISHED_BOX, MAX_SCENE_ASSETS, WASTE_TRAY, upgradeModelBundle, usesRobotTool, validateDocument, validateWorkPlan, type Operation, type SceneBundle, type SceneDocument } from "./document";
+import { ASSETS, CONVEYOR_REFERENCE_MOUNTS, DEFAULT_CONVEYOR_SCALE_Y, DEFAULT_WORKBENCH_ID, FINISHED_BOX, MAX_SCENE_ASSETS, WASTE_TRAY, upgradeModelBundle, usesRobotTool, validateDocument, validateWorkPlan, type Asset, type Instance, type Operation, type Quaternion, type SceneBundle, type SceneDocument } from "./document";
 
 const DEFAULT_LAYOUT_VERSION = 8;
 type StoredRevisions<B = SceneBundle> = { active: B; previous?: B; defaultLayoutVersion?: number };
 export type WorkspaceData<B = SceneBundle> = { revisions?: StoredRevisions<B>; workPlan?: Operation[] };
+
+const legacyPresetAssets: Readonly<Record<string, string>> = {
+  "robot-01": "abb-irb120", "cam-01": "camera-usb", "dispenser-01": "uv-dispenser",
+  "uv-01": "uv-conveyor", "belt-01": "conveyor", "gantry-01": "gantry",
+};
+
+function legacyInstance(asset: Asset, id: string, position: Vec3, driven = false): Instance {
+  return { id, assetId: asset.id, label: asset.label, parentId: DEFAULT_WORKBENCH_ID, anchorId: "table.top",
+    position, rotation: [0, 0, 0, 1], scale: [1, 1, 1], visible: true, driven };
+}
 
 function alignPresetConveyors(bundle: SceneBundle): SceneBundle {
   const { instances } = bundle.document;
@@ -42,11 +53,14 @@ function updateSavedBundle(bundle: SceneBundle, version: number): SceneBundle {
     document = { ...document, instances: document.instances.map(item =>
       item === part ? { ...item, position: [...PROCESS.workpiece.infeed] as Vec3 } : item) };
   }
-  const preset = DEFAULT_BUNDLE.document;
-  const hasPresetDevices = preset.instances.filter(i => i.id !== "pcb-01" && i.assetId !== WASTE_TRAY.id && i.assetId !== FINISHED_BOX.id)
-    .every(original => document.instances.some(i => i.id === original.id && i.assetId === original.assetId && i.parentId === original.parentId));
+  const hasPresetDevices = document.instances.some(i => i.id === DEFAULT_WORKBENCH_ID && i.assetId === "workbench" && !i.parentId) &&
+    Object.entries(legacyPresetAssets).every(([id, assetId]) => document.instances.some(i => i.id === id && i.assetId === assetId && i.parentId === DEFAULT_WORKBENCH_ID));
   const tableTopAnchor = document.anchors.find(a => a.id === "table.top" && a.ownerId === DEFAULT_WORKBENCH_ID);
   if (version < 5) {
+    const mounts: typeof CONVEYOR_REFERENCE_MOUNTS = { ...CONVEYOR_REFERENCE_MOUNTS, "gantry-01": {
+      position: [-0.865, 0.718, 0.1150508], scale: [1.65, 0.84, 0.87],
+      rotation: [0, Math.sin(Math.PI / 4), 0, Math.cos(Math.PI / 4)],
+    } };
     const formerPositions: Record<string, Vec3> = {
       "uv-01": [-0.185, 0.718, 0.4670592],
       "gantry-01": [-0.865, 0.718, 0.11],
@@ -58,8 +72,8 @@ function updateSavedBundle(bundle: SceneBundle, version: number): SceneBundle {
       { position: [0.8455, 0.718, -0.1397], rotation: [0, Math.SQRT1_2, 0, Math.SQRT1_2] },
     ];
     document = { ...document, instances: document.instances.map(item => {
-      const original = preset.instances.find(candidate => candidate.id === item.id && candidate.assetId === item.assetId);
-      if (!original || item.parentId !== DEFAULT_WORKBENCH_ID ||
+      const original = mounts[item.id];
+      if (!original || item.assetId !== legacyPresetAssets[item.id] || item.parentId !== DEFAULT_WORKBENCH_ID ||
           !item.scale.every((value, index) => value === original.scale[index])) return item;
       if (item.id === "belt-01" && formerBeltTransforms.some(prior =>
           prior.position.every((value, index) => item.position[index] === value) &&
@@ -74,8 +88,8 @@ function updateSavedBundle(bundle: SceneBundle, version: number): SceneBundle {
     }) };
     if (hasPresetDevices && !document.instances.some(item => document.assets.some(asset =>
       asset.id === item.assetId && asset.kind === "pcb"))) {
-      const pcb = preset.assets.find(asset => asset.id === "pcb")!;
-      const workpiece = preset.instances.find(item => item.id === "pcb-01")!;
+      const pcb = ASSETS.find(asset => asset.id === "pcb")!;
+      const workpiece = legacyInstance(pcb, "pcb-01", [...PROCESS.workpiece.infeed] as Vec3, true);
       if (!document.instances.some(item => item.id === workpiece.id) &&
           !document.assets.some(asset => asset.id === pcb.id && asset.kind !== "pcb")) {
         document = { ...document, instances: [...document.instances, workpiece],
@@ -84,7 +98,7 @@ function updateSavedBundle(bundle: SceneBundle, version: number): SceneBundle {
     }
   }
   if (version < 6 && hasPresetDevices && tableTopAnchor) {
-    const tray = preset.instances.find(i => i.assetId === WASTE_TRAY.id)!;
+    const tray = legacyInstance(WASTE_TRAY, "waste-tray-01", [-0.25, 0.718, -0.34]);
     const catalogEntry = document.assets.find(a => a.id === WASTE_TRAY.id);
     const used = new Set(document.instances.map(i => i.assetId));
     const hasSpace = document.instances.length < 128 && (catalogEntry || document.assets.length < MAX_SCENE_ASSETS);
@@ -95,20 +109,21 @@ function updateSavedBundle(bundle: SceneBundle, version: number): SceneBundle {
     }
   }
   if (version < 7) {
-    const defaultRobot = preset.instances.find(item => item.id === "robot-01")!;
-    const asset = document.assets.find(item => item.id === defaultRobot.assetId);
-    const robot = document.instances.find(item => item.id === defaultRobot.id && item.assetId === asset?.id &&
-      item.parentId === defaultRobot.parentId);
+    const asset = document.assets.find(item => item.id === legacyPresetAssets["robot-01"]);
+    const robot = document.instances.find(item => item.id === "robot-01" && item.assetId === asset?.id &&
+      item.parentId === DEFAULT_WORKBENCH_ID);
     // Reorient the preset mounting poses. Other saved headings are operator calibrations.
     if (robot && asset && usesRobotTool(asset) && !Object.hasOwn(bundle.files, asset.id) &&
         [0, .27].some(yaw => Math.abs(robot.rotation[1] * Math.sin(yaw / 2) + robot.rotation[3] * Math.cos(yaw / 2)) > 1 - 1e-8)) {
-      document = { ...document, instances: document.instances.map(item =>
-        item === robot ? { ...item, rotation: [...defaultRobot.rotation] } : item) };
+      const halfYaw = PROCESS.robotBase.yaw / 2;
+      const rotation: Quaternion = [0, Math.sin(halfYaw), 0, Math.cos(halfYaw)];
+      document = { ...document, instances: document.instances.map(item => item === robot ? { ...item, rotation } : item) };
     }
   }
   if (version < 8 && hasPresetDevices && tableTopAnchor && document.instances.length < 128) {
     const catalogEntry = document.assets.find(asset => asset.id === FINISHED_BOX.id);
-    const box = preset.instances.find(item => item.assetId === FINISHED_BOX.id)!;
+    const [x, , z] = PROCESS.workpiece.outfeed;
+    const box = legacyInstance(FINISHED_BOX, "finished-box-01", [x, tableTopAnchor.position[1], z]);
     const boxAssets = new Set(document.assets.filter(asset => asset.kind === "tray" &&
       (asset.id === FINISHED_BOX.id || asset.filename === FINISHED_BOX.filename)).map(asset => asset.id));
     if ((catalogEntry ? catalogEntry.kind === "tray" : document.assets.length < MAX_SCENE_ASSETS) &&
@@ -116,7 +131,7 @@ function updateSavedBundle(bundle: SceneBundle, version: number): SceneBundle {
       document = {
         ...document,
         assets: catalogEntry ? document.assets : [...document.assets, FINISHED_BOX],
-        instances: [...document.instances, { ...box, position: [box.position[0], tableTopAnchor.position[1], box.position[2]] }],
+        instances: [...document.instances, box],
       };
     }
   }
@@ -127,34 +142,19 @@ function updateSavedBundle(bundle: SceneBundle, version: number): SceneBundle {
   return document === aligned.document ? aligned : { ...aligned, document };
 }
 
-function currentRevisions(stored?: StoredRevisions): StoredRevisions | undefined {
-  if (!stored) return stored;
+function currentRevisions(stored: StoredRevisions): StoredRevisions {
   const usesNewLayout = [stored.active, stored.previous].some(bundle =>
     bundle?.document.instances.some(instance => instance.id === DEFAULT_WORKBENCH_ID));
   const version = stored.defaultLayoutVersion ?? 0;
-  if (version >= 2 || usesNewLayout) {
-    const active = updateSavedBundle(stored.active, version);
-    const previous = stored.previous && updateSavedBundle(stored.previous, version);
-    return active === stored.active && previous === stored.previous ? stored : { ...stored, active, previous };
-  }
-
-  // Keep the old publication available for rollback while showing the updated preset.
-  return {
-    active: {
-      ...DEFAULT_BUNDLE,
-      document: {
-        ...DEFAULT_BUNDLE.document,
-        sceneRevision: stored.active.document.sceneRevision + 1,
-        workPlan: stored.active.document.workPlan ? validateWorkPlan(stored.active.document.workPlan) : DEFAULT_BUNDLE.document.workPlan,
-      },
-    },
-    previous: stored.active,
-  };
+  if (version < 2 && !usesNewLayout) return stored;
+  const active = updateSavedBundle(stored.active, version);
+  const previous = stored.previous && updateSavedBundle(stored.previous, version);
+  return active === stored.active && previous === stored.previous ? stored : { ...stored, active, previous };
 }
 
 type BundleRecord = { document: SceneDocument; files: Record<string, string> };
 type WorkspaceSnapshot = {
-  databaseId: string; version: number; revisions: StoredRevisions<BundleRecord> | null; workPlan: Operation[] | null;
+  databaseId: string; version: number; revisions: StoredRevisions<BundleRecord> | null; workPlan: Operation[] | null; notice?: string;
 };
 
 const API = "/api/v1/workspace";
@@ -201,21 +201,36 @@ async function mapRevisions<A, B>(revisions: StoredRevisions<A>, convert: (bundl
   return { active, previous, defaultLayoutVersion: revisions.defaultLayoutVersion };
 }
 
-async function restoreRevisions(revisions: StoredRevisions<BundleRecord>): Promise<StoredRevisions> {
+async function loadLocalModel(digest: string) {
+  const blob = await (await request(`/models/${digest}`)).blob();
+  savedFiles.set(blob, digest);
+  return blob;
+}
+
+async function restoreRevisions(revisions: StoredRevisions<BundleRecord>, loadModel = loadLocalModel): Promise<StoredRevisions> {
   const loaded = new Map<string, Blob>();
   return mapRevisions(revisions, async bundle => {
     const files: [string, Blob][] = [];
     for (const [id, digest] of Object.entries(bundle.files)) {
       let blob = loaded.get(digest);
       if (!blob) {
-        blob = await (await request(`/models/${digest}`)).blob();
+        blob = await loadModel(digest);
         loaded.set(digest, blob);
-        savedFiles.set(blob, digest);
       }
       files.push([id, blob]);
     }
     return upgradeModelBundle({ document: bundle.document, files: Object.fromEntries(files) });
   });
+}
+
+export function readSharedWorkspace(): Promise<StoredRevisions> {
+  const revisions = sharedWorkspace as unknown as StoredRevisions<BundleRecord>;
+  return restoreRevisions(revisions, async digest => {
+    if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error("仓库场景模型的 SHA-256 无效。");
+    const response = await fetch(`/models/workspace/${digest}.glb`);
+    if (!response.ok) throw new Error(`无法加载仓库场景模型（${digest}.glb）。`);
+    return response.blob();
+  }).then(currentRevisions);
 }
 
 function migrationComplete(databaseId: string) {
@@ -237,25 +252,40 @@ async function importOldWorkspace(databaseId: string) {
   return receipt;
 }
 
-export async function readWorkspace(): Promise<WorkspaceData & { notice?: string }> {
+type LoadedWorkspace = { revisions: StoredRevisions; workPlan?: Operation[]; notice?: string };
+
+async function readLocalWorkspace(): Promise<LoadedWorkspace> {
   const snapshot = async (): Promise<WorkspaceSnapshot> => (await request("")).json();
   let state = await snapshot();
-  let notice: string | undefined;
+  let migrationNotice: string | undefined;
   if (!migrationComplete(state.databaseId)) {
     let receipt;
     try {
       receipt = await importOldWorkspace(state.databaseId);
     } catch (error) {
-      notice = `旧浏览器工作区迁移未完成，刷新可重试。${error instanceof Error ? error.message : ""}`;
+      migrationNotice = `旧浏览器工作区迁移未完成，刷新可重试。${error instanceof Error ? error.message : ""}`;
     }
     if (receipt) {
       state = await snapshot();
-      if (receipt.status === "archived") notice = `旧浏览器数据已另存为迁移记录 ${receipt.id}，已保留本机当前工作区。`;
+      if (receipt.status === "archived") migrationNotice = `旧浏览器数据已另存为迁移记录 ${receipt.id}，已保留本机当前工作区。`;
     }
   }
-  const revisions = state.revisions ? currentRevisions(await restoreRevisions(state.revisions)) : undefined;
-  workspaceVersion = state.version;
+  const revisions = state.revisions ? currentRevisions(await restoreRevisions(state.revisions)) : await readSharedWorkspace();
+  if (state.revisions) workspaceVersion = state.version;
+  const notice = [state.notice, migrationNotice].filter(Boolean).join(" ") || undefined;
   return { revisions, workPlan: state.workPlan ?? undefined, notice };
+}
+
+export async function readWorkspace(): Promise<LoadedWorkspace> {
+  workspaceVersion = undefined;
+  try {
+    return await readLocalWorkspace();
+  } catch (error) {
+    const revisions = await readSharedWorkspace();
+    const workPlan = (sharedWorkspace as { workPlan?: Operation[] }).workPlan;
+    const detail = error instanceof Error ? error.message : "";
+    return { revisions, workPlan, notice: `无法读取本机工作区，已载入仓库场景第 ${revisions.active.document.sceneRevision} 版。${detail}` };
+  }
 }
 
 function versionForSave() {

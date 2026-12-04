@@ -1,0 +1,855 @@
+{
+  "active": {
+    "document": {
+      "anchors": [
+        {
+          "id": "table.top",
+          "label": "工作台台面",
+          "ownerId": "cell-01-workbench",
+          "position": [
+            0,
+            0.718,
+            0
+          ]
+        }
+      ],
+      "assets": [
+        {
+          "filename": "工作台.glb",
+          "id": "workbench",
+          "kind": "table",
+          "label": "工作台",
+          "nodeBindings": {}
+        },
+        {
+          "filename": "六轴机器人.glb",
+          "id": "abb-irb120",
+          "kind": "robot",
+          "label": "六轴机器人",
+          "nodeBindings": {
+            "j1": "J1",
+            "j2": "J2",
+            "j3": "J3",
+            "j4": "J4",
+            "j5": "J5",
+            "j6": "J6",
+            "left": "Gripper_Left",
+            "right": "Gripper_Right",
+            "tool": "ToolMount"
+          }
+        },
+        {
+          "filename": "相机.glb",
+          "id": "camera-usb",
+          "kind": "camera",
+          "label": "USB 工业相机",
+          "nodeBindings": {
+            "capture": "capture_effect"
+          }
+        },
+        {
+          "filename": "胶筒.glb",
+          "id": "uv-dispenser",
+          "kind": "glue",
+          "label": "UV 胶筒",
+          "nodeBindings": {
+            "syringe": "syringe"
+          }
+        },
+        {
+          "filename": "传送带附带 UV 灯.glb",
+          "id": "uv-conveyor",
+          "kind": "uv",
+          "label": "UV 固化输送带",
+          "nodeBindings": {
+            "belt": "belt",
+            "lamp": "uv_emitter",
+            "left": "guide_left",
+            "right": "guide_right"
+          }
+        },
+        {
+          "filename": "传送带.glb",
+          "id": "conveyor",
+          "kind": "belt",
+          "label": "传送带",
+          "nodeBindings": {
+            "belt": "conveyor_belt",
+            "left": "guide_arm_negative_z",
+            "right": "guide_arm_positive_z",
+            "surface": "belt_surface"
+          }
+        },
+        {
+          "filename": "龙门架_新2.glb",
+          "id": "gantry",
+          "kind": "gantry",
+          "label": "龙门架",
+          "nodeBindings": {
+            "left": "Jaw_Left",
+            "right": "Jaw_Right",
+            "x": "Y_Axis",
+            "y": "Z_Axis"
+          }
+        },
+        {
+          "filename": null,
+          "id": "pcb",
+          "kind": "pcb",
+          "label": "PCB 工件",
+          "nodeBindings": {}
+        },
+        {
+          "filename": "废料托盘.glb",
+          "id": "waste-tray",
+          "kind": "tray",
+          "label": "废料托盘",
+          "nodeBindings": {}
+        },
+        {
+          "filename": "成品区盒子.glb",
+          "id": "finished-box",
+          "kind": "tray",
+          "label": "成品区盒子",
+          "nodeBindings": {}
+        }
+      ],
+      "coordinateSystem": "Y_UP",
+      "instances": [
+        {
+          "anchorId": null,
+          "assetId": "workbench",
+          "driven": false,
+          "id": "cell-01-workbench",
+          "label": "工作台",
+          "parentId": null,
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "referenceCheck": {
+            "actualMm": [
+              490.1860154602075,
+              1229.9446999999998,
+              72.41532991837778
+            ],
+            "point": [
+              -0.0007696287059127726,
+              0.7132860369840551,
+              0.17083222618891308
+            ],
+            "readAt": "2026-12-02T06:07:30.216Z",
+            "source": "manual"
+          },
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "visible": true
+        },
+        {
+          "anchorId": "table.top",
+          "assetId": "abb-irb120",
+          "driven": true,
+          "id": "robot-01",
+          "label": "六轴机器人",
+          "parentId": "cell-01-workbench",
+          "position": [
+            0.10999999999999997,
+            0.718,
+            -0.105
+          ],
+          "robotJoints": [
+            0,
+            0,
+            0,
+            0,
+            90,
+            0
+          ],
+          "rotation": [
+            0,
+            -0.7071067811865475,
+            0,
+            0.7071067811865476
+          ],
+          "scale": [
+            1.08,
+            1.08,
+            1.08
+          ],
+          "visible": true
+        },
+        {
+          "anchorId": "table.top",
+          "assetId": "camera-usb",
+          "driven": true,
+          "id": "cam-01",
+          "label": "USB 工业相机",
+          "parentId": "cell-01-workbench",
+          "position": [
+            0.44,
+            0.718,
+            -0.52
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.69,
+            0.69,
+            0.69
+          ],
+          "visible": true
+        },
+        {
+          "anchorId": "table.top",
+          "assetId": "uv-dispenser",
+          "driven": true,
+          "id": "dispenser-01",
+          "label": "UV 胶筒",
+          "parentId": "cell-01-workbench",
+          "position": [
+            0.67,
+            0.718,
+            0.3300000000000001
+          ],
+          "rotation": [
+            0,
+            1,
+            0,
+            6.123233995736766e-17
+          ],
+          "scale": [
+            0.67,
+            0.87045,
+            0.67
+          ],
+          "visible": true
+        },
+        {
+          "anchorId": "table.top",
+          "assetId": "uv-conveyor",
+          "driven": true,
+          "id": "uv-01",
+          "label": "UV 固化输送带",
+          "parentId": "cell-01-workbench",
+          "position": [
+            -0.185,
+            0.718,
+            0.485
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1.08,
+            1.115,
+            0.86
+          ],
+          "visible": true
+        },
+        {
+          "anchorId": "table.top",
+          "assetId": "conveyor",
+          "driven": true,
+          "id": "belt-01",
+          "label": "传送带",
+          "parentId": "cell-01-workbench",
+          "position": [
+            0.7697,
+            0.718,
+            -0.2799999999999999
+          ],
+          "rotation": [
+            -9.676441861234117e-49,
+            0.7071067811865475,
+            -9.676441861234115e-49,
+            0.7071067811865476
+          ],
+          "scale": [
+            0.75,
+            0.8607092174797479,
+            0.84
+          ],
+          "visible": true
+        },
+        {
+          "anchorId": "table.top",
+          "assetId": "gantry",
+          "driven": true,
+          "id": "gantry-01",
+          "label": "龙门架",
+          "parentId": "cell-01-workbench",
+          "position": [
+            -0.865,
+            0.718,
+            0.1150508
+          ],
+          "rotation": [
+            0,
+            0.7071067811865475,
+            0,
+            0.7071067811865476
+          ],
+          "scale": [
+            1.65,
+            0.84,
+            0.87
+          ],
+          "visible": true
+        },
+        {
+          "anchorId": "table.top",
+          "assetId": "pcb",
+          "driven": true,
+          "id": "pcb-01",
+          "label": "PCB 工件",
+          "parentId": "cell-01-workbench",
+          "position": [
+            0.7306,
+            0.83958,
+            -0.51
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "visible": true
+        },
+        {
+          "anchorId": "table.top",
+          "assetId": "waste-tray",
+          "driven": false,
+          "id": "waste-tray-01",
+          "label": "废料托盘",
+          "parentId": "cell-01-workbench",
+          "position": [
+            0.4699999999999999,
+            0.718,
+            -0.35999999999999993
+          ],
+          "rotation": [
+            0,
+            0.7071067811865475,
+            0,
+            0.7071067811865476
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "visible": true
+        },
+        {
+          "anchorId": "table.top",
+          "assetId": "finished-box",
+          "driven": false,
+          "id": "finished-box-01",
+          "label": "成品区盒子",
+          "parentId": "cell-01-workbench",
+          "position": [
+            -0.782176,
+            0.718,
+            -0.07858
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "visible": true
+        }
+      ],
+      "name": "CELL-01 工作台",
+      "sceneRevision": 21,
+      "schemaVersion": 1,
+      "units": "m",
+      "workPlan": [
+        {
+          "input": "M4.7",
+          "output": "Q8.6",
+          "stage": "infeed"
+        },
+        {
+          "input": "I1.3",
+          "output": "DO10_3",
+          "stage": "dispense"
+        },
+        {
+          "input": "M10.7",
+          "output": "Q1.5",
+          "stage": "inspect"
+        },
+        {
+          "input": "I3.6",
+          "output": "Q8.4",
+          "stage": "cure"
+        },
+        {
+          "input": "M4.4",
+          "output": "Q1.7",
+          "stage": "gantry"
+        }
+      ]
+    },
+    "files": {}
+  },
+  "defaultLayoutVersion": 8,
+  "previous": {
+    "document": {
+      "anchors": [
+        {
+          "id": "table.top",
+          "label": "工作台台面",
+          "ownerId": "cell-01-workbench",
+          "position": [
+            0,
+            0.718,
+            0
+          ]
+        }
+      ],
+      "assets": [
+        {
+          "filename": "工作台.glb",
+          "id": "workbench",
+          "kind": "table",
+          "label": "工作台",
+          "nodeBindings": {}
+        },
+        {
+          "filename": "六轴机器人.glb",
+          "id": "abb-irb120",
+          "kind": "robot",
+          "label": "六轴机器人",
+          "nodeBindings": {
+            "j1": "J1",
+            "j2": "J2",
+            "j3": "J3",
+            "j4": "J4",
+            "j5": "J5",
+            "j6": "J6",
+            "left": "Gripper_Left",
+            "right": "Gripper_Right",
+            "tool": "ToolMount"
+          }
+        },
+        {
+          "filename": "相机.glb",
+          "id": "camera-usb",
+          "kind": "camera",
+          "label": "USB 工业相机",
+          "nodeBindings": {
+            "capture": "capture_effect"
+          }
+        },
+        {
+          "filename": "胶筒.glb",
+          "id": "uv-dispenser",
+          "kind": "glue",
+          "label": "UV 胶筒",
+          "nodeBindings": {
+            "syringe": "syringe"
+          }
+        },
+        {
+          "filename": "传送带附带 UV 灯.glb",
+          "id": "uv-conveyor",
+          "kind": "uv",
+          "label": "UV 固化输送带",
+          "nodeBindings": {
+            "belt": "belt",
+            "lamp": "uv_emitter",
+            "left": "guide_left",
+            "right": "guide_right"
+          }
+        },
+        {
+          "filename": "传送带.glb",
+          "id": "conveyor",
+          "kind": "belt",
+          "label": "传送带",
+          "nodeBindings": {
+            "belt": "conveyor_belt",
+            "left": "guide_arm_negative_z",
+            "right": "guide_arm_positive_z",
+            "surface": "belt_surface"
+          }
+        },
+        {
+          "filename": "龙门架_新2.glb",
+          "id": "gantry",
+          "kind": "gantry",
+          "label": "龙门架",
+          "nodeBindings": {
+            "left": "Jaw_Left",
+            "right": "Jaw_Right",
+            "x": "Y_Axis",
+            "y": "Z_Axis"
+          }
+        },
+        {
+          "filename": null,
+          "id": "pcb",
+          "kind": "pcb",
+          "label": "PCB 工件",
+          "nodeBindings": {}
+        },
+        {
+          "filename": "废料托盘.glb",
+          "id": "waste-tray",
+          "kind": "tray",
+          "label": "废料托盘",
+          "nodeBindings": {}
+        },
+        {
+          "filename": "成品区盒子.glb",
+          "id": "finished-box",
+          "kind": "tray",
+          "label": "成品区盒子",
+          "nodeBindings": {}
+        }
+      ],
+      "coordinateSystem": "Y_UP",
+      "instances": [
+        {
+          "anchorId": null,
+          "assetId": "workbench",
+          "driven": false,
+          "id": "cell-01-workbench",
+          "label": "工作台",
+          "parentId": null,
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "referenceCheck": {
+            "actualMm": [
+              490.1860154602075,
+              1229.9446999999998,
+              72.41532991837778
+            ],
+            "point": [
+              -0.0007696287059127726,
+              0.7132860369840551,
+              0.17083222618891308
+            ],
+            "readAt": "2026-12-02T06:07:30.216Z",
+            "source": "manual"
+          },
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "visible": true
+        },
+        {
+          "anchorId": "table.top",
+          "assetId": "abb-irb120",
+          "driven": true,
+          "id": "robot-01",
+          "label": "六轴机器人",
+          "parentId": "cell-01-workbench",
+          "position": [
+            0.10999999999999997,
+            0.718,
+            -0.105
+          ],
+          "robotJoints": [
+            0,
+            0,
+            0,
+            0,
+            90,
+            0
+          ],
+          "rotation": [
+            0,
+            -0.7071067811865475,
+            0,
+            0.7071067811865476
+          ],
+          "scale": [
+            1.08,
+            1.08,
+            1.08
+          ],
+          "visible": true
+        },
+        {
+          "anchorId": "table.top",
+          "assetId": "camera-usb",
+          "driven": true,
+          "id": "cam-01",
+          "label": "USB 工业相机",
+          "parentId": "cell-01-workbench",
+          "position": [
+            0.44,
+            0.718,
+            -0.52
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.69,
+            0.69,
+            0.69
+          ],
+          "visible": true
+        },
+        {
+          "anchorId": "table.top",
+          "assetId": "uv-dispenser",
+          "driven": true,
+          "id": "dispenser-01",
+          "label": "UV 胶筒",
+          "parentId": "cell-01-workbench",
+          "position": [
+            0.67,
+            0.718,
+            0.3300000000000001
+          ],
+          "rotation": [
+            0,
+            1,
+            0,
+            6.123233995736766e-17
+          ],
+          "scale": [
+            0.67,
+            0.68933,
+            0.67
+          ],
+          "visible": true
+        },
+        {
+          "anchorId": "table.top",
+          "assetId": "uv-conveyor",
+          "driven": true,
+          "id": "uv-01",
+          "label": "UV 固化输送带",
+          "parentId": "cell-01-workbench",
+          "position": [
+            -0.185,
+            0.718,
+            0.485
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1.08,
+            1.115,
+            0.86
+          ],
+          "visible": true
+        },
+        {
+          "anchorId": "table.top",
+          "assetId": "conveyor",
+          "driven": true,
+          "id": "belt-01",
+          "label": "传送带",
+          "parentId": "cell-01-workbench",
+          "position": [
+            0.7697,
+            0.718,
+            -0.2799999999999999
+          ],
+          "rotation": [
+            -9.676441861234117e-49,
+            0.7071067811865475,
+            -9.676441861234115e-49,
+            0.7071067811865476
+          ],
+          "scale": [
+            0.75,
+            0.8607092174797479,
+            0.84
+          ],
+          "visible": true
+        },
+        {
+          "anchorId": "table.top",
+          "assetId": "gantry",
+          "driven": true,
+          "id": "gantry-01",
+          "label": "龙门架",
+          "parentId": "cell-01-workbench",
+          "position": [
+            -0.865,
+            0.718,
+            0.1150508
+          ],
+          "rotation": [
+            0,
+            0.7071067811865475,
+            0,
+            0.7071067811865476
+          ],
+          "scale": [
+            1.65,
+            0.84,
+            0.87
+          ],
+          "visible": true
+        },
+        {
+          "anchorId": "table.top",
+          "assetId": "pcb",
+          "driven": true,
+          "id": "pcb-01",
+          "label": "PCB 工件",
+          "parentId": "cell-01-workbench",
+          "position": [
+            0.7306,
+            0.83958,
+            -0.51
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "visible": true
+        },
+        {
+          "anchorId": "table.top",
+          "assetId": "waste-tray",
+          "driven": false,
+          "id": "waste-tray-01",
+          "label": "废料托盘",
+          "parentId": "cell-01-workbench",
+          "position": [
+            0.4699999999999999,
+            0.718,
+            -0.35999999999999993
+          ],
+          "rotation": [
+            0,
+            0.7071067811865475,
+            0,
+            0.7071067811865476
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "visible": true
+        },
+        {
+          "anchorId": "table.top",
+          "assetId": "finished-box",
+          "driven": false,
+          "id": "finished-box-01",
+          "label": "成品区盒子",
+          "parentId": "cell-01-workbench",
+          "position": [
+            -0.782176,
+            0.718,
+            -0.07858
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "visible": true
+        }
+      ],
+      "name": "CELL-01 工作台",
+      "sceneRevision": 20,
+      "schemaVersion": 1,
+      "units": "m",
+      "workPlan": [
+        {
+          "input": "M4.7",
+          "output": "Q8.6",
+          "stage": "infeed"
+        },
+        {
+          "input": "I1.3",
+          "output": "DO10_3",
+          "stage": "dispense"
+        },
+        {
+          "input": "M10.7",
+          "output": "Q1.5",
+          "stage": "inspect"
+        },
+        {
+          "input": "I3.6",
+          "output": "Q8.4",
+          "stage": "cure"
+        },
+        {
+          "input": "M4.4",
+          "output": "Q1.7",
+          "stage": "gantry"
+        }
+      ]
+    },
+    "files": {}
+  },
+  "supersedes": [
+    "0b5dccbcc98a804e1c8611f16b01687c59de4eb47217526685be5db292724fea",
+    "345e537cd76dc4fe6423624b5248b3c5a64f32aab0f399c5fe4bc4aa7a9637a3"
+  ]
+}

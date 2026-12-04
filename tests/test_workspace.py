@@ -10,7 +10,8 @@ from unittest import TestCase
 from fastapi import HTTPException
 from starlette.requests import Request
 
-from server.workspace import DraftPlan, LegacyWorkspace, Publish, WorkspaceStore, workspace_router
+from scripts.scene_workspace import share
+from server.workspace import DraftPlan, LegacyWorkspace, Publish, WorkspaceStore, bundle_digest, workspace_router
 
 
 def bundle(revision, files=None):
@@ -98,3 +99,107 @@ class WorkspaceTest(TestCase):
         self.assertEqual(self.store.import_legacy(source)["id"], receipt["id"])
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM workspace_imports").fetchone()[0], 1)
+
+
+class SharedWorkspaceTest(TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.snapshot = self.root / "scene-workspace.json"
+        self.trace_index = self.root / "trace-index.json"
+        self.shared_models = self.root / "shared-models"
+        self.store = self.machine("first")
+
+    def machine(self, name):
+        return WorkspaceStore(self.root / name / "workspace.sqlite3", self.root / name / "models",
+                              shared_path=self.snapshot, shared_models=self.shared_models, trace_index=self.trace_index)
+
+    def checkout(self, active, previous=None, supersedes=()):
+        data = {"active": active, "defaultLayoutVersion": 8, "supersedes": list(supersedes)}
+        if previous:
+            data["previous"] = previous
+        self.snapshot.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    def test_fresh_machine_and_existing_database_follow_a_pull_and_archive_the_local_plan(self):
+        self.checkout(bundle(21), bundle(20))
+        first = self.store.read()
+        self.assertEqual(first["revisions"]["active"], bundle(21))
+        self.assertEqual(self.machine("fresh").read()["revisions"], first["revisions"])
+        self.assertEqual(self.store.read(), first)
+        plan = [{"stage": "inspect", "input": "M10.7", "output": "Q1.5"}]
+        saved = self.store.save_plan(DraftPlan(version=first["version"], workPlan=plan))
+
+        self.checkout(bundle(24), bundle(23))
+        with self.assertRaises(HTTPException) as stale:
+            self.store.publish(Publish(version=saved["version"], active=bundle(21), baseline=bundle(21), defaultLayoutVersion=8))
+        self.assertEqual(stale.exception.status_code, 409)
+        updated = self.store.read()
+        self.assertEqual(updated["revisions"], self.machine("after-pull").read()["revisions"])
+        self.assertEqual(updated["revisions"]["previous"], bundle(23))
+        self.assertIsNone(updated["workPlan"])
+        with closing(sqlite3.connect(self.store.path)) as db:
+            payload = json.loads(db.execute("SELECT payload FROM workspace_imports WHERE origin='scene-sync'").fetchone()[0])
+        self.assertEqual(payload["workPlan"], plan)
+
+    def test_database_copied_before_sync_can_skip_shared_releases(self):
+        old_store = WorkspaceStore(self.store.path, self.store.models)
+        old_store.import_legacy(LegacyWorkspace(origin="old checkout", revisions={"active": bundle(19)}))
+        self.checkout(bundle(21), bundle(20), [bundle_digest(bundle(19))])
+        self.assertEqual(self.store.read()["revisions"]["active"], bundle(21))
+
+    def test_same_revision_with_independent_changes_is_replaced_and_archived_on_pull(self):
+        self.checkout(bundle(21), bundle(20))
+        base = self.store.read()
+        local = bundle(21)
+        local["document"]["name"] = "本机标定"
+        self.store.publish(Publish(version=base["version"], active=local, baseline=bundle(21), defaultLayoutVersion=8))
+        local["document"]["sceneRevision"] = 22
+        self.assertNotIn("notice", self.store.read())
+        self.assertEqual(self.store.read()["revisions"]["active"], local)
+
+        self.checkout(bundle(22), bundle(21))
+        self.assertEqual(self.store.read()["revisions"]["active"], bundle(22))
+        with closing(sqlite3.connect(self.store.path)) as db:
+            saved = json.loads(db.execute("SELECT payload FROM workspace_imports WHERE origin='scene-sync'").fetchone()[0])
+        self.assertEqual(saved["revisions"]["active"], local)
+
+    def test_trace_only_release_adopts_the_same_layout_and_shares_the_authors_saved_plan(self):
+        self.checkout(bundle(21), bundle(20))
+        peer = self.machine("peer")
+        base = peer.read()
+        peer.publish(Publish(version=base["version"], active=bundle(21), baseline=bundle(21), defaultLayoutVersion=8))
+        self.trace_index.write_text('{"schemaVersion":1,"cycles":{},"deleted":[]}', encoding="utf-8")
+        self.assertEqual(peer.read()["revisions"]["active"], bundle(21))
+
+        author = self.store.read()
+        plan = [{"stage": "inspect", "input": "M10.7", "output": "Q1.5"}]
+        self.store.save_plan(DraftPlan(version=author["version"], workPlan=plan))
+        self.assertEqual(share(self.store), 21)
+        self.assertEqual(peer.read()["workPlan"], plan)
+
+    def test_share_transfers_models_and_rejects_a_corrupt_model_before_updating(self):
+        self.checkout(bundle(21))
+        other = self.machine("receiver")
+        before = other.read()
+        base = self.store.read()
+        content = b"custom GLB bytes"
+        digest = sha256(content).hexdigest()
+        name = f"{digest}.glb"
+        (self.store.models / name).write_bytes(content)
+        self.store.publish(Publish(version=base["version"], active=bundle(21, {"arm": digest}),
+                                   baseline=bundle(21), defaultLayoutVersion=8))
+        self.assertEqual(share(self.store), 22)
+        self.assertEqual((self.shared_models / name).read_bytes(), content)
+        shared = self.snapshot.read_bytes()
+        self.assertEqual(share(self.store), 22)
+        self.assertEqual(self.snapshot.read_bytes(), shared)
+
+        (self.shared_models / name).write_bytes(b"corrupt checkout")
+        failed = other.read()
+        self.assertEqual(failed["revisions"], before["revisions"])
+        self.assertIn("校验失败", failed["notice"])
+        self.assertFalse((other.models / name).exists())
+        self.assertEqual(share(self.store), 22)
+        self.assertEqual(other.read()["revisions"], self.store.read()["revisions"])
+        self.assertEqual((other.models / name).read_bytes(), content)

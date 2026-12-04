@@ -14,8 +14,17 @@ from .local_access import require_local
 from .operation import PROCESS, production_run_header, sample_timeout, stages
 from .operation_archive import utc_stamp
 from .operation_queries import StageEdge, record_stage_edge
+from .trace_workspace import delete_history_rows, trace_exclusions, valid_cycle_id
 from .vision_api import BASE as VISION_BASE, database as vision_database
 from .vision_profiles import recipe_digest
+
+
+SHARED_CAPTURE_FILTER = """
+    AND NOT EXISTS (SELECT 1 FROM json_each(?) rule WHERE rule.key=s.workpiece AND NOT EXISTS (
+        SELECT 1 FROM json_each(rule.value) shot
+        WHERE json_extract(shot.value,'$[0]')=s.id AND json_extract(shot.value,'$[1]')=c.sequence
+    ))
+"""
 
 
 class RoutingFeedback(BaseModel):
@@ -59,7 +68,7 @@ def record_feedback(archive, event, *, commit_guard=nullcontext):
             db.commit()
 
 
-def inspections(ids):
+def inspections(ids, capture_rules=None):
     """Read metadata only; evidence images remain separately addressable."""
     grouped = defaultdict(list)
     with vision_database() as db:
@@ -67,8 +76,9 @@ def inspections(ids):
             SELECT s.id, s.workpiece, s.source, s.recipe, c.recorded, c.sequence, c.result
             FROM sessions s JOIN captures c ON c.session_id = s.id
             WHERE s.workpiece IN ({','.join('?' for _ in ids)}) AND s.source IN ('camera','files')
+            {SHARED_CAPTURE_FILTER}
             ORDER BY c.recorded, c.rowid
-        """, ids)
+        """, (*ids, json.dumps(capture_rules or {})))
         for row in rows:
             result = json.loads(row["result"])
             if result.get("bindingSource") == "standalone" or (
@@ -146,9 +156,13 @@ def cycle_summary(cycle_id, duration, shots, receipts, end=None):
 
 
 def cycle_list(archive, limit, cycle_id=None):
-    condition = "WHERE cycle_id = ?" if cycle_id is not None else ""
+    condition = "WHERE cycle_id NOT IN (SELECT cycle_id FROM trace_excluded_cycles)"
+    if cycle_id is not None:
+        condition += " AND cycle_id = ?"
     args = [cycle_id] if cycle_id is not None else []
     with archive.database() as db:
+        excluded = trace_exclusions(db)
+        capture_rules = {key: json.loads(keys) for key, keys in db.execute("SELECT * FROM shared_trace_captures")}
         rows = db.execute(f"""
             SELECT cycle_id, MAX(duration) AS duration, MAX(stamp) AS stamp FROM (
                 SELECT * FROM (SELECT cycle_id, elapsed AS duration, observed_ms AS stamp
@@ -168,9 +182,11 @@ def cycle_list(archive, limit, cycle_id=None):
                 FROM sessions s JOIN captures c ON c.session_id = s.id
                 WHERE s.source IN ('camera','files') AND s.workpiece != s.id
                 AND COALESCE(json_extract(c.result,'$.bindingSource'),'manual') != 'standalone'
+                AND s.workpiece NOT IN (SELECT value FROM json_each(?))
+                {SHARED_CAPTURE_FILTER}
                 {'AND s.workpiece = ?' if cycle_id is not None else ''}
                 GROUP BY s.workpiece ORDER BY last_shot DESC, s.workpiece LIMIT ?
-            """, (*args, limit))
+            """, (json.dumps(list(excluded)), json.dumps(capture_rules), *args, limit))
             for row in photo_rows:
                 prior_stamp, duration = recent.get(row["workpiece"], (0, 0))
                 stamp = round(datetime.fromisoformat(row["last_shot"].replace("Z", "+00:00")).timestamp() * 1000)
@@ -180,7 +196,7 @@ def cycle_list(archive, limit, cycle_id=None):
             return []
         routes = routing_rows(db, ids)
         ends = cycle_ends(db, ids)
-    shots = inspections(ids)
+    shots = inspections(ids, capture_rules)
     return [cycle_summary(i, recent[i][1], shots[i], routes[i], ends.get(i)) for i in ids]
 
 
@@ -233,6 +249,8 @@ def replay_observations(rows, include_frames):
 
 
 def read_trace(db, cycle_id, stage=None, limit=PROCESS["trajectoryPointLimit"]):
+    if db.execute("SELECT 1 FROM trace_excluded_cycles WHERE cycle_id=?", (cycle_id,)).fetchone():
+        return {"tracePoints": [], "traceTruncated": False}
     where = "cycle_id=?" + (" AND stage=?" if stage else "")
     args = (cycle_id, stage) if stage else (cycle_id,)
     modern = db.execute(f"SELECT 1 FROM operation_trace WHERE {where} LIMIT 1", args).fetchone()
@@ -269,6 +287,9 @@ def read_trace(db, cycle_id, stage=None, limit=PROCESS["trajectoryPointLimit"]):
 def read_cycle(archive, cycle_id, include_frames=True, include_trace=False):
     with archive.database() as db:
         db.execute("BEGIN")
+        if db.execute("SELECT 1 FROM trace_excluded_cycles WHERE cycle_id=?", (cycle_id,)).fetchone():
+            raise HTTPException(404, "工件记录不存在")
+        capture_keys = db.execute("SELECT capture_keys FROM shared_trace_captures WHERE cycle_id=?", (cycle_id,)).fetchone()
         if include_frames:
             rows = db.execute("""
                 WITH ranked AS (
@@ -304,7 +325,7 @@ def read_cycle(archive, cycle_id, include_frames=True, include_trace=False):
     explicit_stages = {visit["stage"] for visit in timings}
     timings.extend(visit for visit in inferred if visit["stage"] not in explicit_stages)
     timings.sort(key=lambda visit: visit["startElapsed"] if visit["startElapsed"] is not None else visit["endElapsed"])
-    shots = inspections([cycle_id])[cycle_id]
+    shots = inspections([cycle_id], {cycle_id: json.loads(capture_keys[0])} if capture_keys else None)[cycle_id]
     if not rows and not receipts and not shots and not timings and not rollup:
         raise HTTPException(404, "工件记录不存在")
     frames, events, plc_samples = replay_observations(rows, include_frames)
@@ -328,8 +349,20 @@ def read_cycle(archive, cycle_id, include_frames=True, include_trace=False):
     return result
 
 
-def history_router(archive, workcell):
+def history_router(archive, workcell, shared_traces=None):
     router = APIRouter(prefix=f"/api/v1/lines/{PROCESS['line']}", tags=["cycle-history"])
+
+    def active_cycles():
+        status = workcell.status() if workcell is not None else {}
+        active = {status["liveCycleId"]} if status.get("liveCycleId") else set()
+        job = status.get("monitorJob")
+        if job and job.get("running"):
+            active.add(job["cycleId"])
+        return active
+
+    def sync(cycle_id=None):
+        if shared_traces is not None:
+            shared_traces.sync(archive, cycle_id, active_cycles=active_cycles())
 
     def receive_event(writer, body, run):
         @contextmanager
@@ -353,8 +386,10 @@ def history_router(archive, workcell):
 
     @router.get("/routing/{cycle_id:path}")
     def routing(cycle_id: str, inspectionId: str | None = None):
+        sync(cycle_id)
         with archive.database() as db:
-            events = routing_rows(db, [cycle_id])[cycle_id]
+            excluded = db.execute("SELECT 1 FROM trace_excluded_cycles WHERE cycle_id=?", (cycle_id,)).fetchone()
+            events = [] if excluded else routing_rows(db, [cycle_id])[cycle_id]
         if inspectionId:
             events = [event for event in events if event["inspectionId"] == inspectionId]
         state = cycle_summary(cycle_id, 0, [], events)
@@ -362,17 +397,38 @@ def history_router(archive, workcell):
 
     @router.get("/cycles")
     def cycles(limit: int = Query(100, ge=1, le=200), cycleId: str | None = None):
+        sync(cycleId)
         return {"cycles": cycle_list(archive, limit, cycleId)}
 
     @router.get("/trace/{cycle_id:path}")
     def trace(cycle_id: str, stage: str | None = None):
         if stage is not None and stage not in stages:
             raise HTTPException(422, "工序无效")
+        sync(cycle_id)
         with archive.database() as db:
             return read_trace(db, cycle_id, stage)
 
     @router.get("/cycles/{cycle_id:path}")
     def cycle(cycle_id: str, includeFrames: bool = True, includeTrace: bool = False):
+        sync(cycle_id)
         return read_cycle(archive, cycle_id, includeFrames, includeTrace)
+
+    @router.delete("/cycles/{cycle_id:path}", status_code=204, dependencies=[Depends(require_local)])
+    def remove_cycle(cycle_id: str):
+        if not valid_cycle_id(cycle_id):
+            raise HTTPException(422, "工件编号无效")
+        if cycle_id in active_cycles():
+            raise HTTPException(409, "当前作业正在运行，请结束作业后再删除。")
+        sync(cycle_id)
+        with archive.database() as db:
+            removed = db.execute("SELECT deleted FROM trace_excluded_cycles WHERE cycle_id=?", (cycle_id,)).fetchone()
+            if removed and removed[0]:
+                return
+        read_cycle(archive, cycle_id, include_frames=False)
+        if cycle_id in active_cycles():
+            raise HTTPException(409, "当前作业正在运行，请结束作业后再删除。")
+        with archive.database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            delete_history_rows(db, cycle_id)
 
     return router

@@ -208,6 +208,22 @@ test("portable scene includes the robot tool, PCB, waste tray and finished box",
   for (const asset of assets) assert.equal(restored.files[asset.id].size, files[asset.id].size);
 });
 
+test("the frontend fallback uses the checked-in publication, including the syringe transform", async () => {
+  const shared = JSON.parse(await readFile(new URL("../shared/scene-workspace.json", import.meta.url), "utf8"));
+  const { readWorkspace } = await vite.ssrLoadModule("/src/scene/workspace.ts");
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(null, { status: 503 });
+  try {
+    const { revisions, notice } = await readWorkspace();
+    assert.deepEqual(revisions.active.document.instances, shared.active.document.instances);
+    assert.equal(revisions.active.document.sceneRevision, shared.active.document.sceneRevision);
+    assert.equal(revisions.previous?.document.sceneRevision, shared.previous?.document.sceneRevision);
+    assert.match(notice, /已载入仓库场景/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("OK boards use two box slots and the NG board stays in the waste tray during the next infeed", async () => {
   const { Conveyor, Dispenser, Robot, VisionCamera } = await vite.ssrLoadModule("/src/scene/devices.ts");
   const { finishedBoardSlots, BoardTrayContents, makeTrayVisual, wasteTrayPose } = await vite.ssrLoadModule("/src/scene/workpiecePlacement.ts");
