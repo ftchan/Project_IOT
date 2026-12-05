@@ -163,9 +163,9 @@
           "label": "六轴机器人",
           "parentId": "cell-01-workbench",
           "position": [
-            0.10999999999999997,
-            0.718,
-            -0.105
+            0.1381,
+            0.722,
+            0.0813
           ],
           "robotJoints": [
             0,
@@ -196,9 +196,9 @@
           "label": "USB 工业相机",
           "parentId": "cell-01-workbench",
           "position": [
-            0.44,
+            0.46902,
             0.718,
-            -0.52
+            -0.56176
           ],
           "rotation": [
             0,
@@ -221,9 +221,9 @@
           "label": "UV 胶筒",
           "parentId": "cell-01-workbench",
           "position": [
-            0.67,
-            0.718,
-            0.3300000000000001
+            0.81913,
+            0.77762,
+            0.52218
           ],
           "rotation": [
             0,
@@ -271,9 +271,9 @@
           "label": "传送带",
           "parentId": "cell-01-workbench",
           "position": [
-            0.7697,
+            0.92818,
             0.718,
-            -0.2799999999999999
+            -0.1073
           ],
           "rotation": [
             -9.676441861234117e-49,
@@ -321,15 +321,15 @@
           "label": "PCB 工件",
           "parentId": "cell-01-workbench",
           "position": [
-            0.7306,
-            0.83958,
-            -0.51
+            0.89055457,
+            0.83958008,
+            0.1402
           ],
           "rotation": [
             0,
+            0.67895566,
             0,
-            0,
-            1
+            0.73417928
           ],
           "scale": [
             1,
@@ -390,7 +390,7 @@
         }
       ],
       "name": "CELL-01 工作台",
-      "sceneRevision": 21,
+      "sceneRevision": 23,
       "schemaVersion": 1,
       "units": "m",
       "workPlan": [
@@ -588,9 +588,9 @@
           "label": "六轴机器人",
           "parentId": "cell-01-workbench",
           "position": [
-            0.10999999999999997,
-            0.718,
-            -0.105
+            0.1381,
+            0.722,
+            0.0813
           ],
           "robotJoints": [
             0,
@@ -621,9 +621,9 @@
           "label": "USB 工业相机",
           "parentId": "cell-01-workbench",
           "position": [
-            0.44,
+            0.46902,
             0.718,
-            -0.52
+            -0.56176
           ],
           "rotation": [
             0,
@@ -646,9 +646,9 @@
           "label": "UV 胶筒",
           "parentId": "cell-01-workbench",
           "position": [
-            0.67,
-            0.718,
-            0.3300000000000001
+            0.81913,
+            0.77762,
+            0.52218
           ],
           "rotation": [
             0,
@@ -658,7 +658,7 @@
           ],
           "scale": [
             0.67,
-            0.68933,
+            0.87045,
             0.67
           ],
           "visible": true
@@ -696,9 +696,9 @@
           "label": "传送带",
           "parentId": "cell-01-workbench",
           "position": [
-            0.7697,
+            0.92818,
             0.718,
-            -0.2799999999999999
+            -0.1073
           ],
           "rotation": [
             -9.676441861234117e-49,
@@ -815,7 +815,7 @@
         }
       ],
       "name": "CELL-01 工作台",
-      "sceneRevision": 20,
+      "sceneRevision": 22,
       "schemaVersion": 1,
       "units": "m",
       "workPlan": [
@@ -850,6 +850,8 @@
   },
   "supersedes": [
     "0b5dccbcc98a804e1c8611f16b01687c59de4eb47217526685be5db292724fea",
-    "345e537cd76dc4fe6423624b5248b3c5a64f32aab0f399c5fe4bc4aa7a9637a3"
+    "21147edfc34633a628fe5805a2f748aac375ce722798855f098535988d135409",
+    "345e537cd76dc4fe6423624b5248b3c5a64f32aab0f399c5fe4bc4aa7a9637a3",
+    "4d0410f74a046872025825a372cff40263974f43db45be16b1c8192cfaa6cdb2"
   ]
 }

@@ -224,6 +224,45 @@ test("the frontend fallback uses the checked-in publication, including the syrin
   }
 });
 
+test("the published PCB starts at the monitor's infeed sensor in the scene editor", async () => {
+  const { Conveyor } = await vite.ssrLoadModule("/src/scene/devices.ts");
+  const { assets, instances } = catalog.DEFAULT_SCENE;
+  const bench = instances.find(item => item.id === catalog.DEFAULT_WORKBENCH_ID);
+  const belt = instances.find(item => item.id === "belt-01");
+  const pcb = instances.find(item => item.id === "pcb-01");
+  const robot = instances.find(item => item.id === "robot-01");
+  const asset = assets.find(item => item.id === belt.assetId);
+  const visual = await geometry("monitor/" + asset.filename);
+  const parent = new Group();
+  const mount = new Group().add(visual);
+  parent.add(mount);
+  for (const [group, instance] of [[parent, bench], [mount, belt]]) {
+    group.position.fromArray(instance.position);
+    group.quaternion.fromArray(instance.rotation);
+    group.scale.fromArray(instance.scale);
+  }
+  const originalDocument = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => null }) };
+  let conveyor;
+  try {
+    conveyor = new Conveyor(visual, asset.nodeBindings, false, belt.driven, true);
+    const sensor = conveyor.getBeltPoint(conveyor.infraredStopX, new Vector3());
+    assert.ok(sensor);
+    const position = parent.worldToLocal(sensor);
+    position.y += processModel.workpieceSize[1] / 2 * pcb.scale[1] + .000005;
+    const yaw = Math.atan2(position.x - robot.position[0], position.z - robot.position[2]);
+    const rotation = [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)];
+    assert.ok(position.distanceTo(new Vector3(...pcb.position)) < 1e-6,
+      `saved PCB position ${pcb.position} differs from infeed sensor ${position.toArray()}`);
+    assert.ok(rotation.every((value, index) => Math.abs(pcb.rotation[index] - value) < 1e-6),
+      "the PCB matches the monitor's infeed orientation");
+  } finally {
+    conveyor?.dispose();
+    if (originalDocument === undefined) delete globalThis.document;
+    else globalThis.document = originalDocument;
+  }
+});
+
 test("OK boards use two box slots and the NG board stays in the waste tray during the next infeed", async () => {
   const { Conveyor, Dispenser, Robot, VisionCamera } = await vite.ssrLoadModule("/src/scene/devices.ts");
   const { finishedBoardSlots, BoardTrayContents, makeTrayVisual, wasteTrayPose } = await vite.ssrLoadModule("/src/scene/workpiecePlacement.ts");
