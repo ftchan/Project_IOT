@@ -4,6 +4,10 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const production = process.argv.includes("--production");
+const preview = process.argv.includes("--preview");
+const devHost = process.env.IOT_DEV_HOST || (preview ? "0.0.0.0" : "127.0.0.1");
+const devPort = process.env.IOT_DEV_PORT || (preview ? "18872" : "5173");
+const devBackendPort = process.env.IOT_DEV_BACKEND_PORT || (preview ? "18871" : "8001");
 const localPython = process.platform === "win32" ? ".venv/Scripts/python.exe" : ".venv/bin/python";
 const pythonPath = process.env.IOT_PYTHON || fileURLToPath(new URL(`../${localPython}`, import.meta.url));
 
@@ -26,8 +30,8 @@ function stop(code = 0) {
   for (const child of children) child.kill();
 }
 
-function run(command, args) {
-  const child = spawn(command, args, { cwd: root, stdio: "inherit" });
+function run(command, args, env = process.env) {
+  const child = spawn(command, args, { cwd: root, stdio: "inherit", env });
   children.push(child);
   child.once("error", (error) => {
     console.error(error.message);
@@ -42,9 +46,10 @@ process.on("SIGTERM", () => stop());
 run(pythonPath, [
   "-m", "uvicorn", "server.app:app", "--host",
   production ? process.env.IOT_HOST || "127.0.0.1" : "127.0.0.1",
-  "--port", production ? process.env.IOT_PORT || "8000" : "8001",
-  ...(!production ? ["--reload", "--reload-dir", "server"] : []),
+  "--port", production ? process.env.IOT_PORT || "8000" : devBackendPort,
+  ...(!production ? ["--reload", "--reload-dir", "server", "--reload-dir", "shared", "--reload-include", "*.json"] : []),
 ]);
 if (!production) {
-  run(process.execPath, [fileURLToPath(new URL("../node_modules/vite/bin/vite.js", import.meta.url))]);
+  const vite = fileURLToPath(new URL("../node_modules/vite/bin/vite.js", import.meta.url));
+  run(process.execPath, [vite, "--host", devHost, "--port", devPort], { ...process.env, IOT_DEV_BACKEND_PORT: devBackendPort });
 }

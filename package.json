@@ -6,6 +6,7 @@
   "scripts": {
     "commit": "node scripts/commit.mjs",
     "dev": "node scripts/serve.mjs",
+    "dev:preview": "node scripts/serve.mjs --preview",
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && vite build",
     "start": "node scripts/serve.mjs --production"

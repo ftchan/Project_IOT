@@ -61,10 +61,17 @@ npm ci
 
 ### 2. 启动工作站
 
+Windows 安装好依赖后，双击项目根目录的 [`start-preview.cmd`](start-preview.cmd) 即可启动预览。等 Vite 显示访问地址后，在本机浏览器打开 `http://127.0.0.1:18872/`。使用时保持窗口运行，按 `Ctrl+C` 停止。
+
 ```powershell
 # 开发模式（热更新：前端 5173 + FastAPI 后端 8001）
 npm run dev
 # 访问 http://127.0.0.1:5173/   后端文档 http://127.0.0.1:8001/docs
+
+# 开发预览和正式页面共用实机后端
+npm run dev:preview
+# 开发预览 http://127.0.0.1:18872/ 或 http://<工作站内网 IP>:18872/
+# 本机正式页面 http://127.0.0.1:18871/
 
 # 生产模式（推荐现场演示：构建 dist/ 并由 FastAPI 在 8000 端口托管）
 npm run build

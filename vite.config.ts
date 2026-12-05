@@ -1,7 +1,15 @@
+import type { ClientRequest, IncomingMessage } from "node:http";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+
+const backend = `127.0.0.1:${process.env.IOT_DEV_BACKEND_PORT || "8001"}`;
+
+function forwardClientAddress(request: ClientRequest, incoming: IncomingMessage) {
+  // FastAPI uses the original host and client address to enforce local access.
+  request.setHeader("X-Forwarded-For", incoming.socket.remoteAddress ?? "");
+}
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
@@ -19,11 +27,26 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 5173,
     strictPort: true,
+    fs: {
+      deny: [
+        ".env", ".env.*", "*.{crt,pem,key,p12,pfx,cer,der}", ".npmrc", ".yarnrc.yml", "**/.git/**",
+        "**/var/**", "**/data/**", "**/server/**", "**/iot_program/**", "**/shared/trace-history/**",
+      ],
+    },
     proxy: {
-      // Keep the browser's Host for FastAPI's same-origin check.
-      "/api": { target: "http://127.0.0.1:8001", changeOrigin: false },
-      "/models": "http://127.0.0.1:8001",
-      "/ws": { target: "ws://127.0.0.1:8001", ws: true },
+      "/api": {
+        target: `http://${backend}`,
+        changeOrigin: false,
+        configure(proxy) {
+          proxy.on("proxyReq", forwardClientAddress);
+        },
+      },
+      "/models": `http://${backend}`,
+      "/ws": {
+        target: `ws://${backend}`,
+        ws: true,
+        configure(proxy) { proxy.on("proxyReqWs", forwardClientAddress); },
+      },
     },
   },
 });
