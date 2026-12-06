@@ -31,6 +31,7 @@ export default defineConfig({
       deny: [
         ".env", ".env.*", "*.{crt,pem,key,p12,pfx,cer,der}", ".npmrc", ".yarnrc.yml", "**/.git/**",
         "**/var/**", "**/data/**", "**/server/**", "**/iot_program/**", "**/shared/trace-history/**",
+        "**/shared/workstation-defaults/**",
       ],
     },
     proxy: {

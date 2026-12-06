@@ -26,7 +26,7 @@ from .speech_reply_config import (
     AISettings, AIUpdate, Configuration, PlaybackSettings, Rule, RuleDraft, RuleUpdate,
     atomic_write, directory, read_config, read_playback_settings, store_lock, write_config,
 )
-from .speech_synthesis import generate_wav, synthesis_revision, voices, wav_response
+from .speech_synthesis import generate_wav, installed_kokoro, synthesis_revision, voices, wav_response
 
 router = APIRouter(prefix="/api/v1/speech/replies", dependencies=[Depends(require_local)])
 DEEPSEEK_CONTEXT_WINDOWS = {
@@ -550,7 +550,9 @@ def delete_rule(identifier: UUID, revision: UUID):
 def fixed_audio(rule, speed):
     if not rule.audio:
         raise HTTPException(409, "该规则没有已生成的固定音频。")
-    if rule.audioSpeed != speed or rule.audioRevision != synthesis_revision():
+    if rule.audioSpeed != speed:
+        return None
+    if rule.audioRevision != synthesis_revision() and installed_kokoro() is not None:
         return None
     try:
         return (directory() / rule.audio).read_bytes()

@@ -48,6 +48,8 @@ npm.cmd ci
 
 在工作站本机用 `127.0.0.1` 打开页面，由本机执行相机和真实作业操作。开发预览默认复用本机 `var/` 和采集器配置。隔离演示时分别配置运行数据路径，并将 `IOT_DISABLE_ABB_COLLECTOR` 和 `IOT_DISABLE_PLC_COLLECTOR` 设为 `1`。
 
+首次启动时，从 `shared/workstation-defaults/` 加载仿真与现场作业蓝图、I/O 配置、ABB／PLC 连接参数、WebPLC 登录配置和播报规则。打开工作区时同步 `shared/scene-workspace.json` 中的发布场景。已有的本机配置优先；外部 AI 接口密钥在目标机单独配置。首次接入真机前，在「开发者模式 → 真实作业」关闭 I/O 调试，分别测试连接，再启用采集。
+
 ## 作业与质检
 
 在「开发者模式 → 质检结果预设」上传 JPEG／PNG 格式的 OK 和 NG 照片，核对各自的 OpenCV 检测结果。页面的「真实作业使用质检预设」开关控制真实手动和真实自动。

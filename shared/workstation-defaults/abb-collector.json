@@ -1,0 +1,9 @@
+{
+  "enabled": false,
+  "url": "http://192.168.2.3",
+  "user": "Default User",
+  "unit": "ROB_1",
+  "task": "T_ROB1",
+  "tool": "tool0",
+  "interval": 0.4
+}

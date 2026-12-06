@@ -1,0 +1,885 @@
+{
+  "mode": "live",
+  "plan": [
+    {
+      "stage": "infeed",
+      "input": "I2.2",
+      "output": "Q8.6"
+    },
+    {
+      "stage": "dispense",
+      "input": "DO10_4",
+      "output": "DO10_3"
+    },
+    {
+      "stage": "inspect",
+      "input": "M10.7",
+      "output": "Q1.5"
+    },
+    {
+      "stage": "cure",
+      "input": "I3.6",
+      "output": "Q8.4"
+    },
+    {
+      "stage": "gantry",
+      "input": "I1.7",
+      "output": "Q1.7"
+    }
+  ],
+  "ioPoints": [
+    {
+      "address": "I2.2",
+      "action": "infeed-sensor"
+    },
+    {
+      "address": "I1.7",
+      "action": "uv-sensor"
+    },
+    {
+      "address": "Q8.6",
+      "action": "infeed-belt"
+    },
+    {
+      "address": "Q8.7",
+      "action": "uv-belt"
+    },
+    {
+      "address": "Q8.4",
+      "action": "uv-lamp"
+    },
+    {
+      "address": "Q1.5",
+      "action": "camera-light"
+    },
+    {
+      "address": "Q1.7",
+      "action": "gantry-gripper"
+    },
+    {
+      "address": "DO10_4",
+      "action": "robot-gripper"
+    },
+    {
+      "address": "DO10_3",
+      "action": "dispense-needle"
+    },
+    {
+      "address": "VD702",
+      "action": "gantry-x"
+    },
+    {
+      "address": "VD802",
+      "action": "gantry-y"
+    }
+  ],
+  "conveyorDirections": {
+    "infeed": "forward",
+    "uv": "forward"
+  },
+  "blueprintDirections": {
+    "infeed": "forward",
+    "uv": "forward"
+  },
+  "blueprint": {
+    "version": 1,
+    "loop": false,
+    "steps": [
+      {
+        "id": "step-auto-ready",
+        "blockId": "step-auto-ready",
+        "kind": "automatic_ready",
+        "label": "PLC 启动自动作业，确认机器人就绪",
+        "stage": "infeed",
+        "duration": 1.4,
+        "active": null,
+        "address": null,
+        "inputAddress": "go_shuchu",
+        "outputAddress": null,
+        "feedbackAddresses": [
+          "go_shuchu"
+        ],
+        "inspectionMode": null,
+        "target": null
+      },
+      {
+        "id": "step-infeed-ng",
+        "blockId": "step-infeed-ng",
+        "kind": "infeed_to_infrared",
+        "label": "普通传送带进料至黄色红外停位",
+        "stage": "infeed",
+        "duration": 3.2,
+        "active": null,
+        "address": null,
+        "inputAddress": "I2.2",
+        "outputAddress": "Q8.6",
+        "feedbackAddresses": [
+          "Q8.6",
+          "I2.2"
+        ],
+        "inspectionMode": null,
+        "target": null
+      },
+      {
+        "id": "step-dispense-ng",
+        "blockId": "step-dispense-ng",
+        "kind": "abb_pick_and_dispense",
+        "label": "机器人抓取 PCB 到 UV 胶筒涂胶",
+        "stage": "dispense",
+        "duration": 8.3,
+        "active": null,
+        "address": null,
+        "inputAddress": null,
+        "outputAddress": "DO10_3",
+        "feedbackAddresses": [
+          "go_shuchu",
+          "DO10_4",
+          "DO10_3"
+        ],
+        "inspectionMode": null,
+        "target": null
+      },
+      {
+        "id": "step-inspect-ng",
+        "blockId": "step-inspect-ng",
+        "kind": "abb_inspect_camera",
+        "label": "机器人送板到相机补光拍照",
+        "stage": "inspect",
+        "duration": 3.2,
+        "active": null,
+        "address": null,
+        "inputAddress": "M10.7",
+        "outputAddress": "Q1.5",
+        "feedbackAddresses": [
+          "go_shuchu",
+          "M10.7",
+          "Q1.5"
+        ],
+        "inspectionMode": null,
+        "target": null
+      },
+      {
+        "id": "step-uv-place-ng",
+        "blockId": "step-uv-place-ng",
+        "kind": "abb_route_after_inspection",
+        "label": "质检分流 · OK 直送 UV 灯下 / NG 放到废料托盘",
+        "stage": "inspect",
+        "duration": 7.8,
+        "active": null,
+        "address": null,
+        "inputAddress": "I3.6",
+        "outputAddress": null,
+        "feedbackAddresses": [
+          "go_shuchu",
+          "M10.0",
+          "M10.4",
+          "M10.5",
+          "M10.6",
+          "DO10_4",
+          "I3.6"
+        ],
+        "inspectionMode": "ng",
+        "target": null
+      },
+      {
+        "id": "s-1",
+        "blockId": "step-infeed",
+        "kind": "infeed_to_infrared",
+        "label": "普通传送带进料至黄色红外停位",
+        "stage": "infeed",
+        "duration": 3.2,
+        "active": null,
+        "address": null,
+        "inputAddress": "I2.2",
+        "outputAddress": "Q8.6",
+        "feedbackAddresses": [
+          "Q8.6",
+          "I2.2"
+        ],
+        "inspectionMode": null,
+        "target": null
+      },
+      {
+        "id": "s-2",
+        "blockId": "step-dispense",
+        "kind": "abb_pick_and_dispense",
+        "label": "机器人抓取 PCB 到 UV 胶筒涂胶",
+        "stage": "dispense",
+        "duration": 8.3,
+        "active": null,
+        "address": null,
+        "inputAddress": null,
+        "outputAddress": "DO10_3",
+        "feedbackAddresses": [
+          "go_shuchu",
+          "DO10_4",
+          "DO10_3"
+        ],
+        "inspectionMode": null,
+        "target": null
+      },
+      {
+        "id": "s-3",
+        "blockId": "step-inspect",
+        "kind": "abb_inspect_camera",
+        "label": "机器人送板到相机补光拍照",
+        "stage": "inspect",
+        "duration": 3.2,
+        "active": null,
+        "address": null,
+        "inputAddress": "M10.7",
+        "outputAddress": "Q1.5",
+        "feedbackAddresses": [
+          "go_shuchu",
+          "M10.7",
+          "Q1.5"
+        ],
+        "inspectionMode": null,
+        "target": null
+      },
+      {
+        "id": "s-4",
+        "blockId": "step-uv-place",
+        "kind": "abb_route_after_inspection",
+        "label": "质检分流 · OK 直送 UV 灯下 / NG 放到废料托盘",
+        "stage": "inspect",
+        "duration": 4.6,
+        "active": null,
+        "address": null,
+        "inputAddress": "I3.6",
+        "outputAddress": null,
+        "feedbackAddresses": [
+          "go_shuchu",
+          "M10.0",
+          "M10.4",
+          "M10.5",
+          "M10.6",
+          "DO10_4",
+          "I3.6"
+        ],
+        "inspectionMode": "ok",
+        "target": null
+      },
+      {
+        "id": "s-5",
+        "blockId": "step-uv-cure",
+        "kind": "uv_convey_and_cure",
+        "label": "PCB 停在 UV 灯下光固化",
+        "stage": "cure",
+        "duration": 3.5,
+        "active": null,
+        "address": null,
+        "inputAddress": "I3.6",
+        "outputAddress": "Q8.4",
+        "feedbackAddresses": [
+          "I3.6",
+          "Q8.4"
+        ],
+        "inspectionMode": null,
+        "target": null
+      },
+      {
+        "id": "s-6",
+        "blockId": "step-uv-sensor",
+        "kind": "uv_convey_to_infrared",
+        "label": "UV 传送带输送至黄色红外停位",
+        "stage": "cure",
+        "duration": 3.6,
+        "active": null,
+        "address": null,
+        "inputAddress": "I1.7",
+        "outputAddress": "Q8.7",
+        "feedbackAddresses": [
+          "Q8.7",
+          "I1.7"
+        ],
+        "inspectionMode": null,
+        "target": null
+      },
+      {
+        "id": "s-7",
+        "blockId": "step-gantry-pick",
+        "kind": "gantry_pick_pcb",
+        "label": "龙门架移至 UV 红外位置抓取 PCB",
+        "stage": "gantry",
+        "duration": 3.0,
+        "active": null,
+        "address": null,
+        "inputAddress": null,
+        "outputAddress": "Q1.7",
+        "feedbackAddresses": [
+          "I1.7",
+          "Q1.7",
+          "VD702",
+          "VD706",
+          "VD802",
+          "VD806"
+        ],
+        "inspectionMode": null,
+        "target": null
+      },
+      {
+        "id": "s-8",
+        "blockId": "step-gantry-drop",
+        "kind": "gantry_place_finished",
+        "label": "龙门架将 PCB 放置到成品区",
+        "stage": "gantry",
+        "duration": 3.4,
+        "active": null,
+        "address": null,
+        "inputAddress": null,
+        "outputAddress": "Q1.7",
+        "feedbackAddresses": [
+          "VD702",
+          "VD802",
+          "Q1.7",
+          "go_shuchu"
+        ],
+        "inspectionMode": null,
+        "target": null
+      }
+    ],
+    "workspace": {
+      "blocks": {
+        "languageVersion": 0,
+        "blocks": [
+          {
+            "type": "workcell_start",
+            "id": "start-main",
+            "x": 32,
+            "y": 28,
+            "fields": {
+              "MODE": "ONCE"
+            },
+            "next": {
+              "block": {
+                "type": "step_automatic_ready",
+                "id": "step-auto-ready",
+                "next": {
+                  "block": {
+                    "type": "step_infeed_to_infrared",
+                    "id": "step-infeed-ng",
+                    "fields": {
+                      "OUT": "Q8.6",
+                      "IN": "I2.2"
+                    },
+                    "next": {
+                      "block": {
+                        "type": "step_abb_pick_and_dispense",
+                        "id": "step-dispense-ng",
+                        "fields": {
+                          "SECONDS": 5.5,
+                          "OUT": "DO10_3"
+                        },
+                        "next": {
+                          "block": {
+                            "type": "step_abb_inspect_camera",
+                            "id": "step-inspect-ng",
+                            "fields": {
+                              "SECONDS": 1.8,
+                              "OUT": "Q1.5"
+                            },
+                            "next": {
+                              "block": {
+                                "type": "step_abb_route_after_inspection",
+                                "id": "step-uv-place-ng",
+                                "fields": {
+                                  "IN": "I3.6",
+                                  "RESULT": "ng"
+                                },
+                                "next": {
+                                  "block": {
+                                    "type": "step_infeed_to_infrared",
+                                    "id": "step-infeed",
+                                    "fields": {
+                                      "OUT": "Q8.6",
+                                      "IN": "I2.2"
+                                    },
+                                    "next": {
+                                      "block": {
+                                        "type": "step_abb_pick_and_dispense",
+                                        "id": "step-dispense",
+                                        "fields": {
+                                          "SECONDS": 5.5,
+                                          "OUT": "DO10_3"
+                                        },
+                                        "next": {
+                                          "block": {
+                                            "type": "step_abb_inspect_camera",
+                                            "id": "step-inspect",
+                                            "fields": {
+                                              "SECONDS": 1.8,
+                                              "OUT": "Q1.5"
+                                            },
+                                            "next": {
+                                              "block": {
+                                                "type": "step_abb_route_after_inspection",
+                                                "id": "step-uv-place",
+                                                "fields": {
+                                                  "IN": "I3.6",
+                                                  "RESULT": "ok"
+                                                },
+                                                "next": {
+                                                  "block": {
+                                                    "type": "step_uv_convey_and_cure",
+                                                    "id": "step-uv-cure",
+                                                    "fields": {
+                                                      "SECONDS": 3.5,
+                                                      "OUT": "Q8.4"
+                                                    },
+                                                    "next": {
+                                                      "block": {
+                                                        "type": "step_uv_convey_to_infrared",
+                                                        "id": "step-uv-sensor",
+                                                        "fields": {
+                                                          "OUT": "Q8.7",
+                                                          "IN": "I1.7"
+                                                        },
+                                                        "next": {
+                                                          "block": {
+                                                            "type": "step_gantry_pick_pcb",
+                                                            "id": "step-gantry-pick",
+                                                            "fields": {
+                                                              "OUT": "Q1.7"
+                                                            },
+                                                            "next": {
+                                                              "block": {
+                                                                "type": "step_gantry_place_finished",
+                                                                "id": "step-gantry-drop",
+                                                                "fields": {
+                                                                  "OUT": "Q1.7"
+                                                                }
+                                                              }
+                                                            }
+                                                          }
+                                                        }
+                                                      }
+                                                    }
+                                                  }
+                                                }
+                                              }
+                                            }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "updatedAt": 1796227020537
+  },
+  "liveBlueprint": {
+    "version": 1,
+    "loop": false,
+    "steps": [
+      {
+        "id": "step-auto-ready",
+        "blockId": "step-auto-ready",
+        "kind": "automatic_ready",
+        "label": "机器人就绪等待",
+        "stage": "infeed",
+        "duration": 1.4,
+        "active": null,
+        "address": null,
+        "inputAddress": "go_shuchu",
+        "outputAddress": null,
+        "feedbackAddresses": [
+          "go_shuchu"
+        ],
+        "inspectionMode": null,
+        "target": null
+      },
+      {
+        "id": "step-infeed-ng",
+        "blockId": "step-infeed-ng",
+        "kind": "infeed_to_infrared",
+        "label": "普通传送带进料至黄色红外停位",
+        "stage": "infeed",
+        "duration": 3.2,
+        "active": null,
+        "address": null,
+        "inputAddress": "I2.2",
+        "outputAddress": "Q8.6",
+        "feedbackAddresses": [
+          "Q8.6",
+          "I2.2"
+        ],
+        "inspectionMode": null,
+        "target": null
+      },
+      {
+        "id": "step-dispense-ng",
+        "blockId": "step-dispense-ng",
+        "kind": "abb_pick_and_dispense",
+        "label": "机器人抓取 PCB 到 UV 胶筒涂胶",
+        "stage": "dispense",
+        "duration": 8.3,
+        "active": null,
+        "address": null,
+        "inputAddress": null,
+        "outputAddress": "DO10_3",
+        "feedbackAddresses": [
+          "go_shuchu",
+          "DO10_4",
+          "DO10_3"
+        ],
+        "inspectionMode": null,
+        "target": null
+      },
+      {
+        "id": "step-inspect-ng",
+        "blockId": "step-inspect-ng",
+        "kind": "abb_inspect_camera",
+        "label": "机器人送板到相机补光拍照",
+        "stage": "inspect",
+        "duration": 3.2,
+        "active": null,
+        "address": null,
+        "inputAddress": "M10.7",
+        "outputAddress": "Q1.5",
+        "feedbackAddresses": [
+          "go_shuchu",
+          "M10.7",
+          "Q1.5"
+        ],
+        "inspectionMode": null,
+        "target": null
+      },
+      {
+        "id": "step-uv-place-ng",
+        "blockId": "step-uv-place-ng",
+        "kind": "abb_route_after_inspection",
+        "label": "质检分流 · OK 直送 UV 灯下 / NG 放到废料托盘",
+        "stage": "inspect",
+        "duration": 7.8,
+        "active": null,
+        "address": null,
+        "inputAddress": "I3.6",
+        "outputAddress": null,
+        "feedbackAddresses": [
+          "go_shuchu",
+          "M10.0",
+          "M10.4",
+          "M10.5",
+          "M10.6",
+          "DO10_4",
+          "I3.6"
+        ],
+        "inspectionMode": "ng",
+        "target": null
+      },
+      {
+        "id": "s-1",
+        "blockId": "step-infeed",
+        "kind": "infeed_to_infrared",
+        "label": "普通传送带进料至黄色红外停位",
+        "stage": "infeed",
+        "duration": 3.2,
+        "active": null,
+        "address": null,
+        "inputAddress": "I2.2",
+        "outputAddress": "Q8.6",
+        "feedbackAddresses": [
+          "Q8.6",
+          "I2.2"
+        ],
+        "inspectionMode": null,
+        "target": null
+      },
+      {
+        "id": "s-2",
+        "blockId": "step-dispense",
+        "kind": "abb_pick_and_dispense",
+        "label": "机器人抓取 PCB 到 UV 胶筒涂胶",
+        "stage": "dispense",
+        "duration": 8.3,
+        "active": null,
+        "address": null,
+        "inputAddress": null,
+        "outputAddress": "DO10_3",
+        "feedbackAddresses": [
+          "go_shuchu",
+          "DO10_4",
+          "DO10_3"
+        ],
+        "inspectionMode": null,
+        "target": null
+      },
+      {
+        "id": "s-3",
+        "blockId": "step-inspect",
+        "kind": "abb_inspect_camera",
+        "label": "机器人送板到相机补光拍照",
+        "stage": "inspect",
+        "duration": 3.2,
+        "active": null,
+        "address": null,
+        "inputAddress": "M10.7",
+        "outputAddress": "Q1.5",
+        "feedbackAddresses": [
+          "go_shuchu",
+          "M10.7",
+          "Q1.5"
+        ],
+        "inspectionMode": null,
+        "target": null
+      },
+      {
+        "id": "s-4",
+        "blockId": "step-uv-place",
+        "kind": "abb_route_after_inspection",
+        "label": "质检分流 · OK 直送 UV 灯下 / NG 放到废料托盘",
+        "stage": "inspect",
+        "duration": 4.6,
+        "active": null,
+        "address": null,
+        "inputAddress": "I3.6",
+        "outputAddress": null,
+        "feedbackAddresses": [
+          "go_shuchu",
+          "M10.0",
+          "M10.4",
+          "M10.5",
+          "M10.6",
+          "DO10_4",
+          "I3.6"
+        ],
+        "inspectionMode": "ok",
+        "target": null
+      },
+      {
+        "id": "s-5",
+        "blockId": "step-uv-cure",
+        "kind": "uv_convey_and_cure",
+        "label": "PCB 停在 UV 灯下光固化",
+        "stage": "cure",
+        "duration": 3.5,
+        "active": null,
+        "address": null,
+        "inputAddress": "I3.6",
+        "outputAddress": "Q8.4",
+        "feedbackAddresses": [
+          "I3.6",
+          "Q8.4"
+        ],
+        "inspectionMode": null,
+        "target": null
+      },
+      {
+        "id": "s-6",
+        "blockId": "step-uv-sensor",
+        "kind": "uv_convey_to_infrared",
+        "label": "UV 传送带输送至黄色红外停位",
+        "stage": "cure",
+        "duration": 3.6,
+        "active": null,
+        "address": null,
+        "inputAddress": "I1.7",
+        "outputAddress": "Q8.7",
+        "feedbackAddresses": [
+          "Q8.7",
+          "I1.7"
+        ],
+        "inspectionMode": null,
+        "target": null
+      },
+      {
+        "id": "s-7",
+        "blockId": "step-gantry-pick",
+        "kind": "gantry_pick_pcb",
+        "label": "龙门架移至 UV 红外位置抓取 PCB",
+        "stage": "gantry",
+        "duration": 3.0,
+        "active": null,
+        "address": null,
+        "inputAddress": null,
+        "outputAddress": "Q1.7",
+        "feedbackAddresses": [
+          "I1.7",
+          "Q1.7",
+          "VD702",
+          "VD706",
+          "VD802",
+          "VD806"
+        ],
+        "inspectionMode": null,
+        "target": null
+      },
+      {
+        "id": "s-8",
+        "blockId": "step-gantry-drop",
+        "kind": "gantry_place_finished",
+        "label": "龙门架将 PCB 放置到成品区",
+        "stage": "gantry",
+        "duration": 3.4,
+        "active": null,
+        "address": null,
+        "inputAddress": null,
+        "outputAddress": "Q1.7",
+        "feedbackAddresses": [
+          "VD702",
+          "VD802",
+          "Q1.7",
+          "go_shuchu"
+        ],
+        "inspectionMode": null,
+        "target": null
+      }
+    ],
+    "workspace": {
+      "blocks": {
+        "languageVersion": 0,
+        "blocks": [
+          {
+            "type": "workcell_start",
+            "id": "start-main",
+            "x": 32,
+            "y": 28,
+            "fields": {
+              "MODE": "ONCE"
+            },
+            "next": {
+              "block": {
+                "type": "step_automatic_ready",
+                "id": "step-auto-ready",
+                "next": {
+                  "block": {
+                    "type": "step_infeed_to_infrared",
+                    "id": "step-infeed-ng",
+                    "fields": {
+                      "OUT": "Q8.6",
+                      "IN": "I2.2"
+                    },
+                    "next": {
+                      "block": {
+                        "type": "step_abb_pick_and_dispense",
+                        "id": "step-dispense-ng",
+                        "fields": {
+                          "SECONDS": 5.5,
+                          "OUT": "DO10_3"
+                        },
+                        "next": {
+                          "block": {
+                            "type": "step_abb_inspect_camera",
+                            "id": "step-inspect-ng",
+                            "fields": {
+                              "SECONDS": 1.8,
+                              "OUT": "Q1.5"
+                            },
+                            "next": {
+                              "block": {
+                                "type": "step_abb_route_after_inspection",
+                                "id": "step-uv-place-ng",
+                                "fields": {
+                                  "IN": "I3.6",
+                                  "RESULT": "ng"
+                                },
+                                "next": {
+                                  "block": {
+                                    "type": "step_infeed_to_infrared",
+                                    "id": "step-infeed",
+                                    "fields": {
+                                      "OUT": "Q8.6",
+                                      "IN": "I2.2"
+                                    },
+                                    "next": {
+                                      "block": {
+                                        "type": "step_abb_pick_and_dispense",
+                                        "id": "step-dispense",
+                                        "fields": {
+                                          "SECONDS": 5.5,
+                                          "OUT": "DO10_3"
+                                        },
+                                        "next": {
+                                          "block": {
+                                            "type": "step_abb_inspect_camera",
+                                            "id": "step-inspect",
+                                            "fields": {
+                                              "SECONDS": 1.8,
+                                              "OUT": "Q1.5"
+                                            },
+                                            "next": {
+                                              "block": {
+                                                "type": "step_abb_route_after_inspection",
+                                                "id": "step-uv-place",
+                                                "fields": {
+                                                  "IN": "I3.6",
+                                                  "RESULT": "ok"
+                                                },
+                                                "next": {
+                                                  "block": {
+                                                    "type": "step_uv_convey_and_cure",
+                                                    "id": "step-uv-cure",
+                                                    "fields": {
+                                                      "SECONDS": 3.5,
+                                                      "OUT": "Q8.4"
+                                                    },
+                                                    "next": {
+                                                      "block": {
+                                                        "type": "step_uv_convey_to_infrared",
+                                                        "id": "step-uv-sensor",
+                                                        "fields": {
+                                                          "OUT": "Q8.7",
+                                                          "IN": "I1.7"
+                                                        },
+                                                        "next": {
+                                                          "block": {
+                                                            "type": "step_gantry_pick_pcb",
+                                                            "id": "step-gantry-pick",
+                                                            "fields": {
+                                                              "OUT": "Q1.7"
+                                                            },
+                                                            "next": {
+                                                              "block": {
+                                                                "type": "step_gantry_place_finished",
+                                                                "id": "step-gantry-drop",
+                                                                "fields": {
+                                                                  "OUT": "Q1.7"
+                                                                }
+                                                              }
+                                                            }
+                                                          }
+                                                        }
+                                                      }
+                                                    }
+                                                  }
+                                                }
+                                              }
+                                            }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "updatedAt": 1795764316304
+  },
+  "ioDebugEnabled": true
+}

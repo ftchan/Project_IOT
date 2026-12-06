@@ -1,0 +1,22 @@
+{
+  "rules": [
+    {
+      "keyword": "你好小智",
+      "match": "exact",
+      "mode": "fixed",
+      "text": "你好，请问有什么可以帮助你的",
+      "voice": "19",
+      "enabled": true,
+      "id": "eb2a5bde-38ba-44d0-b863-10227e0c7369",
+      "revision": "7e0edc5a-93d6-490e-b5f6-a29f7a82287b",
+      "audioSpeed": 1.0,
+      "audioRevision": 14,
+      "audio": "eb2a5bde38ba44d0b86310227e0c7369-e3369568b67b0cd0699e1dd0.wav"
+    }
+  ],
+  "playback": {
+    "speed": 1.0,
+    "engine": "system",
+    "autoPlay": true
+  }
+}

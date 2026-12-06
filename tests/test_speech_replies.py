@@ -152,12 +152,23 @@ class SpeechReplyTests(unittest.TestCase):
             saved = replies.create_rule(replies.RuleDraft(keyword="状态", text="正在运行。"))
         identifier, revision = UUID(saved["id"]), UUID(saved["revision"])
         updated_audio = pcm_wav(0.04 * np.sin(2 * np.pi * 220 * np.arange(5600) / 24000), 24000)
-        with patch.object(replies, "generate_wav", return_value=updated_audio) as generate:
+        with (patch.object(replies, "generate_wav", return_value=updated_audio) as generate,
+              patch.object(replies, "installed_kokoro", return_value=True)):
             self.assertEqual(replies.preview_audio(identifier, revision).body, condition_wav(updated_audio))
             body = replies.ReplyRequest(text="状态", revision=revision)
             self.assertEqual(replies.render_reply(identifier, body).body, condition_wav(updated_audio))
             generate.assert_called_once_with("正在运行。", "3", 1)
         self.assertEqual(replies.resolve_rule("状态").revision, revision)
+
+    def test_saved_fixed_audio_plays_without_a_local_speech_model(self):
+        with (patch.object(replies, "generate_wav", return_value=RAW_AUDIO),
+              patch.object(replies, "synthesis_revision", return_value=15)):
+            saved = replies.create_rule(replies.RuleDraft(keyword="状态", text="正在运行。"))
+        with (patch.object(replies, "installed_kokoro", return_value=None),
+              patch.object(replies, "synthesis_revision", return_value=12),
+              patch.object(replies, "generate_wav") as generate):
+            self.assertEqual(replies.preview_audio(UUID(saved["id"]), UUID(saved["revision"])).body, PLAYBACK_AUDIO)
+            generate.assert_not_called()
 
     def test_saved_speed_applies_to_existing_wav_rules_and_new_synthesis(self):
         with patch.object(replies, "generate_wav", return_value=RAW_AUDIO):

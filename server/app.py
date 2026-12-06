@@ -31,10 +31,12 @@ from .vision_comparison import router as vision_comparison_router
 from .vision_camera import router as camera_router
 from .vision_profiles import recipe
 from .workspace import SHARED_SCENE, WorkspaceStore, workspace_router
+from .workstation_defaults import install_workstation_defaults
 
 ROOT = Path(__file__).resolve().parents[1]
 LINE = PROCESS["line"]
 recipe()  # Validate and freeze the configured U6 limits before accepting captures.
+install_workstation_defaults(ROOT)
 archive = OperationArchive(os.environ.get("IOT_OPERATION_DB", ROOT / "var/operations.sqlite3"))
 workcell = Workcell(os.environ.get("IOT_WORKCELL_MODE", ROOT / "var/workcell-mode.json"), archive)
 abb_collector = AbbCollectorManager(workcell, os.environ.get("IOT_ABB_COLLECTOR_CONFIG", ROOT / "var/abb-collector.json"))

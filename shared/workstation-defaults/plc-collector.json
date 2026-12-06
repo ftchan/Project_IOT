@@ -1,0 +1,10 @@
+{
+  "enabled": false,
+  "accessMode": "read-write",
+  "host": "192.168.2.1",
+  "port": 102,
+  "localTsap": "0100",
+  "remoteTsap": "0200",
+  "interval": 0.25,
+  "webInterval": 0.5
+}
