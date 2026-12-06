@@ -24,6 +24,7 @@ import "./assistant-drawer.css";
 
 const readbackKey = "iot.speech.readback";
 const autoSpeakKey = "iot.speech.auto-speak-answers";
+const wakeListeningKey = "iot.speech.wake-listening";
 const qualitySpeechKey = "iot.quality.speech";
 const noQualityAnnouncements: QualityAnnouncement[] = [];
 const noOperationAnnouncements: OperationAnnouncement[] = [];
@@ -363,6 +364,10 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
     try { return localStorage.getItem(autoSpeakKey) !== "false"; }
     catch { return true; }
   });
+  const [wakeListening, setWakeListening] = useState(() => {
+    try { return localStorage.getItem(wakeListeningKey) !== "false"; }
+    catch { return true; }
+  });
   const autoSpeakEnabled = useRef(autoSpeak);
   const lastNonZeroVolume = useRef(1.8);
   const [replyPlayback, setReplyPlayback] = useState(defaultPlayback);
@@ -400,7 +405,7 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
   const localSpeech = useLocalSpeech(
     ({ text, ...match }) => void send(text, "voice", match),
     {
-      autoStart: false,
+      autoStart: active && wakeListening,
       onWake: (_keyword, reply, interrupted) => {
         if (interrupted) {
           cancelAssistantRequests(requests.current);
@@ -1485,6 +1490,9 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
               <Button tone="plain" className="assistant-icon-button assistant-mic-button" data-listening={listening}
                 aria-label={listenAction} title={listenAction} disabled={speaking && !listening}
                 onClick={() => {
+                  const enabled = !listening;
+                  setWakeListening(enabled);
+                  try { localStorage.setItem(wakeListeningKey, String(enabled)); } catch { /* The setting still works in this session. */ }
                   if (listening) localSpeech.stop();
                   else {
                     playback.prepareOutput();

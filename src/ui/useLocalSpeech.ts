@@ -20,6 +20,10 @@ const initial = {
   wakeSeq: 0,
 };
 
+function isWorkstation() {
+  return ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
+}
+
 export type SpeechCommandHandler = (commandId: string) => string | Promise<string>;
 export type SpeechUtterance = { text: string } & SpeechMatch;
 type SpeechUtteranceHandler = (utterance: SpeechUtterance) => void;
@@ -58,7 +62,7 @@ export function useLocalSpeech(
 
   const start = useCallback(async () => {
     if (microphone.current) return;
-    if (!["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) {
+    if (!isWorkstation()) {
       setInput(current => ({ ...current, status: "error", message: "请通过工作站本机地址打开页面后使用麦克风。" }));
       return;
     }
@@ -84,8 +88,8 @@ export function useLocalSpeech(
         client.send(frame);
       }, fail);
       if (capture.signal.aborted) return;
-      const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-      client = new WebSocket(`${protocol}//${location.host}/ws/v1/speech?source=browser&rate=${rate}`);
+      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+      client = new WebSocket(`${protocol}//${window.location.host}/ws/v1/speech?source=browser&rate=${rate}`);
       socket.current = client;
     } catch (error) {
       fail(error instanceof Error ? error.message : "无法启动浏览器麦克风，请重试。");
@@ -183,7 +187,7 @@ export function useLocalSpeech(
   }, [release]);
 
   useEffect(() => {
-    if (!autoStart) return;
+    if (!autoStart || !isWorkstation()) return;
     const timer = window.setTimeout(() => start(), 120);
     return () => {
       window.clearTimeout(timer);
