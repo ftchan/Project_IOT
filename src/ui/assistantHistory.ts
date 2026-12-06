@@ -300,19 +300,20 @@ async function persistTurn(turn: AssistantTurn) {
     evidence: reply.evidence && { cycleId: reply.evidence.cycleId, at: reply.evidence.at },
     speech: speech && { text: speech.text, voice: speech.voice, systemRate: speech.systemRate, audioError: speech.audioError },
   };
+  const body = JSON.stringify({
+    conversationId: turn.conversationId,
+    sentAt: turn.sentAt,
+    text: turn.text,
+    source: turn.source,
+    reply: savedReply,
+    inspectionRef: turn.inspectionRef,
+  });
   try {
     const response = await fetch(historyApi + "/" + encodeURIComponent(turn.id), {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        conversationId: turn.conversationId,
-        sentAt: turn.sentAt,
-        text: turn.text,
-        source: turn.source,
-        reply: savedReply,
-        inspectionRef: turn.inspectionRef,
-      }),
-      keepalive: true,
+      body,
+      keepalive: new TextEncoder().encode(body).byteLength <= 64 * 1024,
     });
     if (response.status === 410 || (response.status === 409 && turn.source === "inspection")) {
       if (pendingWrites.get(turn.id) === turn) pendingWrites.delete(turn.id);

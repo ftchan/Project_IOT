@@ -606,10 +606,13 @@ class Workcell:
     def live_access(self):
         with self.lock:
             enabled = not self.io_debug_enabled
+            now = time.monotonic()
+            production_run = self._current_production_run(now)
             return {
                 "enabled": enabled,
                 "token": self._live_access_token if enabled else None,
-                "productionRun": self._current_production_run(time.monotonic()),
+                "productionRun": production_run,
+                "traceRecording": self._live_active(now),
             }
 
     @contextmanager

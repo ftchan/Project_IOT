@@ -10,7 +10,7 @@ import unittest
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
-from iot_program.collect_workcell import base_transform, run
+from iot_program.collect_workcell import base_transform, poll, run
 from server.operation import production_run_header
 
 
@@ -135,6 +135,20 @@ class CollectorTests(unittest.TestCase):
         matrix.write_text(json.dumps({"rotation": [[-1, 0, 0], [0, 1, 0], [0, 0, 1]], "translationM": [0, 0, 0]}))
         with self.assertRaisesRegex(ValueError, "右手"):
             base_transform(matrix)
+
+    def test_external_abb_collector_uses_faster_cadence_only_while_recording(self):
+        args = SimpleNamespace(device="abb", url="http://abb.example", once=False, interval=0.25)
+        active, idle = (json.dumps({"enabled": True, "token": "b" * 32, "traceRecording": recording})
+                        for recording in (True, False))
+        with patch("iot_program.collect_workcell.get", side_effect=[active, idle]), patch(
+            "iot_program.collect_workcell.abb_sample",
+        ), patch("iot_program.collect_workcell.post") as publish, patch(
+            "iot_program.collect_workcell.time.monotonic", return_value=100,
+        ), patch("iot_program.collect_workcell.time.sleep", side_effect=[None, KeyboardInterrupt]) as wait:
+            with self.assertRaises(KeyboardInterrupt):
+                poll(args, None, None, "http://localhost/live/", None, None)
+        self.assertEqual(publish.call_count, 2)
+        self.assertEqual([call.args[0] for call in wait.call_args_list], [0.05, 1.2])
 
     def test_debug_pauses_external_collectors_before_device_access(self):
         requests = []

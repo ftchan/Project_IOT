@@ -228,9 +228,9 @@ class OperationQueriesTest(TestCase):
         stamp = round(self.when.timestamp() * 1000)
         with self.archive.database() as db:
             db.executemany("""
-                INSERT INTO operation_trace(cycle_id, stage, elapsed, observed_ms, x_um, y_um, z_um)
-                VALUES (?, ?, ?, ?, ?, 0, 0)
-            """, [(cycle, stage, index / 5, stamp + index * 200, index * 100) for index, stage in enumerate(stages)])
+                INSERT INTO operation_trace(cycle_id, stage, elapsed, observed_ms, x_um, y_um, z_um, program, line)
+                VALUES (?, ?, ?, ?, ?, 0, 0, 'PCB', 42)
+            """, [(cycle, stage, index / 20, stamp + index * 50, index * 100) for index, stage in enumerate(stages)])
 
         ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
         config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="test-model"))
@@ -249,8 +249,12 @@ class OperationQueriesTest(TestCase):
         trajectory, = json.loads(payload)["localData"]
         self.assertIn("queriedRowCount", system)
         self.assertEqual({row["stage"]: row["sampleCount"] for row in trajectory["localTrajectorySummary"]}, points_by_stage)
-        self.assertEqual((trajectory["queriedRowCount"], trajectory["previewCount"], trajectory["truncated"]), (525, 16, False))
+        self.assertEqual((trajectory["queriedRowCount"], trajectory["sentPointCount"]), (525, 525))
+        self.assertFalse(trajectory["pointsTruncated"])
+        self.assertFalse(trajectory["truncated"])
         self.assertEqual({row["stage"] for row in trajectory["rows"]}, set(points_by_stage))
+        self.assertEqual({row["line"] for row in trajectory["rows"]}, {42})
+        self.assertEqual({r["medianAdjacentIntervalMs"] for r in trajectory["localTrajectorySummary"]}, {50})
         self.assertEqual(events[-1]["result"]["sources"], [
             {"label": "机器人作业轨迹", "rowCount": 525, "truncated": False},
         ])
@@ -261,8 +265,37 @@ class OperationQueriesTest(TestCase):
         ) as upstream:
             ask(scoped)
         trajectory, = json.loads(upstream.call_args.args[2])["localData"]
-        self.assertEqual((trajectory["queriedRowCount"], trajectory["previewCount"], trajectory["truncated"]), (2, 2, True))
+        self.assertEqual((trajectory["queriedRowCount"], trajectory["sentPointCount"], trajectory["truncated"]), (2, 2, True))
+        self.assertFalse(trajectory["pointsTruncated"])
         self.assertEqual({row["stage"] for row in trajectory["rows"]}, {"dispense"})
+
+    def test_analyze_trajectory_points_uses_latest_cycle_and_bounds_upstream_points(self):
+        cycle = "LIVE-102"
+        stamp = round(self.when.timestamp() * 1000) + 10_000
+        with self.archive.database() as db:
+            db.execute("INSERT INTO operation_cycle_rollup VALUES (?, ?, ?)", (cycle, 60, stamp + 60_000))
+            db.executemany("""
+                INSERT INTO operation_trace(cycle_id, stage, elapsed, observed_ms, x_um, y_um, z_um)
+                VALUES (?, ?, ?, ?, ?, 0, 0)
+            """, [(cycle, "dispense" if index < 600 else "inspect", index / 20, stamp + index * 50, index)
+                  for index in range(1200)])
+
+        ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+        config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="test-model"))
+        with patch("server.operation_assistant.read_config", return_value=config), patch(
+            "server.operation_assistant.request_completion", return_value=('{"text":"已核对轨迹点。"}', "stop"),
+        ) as upstream:
+            ask(OperationQuestion(question="分析轨迹点"))
+
+        trajectory, = json.loads(upstream.call_args.args[2])["localData"]
+        self.assertEqual(trajectory["filters"]["cycleId"], cycle)
+        self.assertEqual((trajectory["queriedRowCount"], trajectory["sentPointCount"]), (1200, 1024))
+        self.assertTrue(trajectory["pointsTruncated"])
+        self.assertFalse(trajectory["truncated"])
+        times = [row["elapsedSeconds"] for row in trajectory["rows"]]
+        self.assertEqual(times, sorted(set(times)))
+        self.assertEqual((times[0], times[-1]), (0, 59.95))
+        self.assertTrue({29.95, 30}.issubset(times))
 
     def test_json_mode_retries_blank_then_parses_data_and_documents(self):
         data = [self.query("duration", stage=["dispense"])]
@@ -359,15 +392,76 @@ class OperationQueriesTest(TestCase):
         self.assertEqual("".join(event["text"] for event in events[:-1]), expected["text"])
         self.assertEqual(events[-1]["result"]["answer"], expected)
 
-    def test_truncated_stream_cannot_complete_a_partial_answer(self):
+    def test_truncated_stream_preserves_preview_as_incomplete_analysis(self):
         settings = AISettings(apiUrl="https://api.deepseek.com", model="test-model")
         with patch("server.operation_assistant.stream_completion",
                    return_value=iter([('{"text":"部分正文', None), ("", "length")])) as request:
             events = stream_operation_answer(settings, "作业时长", [], "", [], None)
             self.assertEqual(json.loads(next(events)[5:])["text"], "部分正文")
-            with self.assertRaises(HTTPException):
-                next(events)
+            final = json.loads(next(events)[5:])
+            self.assertEqual(final["type"], "complete")
+            self.assertEqual(final["result"]["answer"]["title"], "作业分析（未完成）")
+            self.assertEqual(final["result"]["answer"]["text"], "部分正文")
+            self.assertEqual(final["result"]["answer"]["notes"], ["AI 回复达到输出上限。"])
+            self.assertEqual(list(events), [])
             request.assert_called_once()
+
+    def test_operation_route_retains_streamed_analysis_when_upstream_fails(self):
+        ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+        config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="test-model"))
+        question = OperationQuestion(question="分析 LIVE-101 的作业轨迹和程序，告诉我怎么优化")
+
+        async def collect(response):
+            return [json.loads(event[5:]) async for event in response.body_iterator]
+
+        text = "建议先复核点胶段的停留和 RAPID 行号。"
+        long_text = text * 38 + "完成复核后，再比较两轮作业。"
+        complete = json.dumps({"text": text, "title": "轨迹分析"}, ensure_ascii=False)
+        complete_long = json.dumps({"text": long_text, "title": "轨迹分析"}, ensure_ascii=False)
+        cases = (
+            (complete, "stop", "轨迹分析", text, []),
+            (complete_long, "stop", "轨迹分析", long_text, []),
+            (complete_long[:-1] + ',"facts":[', "length", "作业分析", long_text, ["附加明细未完整返回，已保留分析正文。"]),
+            ('{"text":"' + long_text, None, "作业分析（未完成）", long_text, ["AI 接口响应超时，请稍后重试。"]),
+        )
+        for content, finish, title, expected_text, notes in cases:
+            with self.subTest(title=title, finish=finish):
+                def stream(*args, **kwargs):
+                    yield content, finish
+                    raise HTTPException(504, "AI 接口响应超时，请稍后重试。")
+
+                with patch("server.operation_assistant.read_config", return_value=config), patch(
+                    "server.operation_assistant.stream_completion", side_effect=stream,
+                ) as upstream:
+                    events = asyncio.run(collect(ask(question, stream=True)))
+                final = events[-1]["result"]
+                self.assertNotIn("local", final)
+                self.assertEqual(final["answer"]["title"], title)
+                self.assertEqual(final["answer"]["text"], expected_text)
+                self.assertEqual(final["answer"]["notes"], notes)
+                self.assertEqual("".join(event["text"] for event in events[:-1]), final["answer"]["text"])
+                upstream.assert_called_once()
+
+        with patch("server.operation_assistant.read_config", return_value=config), patch(
+            "server.operation_assistant.stream_completion", side_effect=HTTPException(504, "AI 接口响应超时，请稍后重试。"),
+        ):
+            events = asyncio.run(collect(ask(question, stream=True)))
+        self.assertEqual(len(events), 1)
+        final = events[0]["result"]
+        self.assertTrue(final["local"])
+        self.assertEqual(final["answer"]["notes"][0], "AI 分析未完成。AI 接口响应超时，请稍后重试。")
+
+    def test_long_analysis_survives_a_follow_up_question(self):
+        text = "先查轨迹点。\n再查程序行。" * 80 + "\n优化后复核拍照位。"
+        original = "分析 LIVE-101 的作业轨迹和程序，告诉我怎么优化"
+        question = OperationQuestion(question="那拍照工序呢？", history=[{"question": original, "answer": text}])
+        settings = AISettings(apiUrl="https://api.deepseek.com", model="test-model")
+        answer = {"title": "拍照工序分析", "text": text, "facts": [], "notes": []}
+        with patch("server.operation_assistant.request_completion", return_value=(json.dumps(answer), "stop")) as upstream:
+            result = structured_answer(settings, question.question, [], history=question.history)
+
+        self.assertEqual(result, answer)
+        self.assertEqual(json.loads(upstream.call_args.args[2])["history"], [{"question": original, "answer": text}])
 
     def test_generated_record_reply_omits_ids_from_all_fields_and_streamed_speech(self):
         settings = AISettings(apiUrl="https://api.deepseek.com", model="test-model")

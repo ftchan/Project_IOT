@@ -307,10 +307,12 @@ function AssistantContextUsage({ usage, configuredLimit }: { usage?: TokenUsage 
 }
 
 export function MonitorAssistant({ active, visible = true, frame, workcell = null, qualityAnnouncements = noQualityAnnouncements,
-  operationAnnouncements = noOperationAnnouncements, onEvidence, onCommand, answerQuestion }: {
+  operationAnnouncements = noOperationAnnouncements, contextCycleId, contextStage, onEvidence, onCommand, answerQuestion }: {
   active: boolean;
   visible?: boolean;
   frame: Frame | null;
+  contextCycleId?: string;
+  contextStage?: string;
   workcell?: WorkcellStatus | null;
   qualityAnnouncements?: QualityAnnouncement[];
   operationAnnouncements?: OperationAnnouncement[];
@@ -443,7 +445,7 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
       const speech = reply.speech;
       const text = speech?.text ?? [reply.title, reply.text].filter(Boolean).join("。");
       if (settings.engine === "system") playback.enqueueSystem(text, settings.speed);
-      else void playback.play(text, speech?.voice);
+      else playback.enqueue(text, speech?.voice);
     } catch (error) {
       if (!request.signal.aborted) setReplyReplayProblem(error instanceof Error && error.name !== "TimeoutError"
         ? error.message : "无法读取语音播报设置，请重试。");
@@ -946,12 +948,11 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
           confirmation = await onCommand(commandId);
         }
       }
-      const contextStage = answerQuestion ? STEPS.find(step => step.id === frame?.stage)?.id : undefined;
       const history = getAssistantHistory().turns.flatMap(turn => turn.reply?.ai
         ? [{ question: turn.text, answer: turn.reply.speech?.text ?? turn.reply.text, structured: turn.reply.ai.structured }]
         : []).slice(-4);
       const operation = (!replyRule || localOnly) && (analyze || !commandId)
-        ? await askOperationData(effectiveText, { contextCycleId: frame?.cycleId || undefined, contextStage, history }, signal,
+        ? await askOperationData(effectiveText, { contextCycleId: (contextCycleId ?? frame?.cycleId) || undefined, contextStage, history }, signal,
           { engine, onDelta, voice: playback.voice?.id, localOnly })
         : null;
       signal.throwIfAborted();

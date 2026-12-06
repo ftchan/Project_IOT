@@ -23,6 +23,7 @@ from server.operation import (
 from server.operation_archive import OperationArchive
 from server.operation_queries import StageEdge
 from server.plc_collector import PlcCollectorManager, WebPlcSampler
+from server.quality_announcement import inspection_trace
 from server.speech_reply_config import AISettings, Configuration
 from server.vision import COATED_CAPACITOR_REFERENCE, MAX_EDGE, SAMPLES, image_from_bytes, locate, recipe, resized
 from server.vision_api import (
@@ -228,6 +229,26 @@ class QualityTraceTests(unittest.TestCase):
         self.assertTrue(manual["imageUrl"].endswith("/2/image"))
         self.assertTrue(manual["annotationUrl"].endswith("/2/overlay?combined=true"))
         self.assertEqual(manual["analysisSource"], "deepseek")
+
+    def test_inspection_trace_keeps_statistics_and_stage_boundaries_at_higher_density(self):
+        start_ms = 1_800_000_000_000
+        stamp = datetime.fromtimestamp((start_ms + 19_950) / 1000, timezone.utc)
+        rows = [("A", "dispense" if index < 350 else "inspect", index / 20, start_ms + index * 50, index)
+                for index in range(401)]
+        rows += [("B", "dispense", 0, start_ms, 0), ("A", "infeed", 0, start_ms - 1, 0)]
+        with self.archive.database() as db:
+            db.executemany("""
+                INSERT INTO operation_trace(cycle_id, stage, elapsed, observed_ms, x_um, y_um, z_um, line)
+                VALUES (?, ?, ?, ?, ?, 0, 0, 10)
+            """, rows)
+
+        trace = inspection_trace(self.archive, "A", start_ms, stamp.isoformat())
+        self.assertEqual((trace["sampleCount"], trace["sentPointCount"], trace["pointsTruncated"]), (400, 256, True))
+        self.assertEqual({stage["stage"]: stage["sampleCount"] for stage in trace["stages"]},
+                         {"dispense": 350, "inspect": 50})
+        times = [point["elapsedSeconds"] for point in trace["points"]]
+        self.assertEqual((times[0], times[-1]), (0, 19.95))
+        self.assertTrue({17.45, 17.5}.issubset(times))
 
     def test_manual_plc_capture_uses_the_shared_announcement_and_archives_the_stop(self):
         asyncio.run(upload_preset_photo(self.camera_request(self.good), "ok"))

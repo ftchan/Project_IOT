@@ -205,7 +205,8 @@ class RehearsalTests(unittest.TestCase):
             ordinal = ask(OperationQuestion(question="第一轮工件的点胶耗时", contextCycleId="B21"))
             self.assertIn("实际工件编号", ordinal["answer"]["text"])
             remote.assert_not_called()
-            self.assertEqual(ask(question)["answer"], local["answer"])
+            self.assertEqual(ask(question)["answer"],
+                             {**local["answer"], "notes": ["AI 分析未完成。超时", *local["answer"]["notes"]]})
             remote.assert_called_once()
         self.plc("B21", "inspect", 24)
         self.assertEqual(read_operation(self.archive, self.cell, "plc", OperationQuery(cycleId="B21", address="M10.4"))["rows"][-1]["io"],

@@ -42,7 +42,7 @@ class SourceSummary(HistoryModel):
 
 
 class SavedSpeech(HistoryModel):
-    text: str = Field(max_length=4000)
+    text: str
     voice: str | None = Field(default=None, max_length=3)
     audioError: str | None = Field(default=None, max_length=240)
     systemRate: SpeechSpeed | None = None
@@ -61,7 +61,7 @@ class AIReply(HistoryModel):
 
 
 class SavedReply(HistoryModel):
-    text: str = Field(max_length=4000)
+    text: str
     title: str | None = Field(default=None, max_length=160)
     error: bool | None = None
     evidence: Evidence | None = None

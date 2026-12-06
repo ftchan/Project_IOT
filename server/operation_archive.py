@@ -14,7 +14,7 @@ _schema_lock = Lock()
 _logger = logging.getLogger(__name__)
 _pending_limit = 8192
 _abb_sample_period = 0.08
-_trace_spacing_um = 100
+_trace_sample_period = 0.04  # Keep the 50 ms polling cadence despite scheduling jitter.
 _plc_edges = tuple(point["address"] for point in WORKCELL_IO["points"] if "." in point["address"])
 _gantry_positions = ("VD702", "VD802")
 _robot_edges = ("DO10_3", "DO10_4")
@@ -237,14 +237,11 @@ class OperationArchive:
         if (active and device == "abb" and getattr(observation, "tcpValid", None) is not False
                 and all(abs(coordinate) < 100 for coordinate in observation.tcpM)):
             xyz = tuple(round(value * 1_000_000) for value in observation.tcpM)
-            last = self._last_trace
-            dt = monotonic - last[0] if last else 0
-            if not last or (dt >= _abb_sample_period and (dt >= .5 or
-                    sum((a - b) ** 2 for a, b in zip(xyz, last[1])) >= _trace_spacing_um ** 2)):
+            if self._last_trace is None or monotonic - self._last_trace >= _trace_sample_period:
                 writes.append(("""INSERT INTO operation_trace(cycle_id,stage,elapsed,observed_ms,x_um,y_um,z_um,program,line)
                                    VALUES (?,?,?,?,?,?,?,?,?)""",
                                (*active, elapsed, milliseconds, *xyz, observation.program or None, observation.line)))
-                self._last_trace = monotonic, xyz
+                self._last_trace = monotonic
         previous = self.last.get(device)
         io = observation.io or {}
         was_recorded = previous and previous[0][:2] == (plc.cycleId, plc.stage) and previous[0][2]

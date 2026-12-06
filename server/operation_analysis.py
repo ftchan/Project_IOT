@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from math import dist
 import re
+from statistics import median
 
 
 ANALYSES = {
@@ -55,26 +56,57 @@ def analysis_intents(question):
 
 def trajectory_summary(rows):
     groups = defaultdict(list)
+    previous_stages = {}
     for row in rows:
-        groups[row["cycleId"], row["stage"]].append(row)
+        cycle, stage = row["cycleId"], row["stage"]
+        groups[cycle, stage].append((row, previous_stages.get(cycle) == stage))
+        previous_stages[cycle] = stage
     results = []
     for (cycle, stage), samples in groups.items():
-        steps, gaps = [], 0
-        for previous, current in zip(samples, samples[1:]):
-            interval = (datetime.fromisoformat(current["observedAt"]) - datetime.fromisoformat(previous["observedAt"])).total_seconds()
-            if not 0 < interval <= 1:
-                gaps += 1
-                continue
-            steps.append(dist(previous["tcpM"], current["tcpM"]))
+        intervals, steps = [], []
+        for (previous, _), (current, same_visit) in zip(samples, samples[1:]):
+            interval = (datetime.fromisoformat(current["observedAt"]) -
+                        datetime.fromisoformat(previous["observedAt"])).total_seconds()
+            if same_visit and 0 < interval <= 1:
+                intervals.append(interval)
+                steps.append((dist(previous["tcpM"], current["tcpM"]), current))
+        largest, endpoint = max(steps, key=lambda step: step[0]) if steps else (None, None)
+        axes = list(zip(*(row["tcpM"] for row, _ in samples)))
         results.append({
             "cycleId": cycle, "stage": stage, "sampleCount": len(samples),
-            "firstElapsedSeconds": samples[0]["elapsedSeconds"], "lastElapsedSeconds": samples[-1]["elapsedSeconds"],
-            "adjacentPairsWithinOneSecond": len(steps), "excludedPairs": gaps,
-            "pairsMovedAtMostPointOneMm": sum(step <= 0.0001 for step in steps),
-            "sumAdjacentDistanceM": round(sum(steps), 5) if steps else None,
-            "maxAdjacentDistanceM": round(max(steps), 5) if steps else None,
+            "firstElapsedSeconds": samples[0][0]["elapsedSeconds"], "lastElapsedSeconds": samples[-1][0]["elapsedSeconds"],
+            "tcpMinM": [min(axis) for axis in axes], "tcpMaxM": [max(axis) for axis in axes],
+            "adjacentPairsWithinOneSecond": len(steps), "excludedPairs": len(samples) - 1 - len(steps),
+            "medianAdjacentIntervalMs": round(median(intervals) * 1000, 1) if intervals else None,
+            "pairsMovedAtMostPointOneMm": sum(distance <= 0.0001 for distance, _ in steps),
+            "sumAdjacentDistanceM": round(sum(distance for distance, _ in steps), 6) if steps else None,
+            "maxAdjacentDistanceM": round(largest, 6) if endpoint else None,
+            "maxAdjacentStepEnd": {key: endpoint.get(key) for key in ("elapsedSeconds", "tcpM", "program", "line")}
+            if endpoint else None,
         })
     return results[-16:]
+
+
+def select_trajectory_points(rows, limit):
+    """Keep measured points at stage boundaries and spread the rest across the recording."""
+    if len(rows) <= limit:
+        return rows
+
+    def evenly(indices, count):
+        if count <= 1:
+            return indices[len(indices) // 2:len(indices) // 2 + count]
+        return [indices[round(i * (len(indices) - 1) / (count - 1))] for i in range(count)]
+
+    boundaries = {0, len(rows) - 1}
+    for index, (previous, current) in enumerate(zip(rows, rows[1:]), 1):
+        if previous["cycleId"] != current["cycleId"] or previous["stage"] != current["stage"]:
+            boundaries.update((index - 1, index))
+    if len(boundaries) >= limit:
+        selected = evenly(sorted(boundaries), limit)
+    else:
+        remaining = [index for index in range(len(rows)) if index not in boundaries]
+        selected = sorted([*boundaries, *evenly(remaining, limit - len(boundaries))])
+    return [rows[index] for index in selected]
 
 
 def quality_summary(rows):

@@ -43,7 +43,7 @@ RWS_TIMEOUT = 2.2
 MAX_RWS_BYTES = 2 * 1024 * 1024
 MIN_MOTION_INTERVAL = 0.4
 IDLE_MOTION_INTERVAL = 1.2
-TRACE_MOTION_INTERVAL = 0.125
+TRACE_MOTION_INTERVAL = 0.05
 
 
 class AbbCollectorConfig(BaseModel):
@@ -699,7 +699,7 @@ class AbbCollectorManager:
                 recording = self.workcell.trace_recording_active()
                 interval = (TRACE_MOTION_INTERVAL if recording else
                             max(float(cfg.interval), MIN_MOTION_INTERVAL if motion_active else IDLE_MOTION_INTERVAL))
-                self._wake.wait(max(.04 if recording else .10, interval - (time.monotonic() - started)))
+                self._wake.wait(max(.01 if recording else .10, interval - (time.monotonic() - started)))
                 continue
             except HTTPError as err:
                 detail = f"机器人 RWS 认证或接口错误（HTTP {err.code}）"

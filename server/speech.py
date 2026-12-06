@@ -181,6 +181,8 @@ def _fuzzy_keyword_match(text_norm: str) -> str | None:
         return None
     if any(word in text_norm for word in _QUERY_BLOCK_WORDS):
         return None
+    if re.search(r"分析|优化", text_norm) and re.search(r"轨迹|点云", text_norm):
+        return None
 
     # 1. Exact/substring keyword match (longest target keyword wins)
     best: tuple[int, str] | None = None

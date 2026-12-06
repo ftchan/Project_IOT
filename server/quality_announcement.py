@@ -10,7 +10,7 @@ from uuid import NAMESPACE_URL, uuid5
 from fastapi import HTTPException
 
 from .assistant_reply_format import FORMAT_INSTRUCTION, format_assistant_reply
-from .operation_analysis import trajectory_summary
+from .operation_analysis import select_trajectory_points, trajectory_summary
 from .operation_archive import utc_stamp
 from .speech_replies import request_completion
 from .speech_reply_config import read_config, store_lock
@@ -110,7 +110,7 @@ def inspection_trace(archive, cycle_id, start_ms, captured_at):
             rows = db.execute("""
                 SELECT stage, elapsed, observed_ms, x_um, y_um, z_um, line FROM operation_trace
                 WHERE cycle_id = ? AND observed_ms >= ? AND observed_ms <= ?
-                ORDER BY observed_ms DESC, id DESC LIMIT 301
+                ORDER BY observed_ms, id
             """, (cycle_id, start_ms, recorded_ms)).fetchall()
     except (ArchiveError, OSError):
         return None
@@ -119,19 +119,16 @@ def inspection_trace(archive, cycle_id, start_ms, captured_at):
         "observedAt": utc_stamp(row["observed_ms"]),
         "tcpM": [row[axis] / 1_000_000 for axis in ("x_um", "y_um", "z_um")],
         "line": row["line"],
-    } for row in reversed(rows[:300])]
+    } for row in rows]
     if not points:
         return None
     summaries = trajectory_summary(points)
     for stage in summaries:
         del stage["cycleId"]
-    # Preserve the complete recent window for local statistics and send representative TCP positions.
-    stride = max(1, (len(points) + 35) // 36)
-    selected = points[::stride]
-    if selected[-1] is not points[-1]:
-        selected.append(points[-1])
-    return {"stages": summaries, "truncated": len(rows) > 300, "sampleCount": len(points),
-            "points": [{k: p[k] for k in ("stage", "elapsedSeconds", "tcpM", "line")} for p in selected]}
+    selected = select_trajectory_points(points, 256)
+    return {"stages": summaries, "sampleCount": len(points), "sentPointCount": len(selected),
+            "pointsTruncated": len(selected) < len(points),
+            "points": [{k: p[k] for k in ("stage", "elapsedSeconds", "observedAt", "tcpM", "line")} for p in selected]}
 
 
 def _suggestions(capture, trace):
@@ -151,7 +148,9 @@ def _suggestions(capture, trace):
         fields.extend(("robotFinding", "robotAdvice"))
         prompt += (
             "robotFinding 概括拍照前已采样的机器人作业结果，robotAdvice 给一个有依据的轨迹复核或优化建议，"
-            "各最多二十六字。稀疏采样时建议补采，不能推断运行故障、完整路径或整周期状态。"
+            "各最多二十六字。TCP 坐标单位为米，Y 向上。stages 基于拍照前查到的全部 sampleCount 个点，"
+            "pointsTruncated 为 true 时，points 是按工序保留边界的实测子集。"
+            "稀疏采样时建议补采，不能推断运行故障、完整路径或整周期状态。"
         )
     else:
         prompt += "只写质检建议，不提机器人、轨迹或设备运动。"

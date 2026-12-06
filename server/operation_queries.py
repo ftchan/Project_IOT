@@ -86,7 +86,7 @@ def sample_fields(resource, row, query):
     result = {"cycleId": row["cycle_id"], "stage": row["stage"],
               "observedAt": utc_stamp(row["observed_ms"]), "elapsedSeconds": row["elapsed"]}
     if resource == "trajectory":
-        return {**result, "tcpM": sample["tcpM"]}
+        return {**result, "tcpM": sample["tcpM"], "program": sample.get("program") or None, "line": sample.get("line")}
     if resource == "program":
         return {**result, **{key: sample.get(key) or None for key in ("program", "line", "statement")}}
     if resource == "robot":
@@ -210,6 +210,8 @@ def read_operation(archive, workcell, resource, scope, *, full_trajectory=False)
             "cycleId": frame["cycleId"] if frame else None, "stage": frame["stage"] if frame else None,
             **{key: status[key] for key in ("plc", "abb", "liveReady", "liveRunning", "ioDebugEnabled", "missingPoints", "unlinkedStage")},
         }]}
+    if resource != "quality" and not (query.cycleId or query.start or query.end):
+        query = query.model_copy(update={"cycleId": archive.latest_cycle()})
     # A complete trajectory is only needed for a single known cycle.
     full_trajectory = full_trajectory and resource == "trajectory" and query.cycleId is not None
     if resource == "quality":
@@ -220,8 +222,6 @@ def read_operation(archive, workcell, resource, scope, *, full_trajectory=False)
         else:
             rows = quality_rows(query)
     else:
-        if not (query.cycleId or query.start or query.end):
-            query = query.model_copy(update={"cycleId": archive.latest_cycle()})
         device = "plc" if resource in {"plc", "duration"} else "abb"
         where, values = filter_samples(device, query)
         if resource == "duration":
@@ -233,7 +233,7 @@ def read_operation(archive, workcell, resource, scope, *, full_trajectory=False)
             limit = -1 if full_trajectory else query.limit + 1
             with archive.database() as db:
                 trace = db.execute(f"""
-                    SELECT cycle_id, stage, observed_ms, elapsed, x_um, y_um, z_um FROM operation_trace
+                    SELECT cycle_id, stage, observed_ms, elapsed, x_um, y_um, z_um, program, line FROM operation_trace
                     WHERE {trace_where} ORDER BY observed_ms DESC, id DESC LIMIT ?
                 """, [*trace_values, limit]).fetchall()
                 if trace:
@@ -241,6 +241,7 @@ def read_operation(archive, workcell, resource, scope, *, full_trajectory=False)
                         "cycleId": row["cycle_id"], "stage": row["stage"],
                         "observedAt": utc_stamp(row["observed_ms"]), "elapsedSeconds": row["elapsed"],
                         "tcpM": [row[key] / 1_000_000 for key in ("x_um", "y_um", "z_um")],
+                        "program": row["program"], "line": row["line"],
                     } for row in trace]
                 else:
                     raw = db.execute(f"""

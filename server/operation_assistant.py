@@ -13,7 +13,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from .assistant_reply_format import FORMAT_INSTRUCTION, format_assistant_reply
 from .local_access import require_local
 from .operation import PROCESS
-from .operation_analysis import ANALYSES, analysis_intents, integration_summary, quality_summary, trajectory_summary
+from .operation_analysis import (
+    ANALYSES, analysis_intents, integration_summary, quality_summary, select_trajectory_points, trajectory_summary,
+)
 from .operation_queries import BASE, RESOURCES, OperationQuery, Resource, Stage, read_operation, source_summary
 from .reply_audio import ReplyAudio
 from .speech_correction import correct_speech_text
@@ -41,7 +43,7 @@ FOLLOW_UP = re.compile(r"^(?:那|同一|上一|刚才|该工序|这个工件|换
 FOLLOW_UP_SCOPE = re.compile(r"(?:工序|工件|累计|时长|结果|状态|数据|记录|轨迹|报告|原因|今天|昨天|前天|最近|\d+[秒分小时])")
 WORKCELL_TERMS = re.compile(
     r"产线|生产|工件|作业|工序|设备|传送带|进料|点胶|涂胶|质检|质控|品控|红胶|胶路|胶宽|断胶|漏胶|良率|"
-    r"龙门|滑台|固化|六轴|关节|机器人|红外|点位|位地址|"
+    r"龙门|滑台|固化|六轴|关节|机器人|红外|点位|位地址|轨迹|点云|"
     r"(?<![A-Za-z0-9])(?:j\s*[1-6]|plc|abb|rapid|tcp|uv|i/o|infeed|dispense|gantry)(?![A-Za-z0-9])",
     re.I,
 )
@@ -108,7 +110,7 @@ class ConversationTurn(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     question: str = Field(min_length=1, max_length=2000)
-    answer: str = Field(min_length=1, max_length=600)
+    answer: str = Field(min_length=1)
     structured: bool = True
 
 
@@ -135,7 +137,7 @@ class OperationAnswer(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
 
     title: str = Field(min_length=1, max_length=80)
-    text: str = Field(min_length=1, max_length=500)
+    text: str = Field(min_length=1)
     facts: list[Fact] = Field(default_factory=list, max_length=12)
     notes: list[Annotated[str, Field(min_length=1, max_length=240)]] = Field(default_factory=list, max_length=6)
 
@@ -309,11 +311,9 @@ def ai_input(data, question):
     rows = data["rows"]
     preview_limit = 16
     if data["resource"] == "trajectory":
-        preview = rows
-        if len(rows) > preview_limit:
-            step = (len(rows) - 1) / (preview_limit - 1)
-            preview = [rows[round(index * step)] for index in range(preview_limit)]
-        return {**data, "rows": preview, "queriedRowCount": len(rows), "previewCount": len(preview)}
+        points = select_trajectory_points(rows, 1024)
+        return {**data, "rows": points, "queriedRowCount": len(rows), "sentPointCount": len(points),
+                "pointsTruncated": len(points) < len(rows)}
     if len(rows) > preview_limit:
         chronological = data["resource"] in {"program", "robot", "plc"}
         preview = rows[-preview_limit:] if chronological else rows[:preview_limit]
@@ -340,7 +340,7 @@ def operation_messages(question, data, instruction, *, intents=(), history=()):
 measuredDurationSeconds 来自配对的 PLC 开始与结束事件，才可作为实测工序耗时。为空时说明未取得完整起止事件。observedSpanSeconds 仅代表工序首末采样跨度。所有 observedAt、firstObservedAt、lastObservedAt 都是工作站收数时间，不可用它们推算工序耗时。拍照质检原先需要复核的情况计为 NG，具体原因以质检记录为准。
 仅返回一个 json 对象，先输出 text 正文，再输出 title、facts、notes。facts 的每项 label 和 value 均为字符串，notes 每项为字符串。
 示例：{"text":"PLC 最新累计时长为 18 秒。","title":"作业时长","facts":[{"label":"累计时长","value":"18 秒"}],"notes":[]}
-正文最多 500 字，先用简短中文交代关键结论，再用短句说明必要依据，必要时用空行分段。正文供网页显示和播报。
+正文先用简短中文交代关键结论，再按问题展开依据和建议，必要时用空行分段。正文供网页显示和播报。
 facts 每项只写一个字段或点位，值保留点位标识和测量值。采样时刻保留日期和时区，写到整秒。
 工序和设备状态使用易懂的中文。notes 只补充数据缺失、口径或截断，正文已经说明的内容不要重复。
 不要在任何字段输出接口地址、URL 或链接。
@@ -351,9 +351,12 @@ facts 每项只写一个字段或点位，值保留点位标识和测量值。�
     glossary = {"resources": descriptions, "stages": stages, "timeFilters": filters}
     system += "\n本机数据说明：" + json.dumps(glossary, ensure_ascii=False, separators=(",", ":"))
     if "trajectory" in descriptions:
-        system += ("\n轨迹条目的 rows 是坐标预览，previewCount 是预览点数。queriedRowCount 是本机查到的点数，"
-                   "localTrajectorySummary 按工序统计这些点。truncated 为 false 时，queriedRowCount 是查询范围内的轨迹点总数。"
-                   "truncated 为 true 时，只能报告已查询的点数。")
+        system += ("\n轨迹 rows 按收数时间排列。每个点含工序、累计秒数、实测 TCP 坐标（m，Y 向上）及可用的 RAPID 程序指针。"
+                   "用坐标序列和 localTrajectorySummary 定位待复核的停留、转折或异常位移。程序指针是采样时可用的上报值。"
+                   "queriedRowCount 是本机查到的点数，localTrajectorySummary 基于这些点。truncated 表示本机查询达到行数上限。"
+                   "sentPointCount 是模型收到的点数。pointsTruncated 为 true 时，模型收到的是跨工序选取的实测子集，"
+                   "应使用本机统计描述原始点的间隔及位移。工序切换或采样间隔超过 1 秒处不连接。"
+                   "收数时间受通信延迟影响，不能据此推断物理速度、实际停机或程序重复执行。")
     if intents:
         system += "\n本次分析要求：\n" + "\n".join(ANALYSES[intent][2] for intent in intents)
     if instruction:
@@ -384,10 +387,18 @@ def clean_operation_reply(text, *, partial=False, known_ids=()):
 
 
 def parse_operation_answer(content, finish, *, known_ids=()):
-    if finish in {"length", "content_filter"} or not isinstance(content, str) or not content.strip():
+    if finish == "content_filter" or not isinstance(content, str) or not content.strip():
         raise ValueError("Missing or incomplete JSON")
-    answer = OperationAnswer.model_validate_json(content)
-    text = clean_operation_reply(answer.text, known_ids=known_ids)[:500]
+    try:
+        answer = OperationAnswer.model_validate_json(content)
+    except ValidationError:
+        # The top-level text string can finish before the rest of the JSON object.
+        raw_text = operation_text_prefix(content, complete=True)
+        text = clean_operation_reply(raw_text, known_ids=known_ids)
+        if not text:
+            raise
+        return {"title": "作业分析", "text": text, "facts": [], "notes": ["附加明细未完整返回，已保留分析正文。"]}
+    text = clean_operation_reply(answer.text, known_ids=known_ids)
     if not text:
         raise ValueError("Empty reply after removing addresses")
     facts = []
@@ -436,8 +447,8 @@ def first_nonspace(text, index):
     return index
 
 
-def operation_text_prefix(content):
-    """Read complete characters of the top-level text field while JSON is still arriving."""
+def operation_text_prefix(content, *, complete=False):
+    """Read the top-level text field, optionally requiring its closing quote."""
     index = first_nonspace(content, 0)
     if content[index:index + 1] != "{":
         return ""
@@ -450,11 +461,13 @@ def operation_text_prefix(content):
                 return ""
             index = first_nonspace(content, index + 1)
             if key == "text":
-                match = JSON_STRING_PREFIX.match(content, index)
-                if not match:
+                if complete:
+                    value, _ = JSON_DECODER.raw_decode(content, index)
+                elif match := JSON_STRING_PREFIX.match(content, index):
+                    value = json.loads(match.group() + '"')
+                else:
                     return ""
-                value = json.loads(match.group() + '"')
-                return value.encode("utf-8", errors="ignore").decode("utf-8").lstrip()[:500]
+                return value.encode("utf-8", errors="ignore").decode("utf-8").lstrip() if isinstance(value, str) else ""
             _, end = JSON_DECODER.raw_decode(content, index)
             index = first_nonspace(content, end)
             if content[index:index + 1] != ",":
@@ -469,37 +482,48 @@ def stream_operation_answer(settings, question, data, instruction, sources, voic
     for attempt in range(2):
         content, preview, finish = "", "", None
         usage = {}
-        for fragment, reason in stream_completion(
-            settings, system, user, usage=usage, max_tokens=1500 if not attempt else 2600, **JSON_OUTPUT,
-        ):
-            finish = reason or finish
-            content += fragment
-            if not fragment or finish == "content_filter":
-                continue
-            updated = clean_operation_reply(operation_text_prefix(content), partial=True, known_ids=known_ids)[:500]
-            if updated.startswith(preview) and len(updated) > len(preview):
-                if speech is None:
-                    yield reply_event("delta", text=updated[len(preview):])
-                else:
-                    speech.offer(updated)
-                preview = updated
+        stream_error = None
+        try:
+            for fragment, reason in stream_completion(
+                settings, system, user, usage=usage, max_tokens=1500 if not attempt else 2600, **JSON_OUTPUT,
+            ):
+                finish = reason or finish
+                content += fragment
+                if not fragment or finish == "content_filter":
+                    continue
+                updated = clean_operation_reply(operation_text_prefix(content), partial=True, known_ids=known_ids)
+                if updated.startswith(preview) and len(updated) > len(preview):
+                    if speech is None:
+                        yield reply_event("delta", text=updated[len(preview):])
+                    else:
+                        speech.offer(updated)
+                    preview = updated
+        except HTTPException as error:
+            if error.status_code < 500:
+                raise
+            stream_error = error
         try:
             answer = parse_operation_answer(content, finish, known_ids=known_ids)
-        except (ValueError, ValidationError):
-            if attempt or (speech is None and preview) or finish == "content_filter":
+        except ValueError:
+            if finish == "content_filter":
                 break
-        else:
-            text = answer["text"]
-            if speech is None and text.startswith(preview) and len(text) > len(preview):
-                yield reply_event("delta", text=text[len(preview):])
-            result = {"answer": answer, "sources": sources, "voice": voice}
-            if usage:
-                result["usage"] = usage
-            if speech is not None:
-                result.update(speech.finish(text))
-            yield reply_event("complete", result=result)
-            return
-    raise HTTPException(502, "DeepSeek 未返回可用的 JSON 作业回答，请重试。")
+            if preview and (speech is None or attempt):
+                note = ("AI 回复达到输出上限。" if finish == "length" else
+                        str(stream_error.detail) if stream_error else "AI 回复在正文结束前中断。")
+                answer = {"title": "作业分析（未完成）", "text": preview.rstrip(), "facts": [], "notes": [note]}
+            else:
+                continue
+        text = answer["text"]
+        if speech is None and text.startswith(preview) and len(text) > len(preview):
+            yield reply_event("delta", text=text[len(preview):])
+        result = {"answer": answer, "sources": sources, "voice": voice}
+        if usage:
+            result["usage"] = usage
+        if speech is not None:
+            result.update(speech.finish(text))
+        yield reply_event("complete", result=result)
+        return
+    raise stream_error or HTTPException(502, "DeepSeek 未返回可用的 JSON 作业回答，请重试。")
 
 
 def plain_result(text, voice, usage=None):
@@ -518,7 +542,7 @@ def stream_plain_answer(settings, question, instruction, voice, speech=None, *, 
     yield reply_event("complete", result=result)
 
 
-def local_record_answer(data, sources, query, *, omit_ids=False):
+def local_record_answer(data, sources, query, *, omit_ids=False, analysis_error=None):
     facts = []
     labels = {step["id"]: step["label"] for step in PROCESS["steps"]}
     for item in data:
@@ -578,8 +602,11 @@ def local_record_answer(data, sources, query, *, omit_ids=False):
         facts = [{key: without_job_ids(value) for key, value in fact.items()} for fact in facts]
     text = "。".join(f"{f['label']}，{f['value']}" for f in facts[:6]) or f"{scope}在所选范围内没有对应生产记录"
     facts = [{"label": fact["label"][:60], "value": fact["value"][:180]} for fact in facts[:12]]
-    return {"answer": {"title": "本机生产记录", "text": text[:499] + "。", "facts": facts,
-                       "notes": ["数据由本机作业库直接查询。"]}, "sources": sources, "voice": None, "local": True}
+    notes = ["数据由本机作业库直接查询。"]
+    if analysis_error:
+        notes.insert(0, f"AI 分析未完成。{analysis_error}")
+    return {"answer": {"title": "本机生产记录", "text": text[:499] + "。", "facts": facts, "notes": notes},
+            "sources": sources, "voice": None, "local": True}
 
 
 def resolve_recency_cycle(archive, question, context_cycle_id=None):
@@ -665,7 +692,7 @@ def assistant_router(archive, workcell):
             if resource == "quality" and scope.stage and (not explicit_stage or inspect_by_workpiece):
                 scope = scope.model_copy(update={"stage": []})
             if "limit" not in explicit_filters:
-                if resource == "trajectory" and "trajectoryOptimization" in intents:
+                if resource == "trajectory":
                     scope = scope.model_copy(update={"limit": 500})
                 elif resource == "quality" and ("quality" in intents or "integration" in intents):
                     scope = scope.model_copy(update={"limit": 100})
@@ -688,7 +715,7 @@ def assistant_router(archive, workcell):
                 except HTTPException as error:
                     if error.status_code < 500:
                         raise
-                    answer = local_record_answer(data, sources, query, omit_ids=True)
+                    answer = local_record_answer(data, sources, query, omit_ids=True, analysis_error=error.detail)
                     if speech is not None:
                         answer.update(speech.finish(answer["answer"]["text"]))
                     yield reply_event("complete", result=answer)
@@ -699,7 +726,7 @@ def assistant_router(archive, workcell):
         except HTTPException as error:
             if error.status_code < 500:
                 raise
-            return local_record_answer(data, sources, query, omit_ids=True)
+            return local_record_answer(data, sources, query, omit_ids=True, analysis_error=error.detail)
         result = {"answer": answer, "sources": sources, "voice": None}
         if usage:
             result["usage"] = usage

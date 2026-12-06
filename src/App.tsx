@@ -727,6 +727,8 @@ export function App() {
             active={!monitorLoading || hasMonitorVoice}
             visible={!monitorLoading}
             frame={route === "replay" ? sectionFrame : frame}
+            contextCycleId={route === "replay" ? displayedTraceId ?? undefined : undefined}
+            contextStage={route === "replay" && !viewingPointCloud ? stageName : undefined}
             workcell={workcell}
             qualityAnnouncements={qualityAnnouncements}
             operationAnnouncements={announcements}

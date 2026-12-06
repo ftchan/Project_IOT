@@ -26,9 +26,9 @@ class LiveRecordingTests(unittest.TestCase):
         self.addCleanup(monotonic.stop)
         self.addCleanup(wall_clock.stop)
 
-    def robot(self, x, *, valid=True, state=None):
-        self.now.return_value += .2
-        self.wall.return_value += .2
+    def robot(self, x, *, valid=True, state=None, interval=.2):
+        self.now.return_value += interval
+        self.wall.return_value += interval
         self.cell.observe("abb", AbbObservation(running=False, joints=[0] * 6, tcpM=[x, .8, .3], tcpValid=valid, goShuchu=state))
 
     def plc(self, **io):
@@ -45,3 +45,17 @@ class LiveRecordingTests(unittest.TestCase):
         self.assertEqual(state["liveCycleId"], f"LIVE-{round(self.wall.return_value * 1000)}-197001010808")
         observed = read_cycle(self.archive, state["liveCycleId"], include_trace=True)
         self.assertEqual([point["tcpM"][0] for point in observed["tracePoints"]], [.2])
+
+    def test_replay_keeps_measured_tcp_points_at_fifty_millisecond_intervals(self):
+        self.plc(**{"M0.0": 1, "I0.2": 0})
+        self.robot(.1)
+        self.assertFalse(self.cell.live_access()["traceRecording"])
+        self.plc(**{"M0.0": 1, "I0.2": 1})
+        self.robot(.2, state=1)
+        self.assertTrue(self.cell.live_access()["traceRecording"])
+        for x in (.2, .20002, .20004):
+            self.robot(x, state=1, interval=.05)
+        self.robot(0, valid=False, state=1, interval=.05)
+
+        observed = read_cycle(self.archive, self.cell.status()["liveCycleId"], include_trace=True)
+        self.assertEqual([point["tcpM"][0] for point in observed["tracePoints"]], [.2, .2, .20002, .20004])

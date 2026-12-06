@@ -72,11 +72,12 @@ class AssistantHistoryTest(TestCase):
             routes = history_router(OperationArchive(path)).routes
             first, second = uuid4(), uuid4()
             pending = SavedTurn(sentAt=1000, source="text", text="采样时间")
+            analysis = "最近一次采样已记录。\n" * 500 + "请复核最后几个采样点。"
             complete = SavedTurn.model_validate({
                 **pending.model_dump(), "reply": {
-                    "title": "结果", "text": "最近一次采样已记录。",
+                    "title": "结果", "text": analysis,
                     "facts": [{"label": "采样时间", "value": "2026-11-25T12:09:06.302+00:00"}],
-                    "speech": {"text": "最近一次采样已记录。", "systemRate": 1.5},
+                    "speech": {"text": analysis, "systemRate": 1.5},
                     "ai": {"structured": True, "usage": {"promptTokens": 260, "completionTokens": 42, "totalTokens": 302}},
                 },
             })

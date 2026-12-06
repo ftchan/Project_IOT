@@ -20,7 +20,10 @@ from xml.etree import ElementTree
 
 import numpy as np
 
-from server.abb_collector import IDLE_MOTION_INTERVAL, MIN_MOTION_INTERVAL, RwsPollingCache, default_base_transform, poll_abb_once
+from server.abb_collector import (
+    IDLE_MOTION_INTERVAL, MIN_MOTION_INTERVAL, TRACE_MOTION_INTERVAL, RwsPollingCache,
+    default_base_transform, poll_abb_once,
+)
 from server.operation import PlcObservation, PROCESS, production_run_header, sample_timeout
 from server.operation_queries import StageEdge
 from server.cycle_history import RoutingFeedback
@@ -183,6 +186,7 @@ def poll(args, client, workstation, base, transform, queue):
     previous_access = None
     while True:
         started = time.monotonic()
+        recording = False
         try:
             gate = json.loads(get(workstation, base + "access"))
             if not isinstance(gate, dict) or not isinstance(gate.get("enabled"), bool):
@@ -213,6 +217,7 @@ def poll(args, client, workstation, base, transform, queue):
                 if args.once and queue.flush(workstation, base, once=True):
                     raise ValueError("部分工序事件或分流反馈尚未确认，已保留待重试")
             else:
+                recording = gate.get("traceRecording") is True
                 observation = abb_sample(client, args, transform, cache)
                 if time.monotonic() - started > sample_timeout:
                     raise ValueError("本轮控制器读数耗时超过工作站时效阈值")
@@ -234,10 +239,13 @@ def poll(args, client, workstation, base, transform, queue):
             return
         interval = args.interval
         if cache:
-            interval = max(interval, MIN_MOTION_INTERVAL if cache.running else IDLE_MOTION_INTERVAL)
+            if recording:
+                interval = TRACE_MOTION_INTERVAL
+            else:
+                interval = max(interval, MIN_MOTION_INTERVAL if cache.running else IDLE_MOTION_INTERVAL)
             if failures:
                 interval = max(interval, min(30.0, 1.5 * 2 ** min(failures - 1, 5)))
-        time.sleep(max(0.05, interval - (time.monotonic() - started)))
+        time.sleep(max(0.01 if recording else 0.05, interval - (time.monotonic() - started)))
 
 
 def main():
