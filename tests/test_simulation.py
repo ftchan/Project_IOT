@@ -12,6 +12,17 @@ class WorkcellCycleTest(unittest.TestCase):
     def sample(self, seconds):
         return sim.frame(248, seconds)
 
+    def test_missing_camera_sample_runs_the_ng_branch(self):
+        number = 261
+        captured = sim.frame(number, self.times["inspection"])
+        shot, = captured["captures"]
+        self.assertEqual(shot["result"], "ng")
+        self.assertIsNone(shot["image"])
+        self.assertFalse(captured["plc"]["glueGap"])
+        self.assertTrue(captured["plc"]["io"][sim.VISION_SIGNALS["ng"]])
+        self.assertTrue(captured["plc"]["io"][sim.VISION_SIGNALS["done"]])
+        self.assertEqual(sim.summary(number)["destination"], "reject")
+
     def held_board(self, seconds):
         sample = self.sample(seconds)
         x, y, z = sample["abb"]["tcpM"]
@@ -20,14 +31,18 @@ class WorkcellCycleTest(unittest.TestCase):
         offset = sim.PROCESS["robotGripOffset"]
         return (x + offset * math.cos(heading), y - sim.PROCESS["robotGripDrop"], z - offset * math.sin(heading))
 
-    def test_infeed_stops_at_infrared_before_robot_grasps(self):
+    def test_each_board_starts_at_infeed_infrared_and_waits_for_pickup(self):
         t = self.times
-        self.assertLess(self.sample(1)["plc"]["infeedTravel"], self.sample(t["infrared"])["plc"]["infeedTravel"])
-        signal = self.sample(t["infrared"])
+        for number in (247, 248, 249):
+            for time in (0, 1, t["infrared"], t["robotAtPick"]):
+                plc = sim.frame(number, time)["plc"]
+                self.assertEqual(plc["infeedTravel"], 0)
+                self.assertTrue(plc["infrared"])
+                self.assertTrue(plc["io"]["I2.2"])
         grasp = self.sample(t["robotGrasp"])
-        self.assertTrue(signal["plc"]["infrared"])
         self.assertFalse(grasp["plc"]["infrared"])
-        self.assertEqual(signal["plc"]["infeedTravel"], grasp["plc"]["infeedTravel"])
+        self.assertFalse(grasp["plc"]["io"]["I2.2"])
+        self.assertEqual(grasp["plc"]["infeedTravel"], 0)
         self.assertEqual(grasp["abb"]["opening"], sim.PROCESS["robotClosedOpening"])
         self.assertLess(math.dist(self.held_board(t["robotGrasp"]), self.part["infrared"]), 0.0001)
         approach = self.sample(t["robotAtPick"])

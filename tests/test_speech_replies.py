@@ -38,7 +38,8 @@ class SpeechReplyTests(unittest.TestCase):
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                 self.end_headers()
                 self.wfile.write((b": " + b"keep-alive " * 7000 + b"\r\n\r\n") * 2)
-                for content, finish in [("第一", None), ("段。", None), ("", "stop")]:
+                fragments = [("实测用时 04:5", None), ("9:38.76，胶宽 0.35m", None), ("m", None), ("", "stop")]
+                for content, finish in fragments:
                     chunk = {"choices": [{"index": 0, "delta": {"content": content}, "finish_reason": finish}]}
                     self.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\r\n\r\n")
                 usage = {"choices": [], "usage": {"prompt_tokens": 25, "completion_tokens": 12, "total_tokens": 37}}
@@ -63,12 +64,12 @@ class SpeechReplyTests(unittest.TestCase):
                     response = replies.answer_rule(UUID(rule["id"]), body, stream=True, audio=False)
                     events = asyncio.run(collect(response))
                     generate.assert_not_called()
-                self.assertEqual(events, [
-                    {"type": "delta", "text": "第一"},
-                    {"type": "delta", "text": "段。"},
-                    {"type": "complete", "result": {"text": "第一段。", "voice": "58",
-                                                     "usage": {"promptTokens": 25, "completionTokens": 12, "totalTokens": 37}}},
-                ])
+                expected_text = "实测用时 299 分 38 秒，胶宽 0.35 毫米"
+                self.assertEqual("".join(event["text"] for event in events[:-1]), expected_text)
+                self.assertEqual(events[-1], {"type": "complete", "result": {
+                    "text": expected_text, "voice": "58",
+                    "usage": {"promptTokens": 25, "completionTokens": 12, "totalTokens": 37},
+                }})
                 self.assertTrue(requests[0]["stream"])
                 self.assertEqual(requests[0]["stream_options"], {"include_usage": True})
             finally:
@@ -76,11 +77,13 @@ class SpeechReplyTests(unittest.TestCase):
                 thread.join()
 
     def test_ai_rule_starts_speech_during_stream_and_returns_one_complete_event(self):
-        prefix, remainder = "第一段语音已开始合成，后续的文字还在继续生成。", "第二句话会合并到同一个音频。"
+        raw_prefix = "第一段播报胶宽实测0.35mm，同时记录了对应的结果。"
+        prefix = "第一段播报胶宽实测0.35 毫米，同时记录了对应的结果。"
+        remainder = "第二句话会合并到同一个音频。"
         started = Event()
 
         def stream(*args, **kwargs):
-            yield prefix, None
+            yield raw_prefix, None
             self.assertTrue(started.wait(2), "Speech should start before the provider finishes")
             yield remainder, "stop"
 

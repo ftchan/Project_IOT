@@ -19,7 +19,7 @@
   {"address": "DO10_1", "area": "DO", "name": "机器人至PLC信号1", "group": "PLC 交互", "linkedPlc": "I3.1", "note": "输出至 PLC I3.1"},
   {"address": "DO10_2", "area": "DO", "name": "机器人至PLC信号2", "group": "PLC 交互", "linkedPlc": "I3.2", "note": "输出至 PLC I3.2"},
   {"address": "DO10_3", "area": "DO", "name": "do_penjiao (喷胶)", "group": "点胶执行", "note": "机器人喷胶输出", "alias": "do_penjiao"},
-  {"address": "DO10_4", "area": "DO", "name": "do_jiazhua (夹爪)", "group": "末端执行", "note": "机器人夹爪开合输出。PLC I1.3 / I1.4 为到位反馈", "alias": "do_jiazhua"},
+  {"address": "DO10_4", "area": "DO", "name": "do_jiazhua (夹爪)", "group": "末端执行", "note": "现场夹爪输出，0 闭合，1 张开", "alias": "do_jiazhua"},
   {"address": "DO10_5", "area": "DO", "name": "do_material_placed", "group": "工艺反馈", "linkedPlc": "I3.6", "note": "UV 区放料完成 → PLC I3.6", "alias": "do_material_placed"},
   {"address": "DO10_6", "area": "DO", "name": "预留输出 DO10_6", "group": "预留"},
   {"address": "DO10_7", "area": "DO", "name": "do_kuaihuan (快换)", "group": "末端执行", "note": "快换盘锁紧/解锁", "alias": "do_kuaihuan"},

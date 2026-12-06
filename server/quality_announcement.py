@@ -3,11 +3,13 @@
 from datetime import datetime
 import json
 import re
+import time
 from sqlite3 import Error as ArchiveError
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, uuid5
 from fastapi import HTTPException
 
+from .assistant_reply_format import FORMAT_INSTRUCTION, format_assistant_reply
 from .operation_analysis import trajectory_summary
 from .operation_archive import utc_stamp
 from .speech_replies import request_completion
@@ -40,27 +42,63 @@ def _measure(check):
 
 def summarize_quality(capture):
     status = capture["status"]
+    regions = capture.get("regions", [])
+    for region in regions:
+        if region["status"] == "ng":
+            report, checks = summarize_quality({**region, "located": True})
+            return report.replace("质检不合格。", f"质检不合格。{region['label']}，", 1), checks
+    if regions and status == "ok":
+        return "质检合格。蓝色和绿色电容的前半圈胶路均达标。", []
     checks = [item for item in capture.get("checks", []) if item.get("key") in _checks]
     failures = [item for item in checks if item.get("state") == "fail"]
     if status == "ok":
         coverage = next((item for item in checks if item["key"] == "coverage"), None)
         basis = f"{_measure(coverage)}，胶宽和连续性达标" if coverage and _value(coverage.get("value")) is not None else "胶路各项指标达标"
         return f"质检合格。{basis}。", []
-    if status == "review":
-        issue = next((item for item in failures if item["key"] in _readability), None)
-        if not capture.get("located"):
-            return "质检待复核。PCB 定位不可靠。", []
-        if (capture.get("pose") or {}).get("method") == "outline":
-            return "质检待复核。已定位 PCB 外框，胶路测量需要匹配此板型的配方。", []
-        if issue:
-            return f"质检待复核。{_measure(issue)}。", [issue]
-        return "质检待复核。胶路测量不完整。", []
+    if not capture.get("located"):
+        return "质检不合格。PCB 定位不可靠。", []
+    if (capture.get("pose") or {}).get("method") == "outline":
+        reason = capture.get("reason") or "已定位 PCB 外框，胶路测量需要匹配此板型的配方。"
+        return "质检不合格。" + reason.rstrip("。") + "。", []
+    issue = next((item for item in checks if item["key"] in _readability and item["state"] != "pass"), None)
+    if issue:
+        return f"质检不合格。{_measure(issue)}。", [issue]
+    if not checks:
+        return "质检不合格。" + (capture.get("reason") or "胶路测量不完整") + "。", []
     if capture.get("glue") and capture["glue"].get("presence") is False:
         return "质检不合格。目标胶路未检出红胶。", failures[:2]
+    if any(item["state"] == "unavailable" for item in checks):
+        return "质检不合格。胶路测量不完整。", []
     if failures:
         main = next((item for item in failures if item["key"] == "gap"), failures[0])
         return f"质检不合格。{_measure(main)}。", [main]
     return "质检不合格。胶路异常。", []
+
+
+def _measurement_detail(capture):
+    if capture["status"] == "ok":
+        checks = {check["key"]: check for check in capture.get("checks", [])}
+        readings = [_measure(checks[key]) for key in ("coverage", "gap")
+                    if key in checks and _value(checks[key].get("value")) is not None]
+        width = _value((capture.get("glue") or {}).get("widthMedianPx"))
+        if width is not None:
+            readings.append(f"胶宽中位值{width:g}像素")
+        detail = "，".join(readings) or capture.get("reason") or "胶路指标达标"
+        return detail.rstrip("。") + "。", []
+
+    report, checks = summarize_quality(capture)
+    return report.removeprefix("质检不合格。"), checks
+
+
+def _analysis_report(verdict, title, analysis, image_label):
+    intro = f"{title}{'合格' if verdict == 'ok' else '不合格'}。"
+    image_status = analysis.get("status") if analysis else None
+    if image_status not in ("ok", "ng"):
+        return intro + f"暂无{image_label}结果。", []
+    image_verdict = "合格" if image_status == "ok" else "不合格"
+    image_intro = f"{image_label}显示，" if image_status == verdict else f"{image_label}{image_verdict}。"
+    detail, checks = _measurement_detail(analysis)
+    return intro + image_intro + detail, checks
 
 
 def inspection_trace(archive, cycle_id, start_ms, captured_at):
@@ -118,7 +156,7 @@ def _suggestions(capture, trace):
     else:
         prompt += "只写质检建议，不提机器人、轨迹或设备运动。"
     raw, _ = request_completion(
-        ai, prompt, json.dumps(evidence, ensure_ascii=False), request_timeout=7, max_tokens=280,
+        ai, prompt + FORMAT_INSTRUCTION, json.dumps(evidence, ensure_ascii=False), request_timeout=7, max_tokens=280,
         response_format={"type": "json_object"}, thinking={"type": "disabled"},
     )
     response = json.loads(raw) if isinstance(raw, str) else None
@@ -128,7 +166,7 @@ def _suggestions(capture, trace):
     for field in fields:
         value = response.get(field)
         if isinstance(value, str):
-            value = value.strip().rstrip("。！")
+            value = format_assistant_reply(value.strip().rstrip("。！"))
             if re.fullmatch(r"[\u4e00-\u9fffA-Za-z0-9%、，.＋－/ \-]{3,32}", value):
                 if field != "qualityAdvice" or not re.search(r"机器人|轨迹|TCP|关节|走位|OpenCV|放行", value, re.I):
                     result[field] = value + "。"
@@ -136,30 +174,82 @@ def _suggestions(capture, trace):
 
 
 def announce_quality(workcell, identifier, board, capture, source, trace_start_ms=None):
+    preset = capture.get("evidenceSource") == "preset"
+    manual = capture.get("judgmentSource") == "operator"
     event = {
         "id": identifier, "turnId": str(uuid5(NAMESPACE_URL, f"pcba-inspection/{identifier}")),
         "cycleId": board, "capturedAt": capture["capturedAt"], "imageUrl": capture["imageUrl"],
         "source": source, "result": capture["status"], "text": None,
+        "bindingSource": capture.get("bindingSource"), "completedAtMs": round(time.time() * 1000),
+        "speechInOperationFeed": False,
         "checks": capture.get("checks", []), "located": capture.get("located", False),
         "pose": capture.get("pose"), "reason": capture.get("reason"),
     }
-    if capture.get("overlayUrl"):
-        event["annotationUrl"] = capture["overlayUrl"] + "?combined=true"
+    if preset:
+        event["evidenceSource"] = "preset"
+    if manual:
+        event["judgmentSource"] = "operator"
+    if capture.get("overlayUrl") and (preset or not manual or capture.get("located")):
+        event["annotationUrl"] = capture["overlayUrl"] + ("" if manual and not preset else "?combined=true")
+    if preset:
+        sample = capture.get("presetAnalysis")
+        sample_only = capture.get("sampleOnly", False)
+        simulated_mismatch = source == "simulation" and sample and sample["status"] != capture["status"]
+        automatic_mismatch = (capture.get("judgmentSource") == "automatic-preset" and sample and
+                              sample["status"] != capture["status"])
+        title = ("样图检测" if sample_only else "仿真质检" if source == "simulation" else
+                 "人工质检完成，判定" if manual else "质检")
+        if simulated_mismatch:
+            title = "蓝图设定为"
+        elif automatic_mismatch:
+            title = "预设判定为"
+        text, _ = _analysis_report(capture["status"], title, {**capture, **sample} if sample else None,
+                                   "样图检测" if simulated_mismatch else "图像检测" if source == "simulation" else "预设图像检测")
+        if sample_only:
+            event["sampleOnly"] = True
+            text = "相机未取得现场照片。" + text
+        workcell.publish_quality_announcement({**event, "text": text, "analysisSource": "local"})
+        return
+
+    analysis = capture
+    if source == "live":
+        if manual:
+            analysis = capture.get("liveAnalysis")
+            if manual and analysis:
+                analysis = {**capture, **analysis}
+        title = "人工质检完成，判定" if manual else "质检"
+        text, checks = _analysis_report(capture["status"], title, analysis, "现场图像检测")
+        if not analysis or analysis.get("status") not in ("ok", "ng"):
+            workcell.publish_quality_announcement({**event, "text": text, "analysisSource": "local"})
+            return
+    elif capture.get("liveAnalysis"):
+        analysis = {**capture, **capture["liveAnalysis"]}
+        text, checks = _analysis_report(capture["status"], "仿真质检", analysis, "实拍图像检测")
+    elif not capture["imageUrl"]:
+        verdict = "合格" if capture["status"] == "ok" else "不合格"
+        workcell.publish_quality_announcement({**event, "text": f"仿真质检{verdict}。{capture['reason']}", "analysisSource": "local"})
+        return
+    else:
+        text, checks = summarize_quality(analysis)
+
     workcell.publish_quality_announcement(event)
     trace = inspection_trace(workcell.archive, board, trace_start_ms, capture["capturedAt"])
-    try:
-        ai = _suggestions(capture, trace)
-    except (HTTPException, OSError, ValueError):
-        ai = {}
-    text, checks = summarize_quality(capture)
+    ai = {}
+    if not (preset or manual):
+        try:
+            ai = _suggestions(analysis, trace)
+        except (HTTPException, OSError, ValueError):
+            pass
     key = checks[0]["key"] if checks else None
-    if capture["status"] == "ok":
+    if analysis["status"] != capture["status"]:
+        quality_advice = "建议复核判定和实拍图像检测的差异。"
+    elif analysis["status"] == "ok":
         quality_advice = "建议保持当前点胶设置，按计划抽检。"
-    elif (capture.get("pose") or {}).get("method") == "outline":
+    elif (analysis.get("pose") or {}).get("method") == "outline":
         quality_advice = "建议核对当前板型和质检配方。"
-    elif capture["status"] == "review":
+    elif not analysis.get("located") or key in _readability:
         quality_advice = "建议确认工件完整入镜和补光后复拍。"
-    elif capture.get("glue") and capture["glue"].get("presence") is False:
+    elif analysis.get("glue") and analysis["glue"].get("presence") is False:
         quality_advice = "建议核对点胶和出胶情况。"
     elif key in ("coverage", "gap"):
         quality_advice = "建议复核缺胶或断胶位置。"

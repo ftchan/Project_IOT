@@ -56,7 +56,7 @@ export async function loadContextWindow(signal: AbortSignal) {
 }
 
 export async function loadPlaybackSettings(signal: AbortSignal) {
-  const response = await fetch(replyApi + "/playback", { signal });
+  const response = await fetch(replyApi + "/playback", { signal, cache: "no-store" });
   if (!response.ok) throw await replyError(response, "无法读取语音播报设置。");
   return response.json() as Promise<PlaybackSettings>;
 }

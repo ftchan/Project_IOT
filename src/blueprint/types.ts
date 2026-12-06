@@ -18,13 +18,13 @@ export type BlueprintStepKind =
   | "set_camera_light"
   | "set_uv_belt"
   | "set_uv_lamp"
+  | "set_uv_placement"
   | "set_uv_sensor"
   | "set_gantry_x"
   | "set_gantry_y"
   | "set_gantry_gripper"
   | "plc_set_output"
   | "plc_wait_input"
-  | "robot_wait_di"
   | "robot_set_do"
   | "delay";
 
@@ -88,6 +88,7 @@ export interface BlueprintLiveTelemetry {
   totalDuration: number;
   activeSignals: readonly string[];
   goShuchu?: import("../sim/types").RobotWorkState;
+  io?: Readonly<Record<string, boolean | number>>;
   joints: [number, number, number, number, number, number];
   waitingFor?: string | null;
   triggeredBy?: string | null;

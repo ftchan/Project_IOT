@@ -299,6 +299,17 @@
   align-items: end;
   gap: 12px;
 }
+
+.operation-webplc {
+  margin-top: 12px;
+  border-top: 1px solid var(--ef-rule);
+  padding-top: 10px;
+}
+
+.operation-webplc summary { cursor: pointer; font-size: .86rem; font-weight: 650; }
+.operation-webplc summary span, .operation-webplc small { opacity: .76; font-size: .75rem; }
+.operation-webplc summary span { margin-inline-start: 6px; }
+.operation-webplc-fingerprint { grid-column: 1 / -1; }
 .operation-abb-form > div {
   display: grid;
   gap: 5px;

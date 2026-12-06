@@ -23,6 +23,8 @@
   --ef-rule: #d0d0cc;
   --ef-chip: #e4e4e0;
   --ef-signal: #fffa00;
+  --ef-gold: #ffb31f;
+  --ef-trajectory-gold: #F5C46B;
   --ef-on-signal: #141414;
   --ef-trace: var(--ef-ink);
   --ef-tag-bg: var(--ef-ink);
@@ -128,7 +130,7 @@
 /* Variant dimensions (configured once on <html>) */
 :root[data-ef-accent="lime"] { --ef-signal: #b8ff3d; }
 :root[data-ef-accent="ice"] { --ef-signal: #7de6ff; }
-:root[data-ef-accent="amber"] { --ef-signal: #ffb31f; }
+:root[data-ef-accent="amber"] { --ef-signal: var(--ef-gold); }
 
 :root[data-ef-paper="warm"] {
   --ef-paper: #f3f1ea;

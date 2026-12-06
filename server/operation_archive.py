@@ -7,7 +7,7 @@ import logging
 from pathlib import Path
 import sqlite3
 from threading import Event, Lock, Thread
-from .operation import PROCESS, sample_timeout, stop_signal
+from .operation import sample_timeout
 from .workcell_io import WORKCELL_IO
 
 _schema_lock = Lock()
@@ -15,14 +15,9 @@ _logger = logging.getLogger(__name__)
 _pending_limit = 8192
 _abb_sample_period = 0.08
 _trace_spacing_um = 100
-_plc_edges = tuple(dict.fromkeys((
-    "I0.0", "I0.1", "I0.2", stop_signal, "I2.0", "I2.1", PROCESS["uvPlacementSignal"],
-    "M0.0", "M0.1", "M11.1", "M12.2",
-    *(address for binding in WORKCELL_IO["bindings"].values() for addresses in binding.values()
-      for address in addresses if not address.startswith("DO")),
-)))
-_gantry_positions = tuple(PROCESS["gantry"]["plcFeedback"][axis]["position"] for axis in ("y", "z"))
-_robot_edges = ("DO10_3", "DO10_4", "DO10_5")
+_plc_edges = tuple(point["address"] for point in WORKCELL_IO["points"] if "." in point["address"])
+_gantry_positions = ("VD702", "VD802")
+_robot_edges = ("DO10_3", "DO10_4")
 _cycle_end_table = """CREATE TABLE IF NOT EXISTS operation_cycle_ends (
     cycle_id TEXT PRIMARY KEY,
     status TEXT NOT NULL CHECK(status IN ('ok','ng','stopped','completed')),
@@ -286,29 +281,6 @@ class OperationArchive:
     def finish_visit(self):
         if self._visit:
             self._queue_writes([self._end_visit_write(self._last_elapsed)])
-            self._visit = None
-
-    def start_recording(self, cycle_id, stamp):
-        self.finish_visit()
-        self._queue_writes([(_upsert_cycle, (cycle_id, 0, stamp))])
-
-    def record_cycle_end(self, cycle_id, status, elapsed, stamp):
-        self._queue_writes([
-            (_insert_cycle_end, (cycle_id, status, elapsed, stamp)),
-            (_upsert_cycle, (cycle_id, elapsed, stamp)),
-        ])
-
-    def stop_recording(self, cycle_id, status, elapsed, stamp):
-        writes = []
-        close_visit = self._visit and self._visit[0] == cycle_id
-        if close_visit:
-            writes.append(self._end_visit_write(self._last_elapsed))
-        writes.extend([
-            (_insert_cycle_end, (cycle_id, status, elapsed, stamp)),
-            (_upsert_cycle, (cycle_id, elapsed, stamp)),
-        ])
-        self._queue_writes(writes)
-        if close_visit:
             self._visit = None
 
     def _queue_writes(self, writes):

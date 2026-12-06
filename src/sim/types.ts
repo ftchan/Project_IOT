@@ -8,24 +8,23 @@ export const DURATION = process.duration;
 export const IO_ACTIONS = process.ioActions;
 export const PLC_START_SIGNAL = process.startSignal;
 export const PLC_STOP_SIGNAL = process.stopSignal;
-export const PLC_UV_PLACEMENT_SIGNAL = process.uvPlacementSignal;
-export const IO_DEBUG_URL = "#developer?tool=operation&section=io";
 export const LINE_API = "/api/v1/lines/" + process.line;
 export type Vec3 = [number, number, number];
 export type JointAngles = [number, number, number, number, number, number];
-export type Result = "ok" | "ng" | "review";
-export type RobotWorkState = 0 | 1 | 2 | 3 | 4 | 5 | 6;
+export type Result = "ok" | "ng";
+export type RobotWorkState = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
 export interface Capture {
   cycleId: string;
   captureSeq: 1 | 2;
   at: number | null;
-  result: Result;
+  result: Result | "located";
   image: string | null;
   reason: string;
   sessionId?: string;
   source?: "camera" | "files";
   bindingSource?: "plc" | "manual";
+  evidenceSource?: "preset";
   capturedAt?: string;
   overlay?: string;
   recipe?: { name: string; revision: number; digest?: string | null };
@@ -190,7 +189,6 @@ export interface Statistics {
   total: number;
   ok: number;
   ng: number;
-  review: number;
   yield: number | null;
   takt: number;
 }
@@ -208,7 +206,7 @@ export interface IoPointStatus {
   action: string;
   plcValue: boolean | null;
   robotValue?: boolean | null;
-  override: boolean | null;
+  override: boolean | number | null;
   active: boolean;
 }
 
@@ -217,15 +215,6 @@ export interface WorkpieceEnd {
   status: "ok" | "ng" | "stopped" | "completed";
   elapsed: number;
   observedAtMs: number;
-}
-
-export interface MonitorJob {
-  cycleId: string;
-  running: boolean;
-  startedAtMs: number;
-  endedAtMs: number | null;
-  duration: number | null;
-  stage: string;
 }
 
 export interface WorkcellStatus {
@@ -248,7 +237,6 @@ export interface WorkcellStatus {
   liveEnd?: WorkpieceEnd | null;
   liveStopped?: boolean;
   liveRunning: boolean;
-  monitorJob?: MonitorJob | null;
   robotMode?: "auto" | "manual" | "unknown";
   robotWorkState?: RobotWorkState | null;
   manualIoOverrides?: Record<string, boolean | number>;
@@ -272,6 +260,9 @@ export interface InspectionEvidence {
   located?: boolean;
   reason?: string;
   pose?: import("../vision/api").VisionCapture["pose"];
+  judgmentSource?: "operator";
+  evidenceSource?: "preset";
+  sampleOnly?: boolean;
   source: "live" | "simulation";
   analysisSource?: "deepseek" | "local";
   result: Result;
@@ -281,7 +272,17 @@ export interface QualityAnnouncement extends InspectionEvidence {
   id: string;
   turnId: string;
   capturedAt: string;
+  completedAtMs?: number;
+  bindingSource?: "plc" | "standalone" | null;
   text: string | null;
+  speechInOperationFeed?: boolean;
+}
+
+export interface OperationAnnouncement {
+  id: string;
+  text: string;
+  observedAtMs: number;
+  kind?: "stage";
 }
 
 export interface Snapshot {
@@ -294,7 +295,9 @@ export interface Snapshot {
   statistics: Statistics | null;
   workcell?: WorkcellStatus;
   qualityAnnouncements?: QualityAnnouncement[];
+  operationAnnouncements?: OperationAnnouncement[];
   liveCaptureId?: string | null;
+  simulationCaptureId?: string | null;
   plcIO?: PlcBits | null;
   plcRegisters?: PlcRegisters | null;
   abbTcp?: { tcpM: Vec3; observedAtMs: number } | null;
@@ -347,7 +350,7 @@ export interface Cycle extends CycleSummary {
   captures: Capture[];
   frames: Frame[];
   plcSamples?: RecordedPlcSample[];
-  events: Array<{ at: number; label: string; type: "stage" | "capture"; stage?: string; captureSeq?: 1 | 2; result?: Result }>;
+  events: Array<{ at: number; label: string; type: "stage" | "capture"; stage?: string; captureSeq?: 1 | 2; result?: Capture["result"] }>;
   routingEvents?: RoutingEvent[];
 }
 

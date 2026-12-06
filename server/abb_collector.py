@@ -543,9 +543,6 @@ class AbbCollectorManager:
             self.error = ""
         self._wake.set()
 
-    def request_sample(self):
-        self._wake.set()
-
     def status(self) -> dict:
         with self.lock:
             cfg = self.config

@@ -16,6 +16,16 @@ type Station<T> = { instance: Instance; group: Object3D; visual: Object3D; actio
 type Belt = Station<Conveyor>;
 type DispenseBoard = Partial<Pick<Board, "dispensePoint">>;
 
+export function infeedSensorPosition(parent: Object3D, belt: Conveyor | undefined, lift: number) {
+  const sensor = belt?.infraredStopX;
+  if (sensor === undefined) return undefined;
+  const position = belt?.getBeltPoint(sensor, new Vector3());
+  if (!position) return undefined;
+  parent.worldToLocal(position);
+  position.y += lift + .000005;
+  return position;
+}
+
 export function robotForwardAngle(parent: Object3D, mount: Object3D, origin: Vector3) {
   const forward = parent.worldToLocal(mount.localToWorld(new Vector3(1, 0, 0))).sub(origin);
   return Math.atan2(forward.z, forward.x);
@@ -127,7 +137,6 @@ function beltCalibration(belt: Belt, parent: Object3D, lift: number) {
 }
 
 export class WorkpieceMotion {
-  readonly infeed: Vector3;
   readonly pickup: Vector3;
   readonly uvEntry: Vector3;
   readonly uvDwell: Vector3;
@@ -156,11 +165,7 @@ export class WorkpieceMotion {
     const lift = boardSize.y + .000005;
     const onInfeed = beltCalibration(infeed, parent, lift);
     const onUv = beltCalibration(uv, parent, lift);
-    this.infeed = onInfeed?.(workpiece.infeed) ?? new Vector3().fromArray(workpiece.infeed);
-    const sensor = infeed.action?.infraredStopX;
-    const pickup = sensor === undefined ? undefined : infeed.action?.getBeltPoint(sensor, new Vector3());
-    this.pickup = pickup ? parent.worldToLocal(pickup) : onInfeed?.(workpiece.infrared) ?? nominalInfeed.clone();
-    if (pickup) this.pickup.y += lift;
+    this.pickup = infeedSensorPosition(parent, infeed.action, boardSize.y) ?? onInfeed?.(workpiece.infrared) ?? nominalInfeed.clone();
     const sceneScale = parent.getWorldScale(new Vector3());
     const boardRadius = Math.hypot(boardSize.x * sceneScale.x, boardSize.z * sceneScale.z) / 2;
     const loading = uv.action?.getUvLoadingPoint(boardRadius, new Vector3());

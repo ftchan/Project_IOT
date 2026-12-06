@@ -80,6 +80,7 @@ export function CameraCapture({ onCaptured, extraActions }: {
       <div className="camera-action-status">
         {camera.online && target && <span>{target.cycleId ? "当前工件 " + target.cycleId :
           target.mode === "standalone" ? "独立采图" : target.reason}</span>}
+        {camera.online && target?.manualReview && <span>等待 PLC 请求拍照并打开人工质检。</span>}
         {camera.online && camera.problem && <span role="status" className="muted">{camera.problem}</span>}
         {feedback && <span role={feedback.failed ? "alert" : "status"} className={feedback.failed ? "text-review" : "camera-feedback-ok"}>
           {feedback.text}
@@ -87,7 +88,8 @@ export function CameraCapture({ onCaptured, extraActions }: {
       </div>
       <div className="camera-action-buttons">
         {extraActions}
-        <Button className="camera-action" tone="accent" icon={<Camera size={17} />} disabled={!camera.online || !camera.canCapture || busy} onClick={() => void capture()}>
+        <Button className="camera-action" tone="accent" icon={<Camera size={17} />}
+          disabled={!camera.online || !camera.canCapture || busy || target?.manualReview} onClick={() => void capture()}>
           {busy ? "保存中…" : "拍照"}
         </Button>
       </div>

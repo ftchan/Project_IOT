@@ -25,7 +25,7 @@
 ## 4. OpenCV 质检与语音数字人
 
 - **两次采图**由同一 USB 相机完成。标准视频接口可用时由 OpenCV `VideoCapture` 采集，否则由厂商 SDK 提供帧。第一次用标定和工装基准求出 PCB 位姿、涂胶区域与偏移量，第二次重新配准图像后检测红胶。定位和质检结果写入同一工件记录。[OpenCV 视频采集](https://docs.opencv.org/4.x/d8/dfe/classcv_1_1VideoCapture.html) · [OpenCV 几何校正](https://docs.opencv.org/4.x/da/d54/group__imgproc__transform.html)
-- **红胶质检**使用固定光照、曝光及版本化产品配方，通过 HSV 红色双区间分割，比对标准胶路区域和中心线。验收项目包括有无胶、缺胶或断胶、越界漏胶、非目标区域粘胶，以及胶路宽度与均匀性。平整度按二维外观验收，量化宽度波动、边缘起伏和覆盖均匀性。输出 `OK / NG / 待复核`、缺陷位置、测量值及证据图，宽度公差和缺陷判例由现场样件确定。[OpenCV 颜色阈值](https://docs.opencv.org/4.x/da/d97/tutorial_threshold_inRange.html)
+- **红胶质检**使用固定光照、曝光及版本化产品配方，通过 HSV 红色双区间分割，比对标准胶路区域和中心线。验收项目包括有无胶、缺胶或断胶、越界漏胶、非目标区域粘胶，以及胶路宽度与均匀性。平整度按二维外观验收，量化宽度波动、边缘起伏和覆盖均匀性。输出 `OK / NG`、判定原因、缺陷位置、测量值及证据图。需要复核的照片归为 NG，宽度公差和缺陷判例由现场样件确定。[OpenCV 颜色阈值](https://docs.opencv.org/4.x/da/d97/tutorial_threshold_inRange.html)
 - **实时 AI 与语音**在内网按工序事件实时识别超时、停滞和缺陷趋势，再由云端模型解释异常与关联证据。数字人支持中文语音问答、字幕和播报，并可打开对应工件或告警。语音识别和合成在内网运行，原始图像、RAPID 源码和设备凭据留在内网。云端不可达时继续提供本地告警和统计。[Sherpa-ONNX 语音运行时](https://k2-fsa.github.io/sherpa/onnx/index.html)
 
 ## 5. 实施里程碑与验收

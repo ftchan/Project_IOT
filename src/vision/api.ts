@@ -1,5 +1,6 @@
-export type VisionSource = "samples" | "camera" | "files";
+export type VisionSource = "samples" | "camera" | "files" | "simulation";
 export type ShotNumber = 1 | 2;
+export type ManualVerdict = "ok" | "ng";
 
 interface Pose {
   method?: "outline";
@@ -9,6 +10,8 @@ interface Pose {
   imageSizePx: [number, number];
   boardCornersPx?: Array<[number, number]>;
   targetCornersPx?: Array<[number, number]>;
+  boardVisibleEdgesPx?: Array<Array<[number, number]>>;
+  targetPaths?: Array<{ id: string; label: string; pathPx: Array<[number, number]> }>;
   inliers?: number;
   matchPct?: number;
   reprojectionPx?: number;
@@ -37,14 +40,34 @@ export interface QualityCheck {
   state: "pass" | "fail" | "unavailable";
 }
 
+export interface LensProfile {
+  name: string;
+  imageSizePx: [number, number];
+}
+
+interface GlueRegion {
+  id: string;
+  label: string;
+  status: "ok" | "ng";
+  reason: string;
+  glue: Glue;
+  checks: QualityCheck[];
+}
+
 export interface VisionCapture {
   sequence: ShotNumber;
-  status: "located" | "review" | "ok" | "ng";
+  status: "located" | "ok" | "ng";
   located: boolean;
   pose: Pose | null;
+  lensCalibration?: LensProfile;
   glue: Glue | null;
+  regions?: GlueRegion[];
   findings: Array<{ key: string; label: string; level: "observed" | "attention" | "unavailable" }>;
   checks?: QualityCheck[];
+  judgmentSource?: "operator" | "automatic-preset";
+  evidenceSource?: "preset";
+  presetAnalysis?: { status: ManualVerdict; reason: string };
+  liveAnalysis?: { status: ManualVerdict; reason: string; checks?: QualityCheck[] };
   bindingSource?: "plc" | "standalone";
   cycleElapsed?: number | null;
   reason: string;
@@ -59,7 +82,7 @@ export interface VisionSessionSummary {
   source: VisionSource;
   createdAt: string;
   captureCount: number;
-  result?: "ok" | "ng" | "review" | null;
+  result?: "ok" | "ng" | null;
 }
 
 export interface VisionSession extends Omit<VisionSessionSummary, "captureCount"> {
@@ -84,7 +107,29 @@ export interface CaptureContext {
   cycleId: string | null;
   token: string | null;
   triggerId?: string | null;
+  manualReview?: boolean;
   reason?: string;
+}
+
+interface ManualInspectionStatus {
+  decided: boolean;
+  imageUrl: string | null;
+  presetImages?: Partial<Record<ManualVerdict, string>>;
+}
+
+export interface PresetPhoto extends Pick<VisionCapture, "checks" | "regions"> {
+  imageUrl: string;
+  overlayUrl: string;
+  status: ManualVerdict;
+  located: boolean;
+  glueLocated: boolean;
+  reason: string;
+}
+
+export interface InspectionPresetSettings {
+  enabled: boolean;
+  reference: PresetPhoto & { custom: boolean };
+  photos: Record<ManualVerdict, PresetPhoto | null>;
 }
 
 export type SegmentationParameter = "minSaturation" | "minRedDifference";
@@ -94,8 +139,10 @@ export interface PhotoComparison {
   parameter: SegmentationParameter;
   original: string;
   rectified: string;
+  lensCalibration: LensProfile | null;
   crop: [number, number, number, number];
-  trials: Array<{ value: number; status: "ok" | "ng" | "review"; reason: string; glue: Glue; overlay: string; maskBits: string }>;
+  trials: Array<{ value: number; status: "ok" | "ng"; reason: string; glue: Glue;
+    regions?: GlueRegion[]; overlay: string; maskBits: string }>;
 }
 
 const BASE = "/api/v1/vision";
@@ -112,26 +159,52 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const visionApi = {
+  presets: (signal?: AbortSignal) => request<InspectionPresetSettings>("/inspection-presets", { signal }),
+  setPresetsEnabled: (enabled: boolean) => request<InspectionPresetSettings>("/inspection-presets", {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled }),
+  }),
+  uploadPreset: (verdict: ManualVerdict, image: File) =>
+    request<InspectionPresetSettings>("/inspection-presets/" + verdict, {
+      method: "PUT", headers: { "Content-Type": image.type }, body: image,
+    }),
+  uploadReference: (image: File) => request<InspectionPresetSettings>("/inspection-presets/reference", {
+    method: "PUT", headers: { "Content-Type": image.type }, body: image,
+  }),
+  restoreReference: () => request<InspectionPresetSettings>("/inspection-presets/reference", { method: "DELETE" }),
   compare: (parameters: URLSearchParams, file?: File) => request<PhotoComparison>("/comparison?" + parameters, {
     method: "POST", body: file, headers: file ? { "Content-Type": file.type } : undefined,
   }),
   monitor: (signal: AbortSignal) => request<{ inspection: VisionSession | null }>("/monitor", { signal }),
   recipe: () => request<{ recipe: VisionRecipe }>("/recipe"),
+  lensCalibration: (signal: AbortSignal) => request<{ profile: LensProfile | null }>("/lens-calibration", { signal }),
   list: (signal?: AbortSignal, workpiece?: string) => request<{ sessions: VisionSessionSummary[] }>(
     "/sessions" + (workpiece ? "?" + new URLSearchParams({ workpiece }) : ""), { signal }),
   session: (id: string, signal?: AbortSignal) => request<VisionSession>("/sessions/" + encodeURIComponent(id), { signal }),
-  samples: () => request<VisionSession>("/sample-pair", { method: "POST" }),
+  inspectSample: () => request<VisionSession>("/photo-inspection?source=samples", { method: "POST" }),
+  inspectPhoto: (image: File, workpiece: string, applyLens: boolean) => request<VisionSession>(
+    "/photo-inspection?" + new URLSearchParams({ workpiece, applyLens: String(applyLens) }), {
+      method: "POST", headers: { "Content-Type": image.type }, body: image,
+    }),
   captureContext: (signal?: AbortSignal) => request<CaptureContext>("/capture-context", { signal }),
+  reportPreset: (triggerId: string, signal?: AbortSignal) => request<{ inspection: VisionSession | null }>(
+    "/camera-capture/" + encodeURIComponent(triggerId) + "/preset-report", { method: "POST", signal }),
+  simulationCapture: (id: string, image?: Blob) => request<{ accepted: boolean }>(
+    "/simulation-captures/" + encodeURIComponent(id), {
+      method: "POST", body: image, headers: image ? { "Content-Type": image.type || "image/jpeg" } : undefined,
+    }),
   cameraCapture: (image: Blob, binding: string, requestId: string, triggerId?: string | null) => request<VisionSession>(
     "/camera-capture?" + new URLSearchParams(triggerId ? { binding, triggerId } : { binding, requestId }), {
     method: "POST", headers: { "Content-Type": image.type || "image/jpeg" }, body: image,
   }),
-  create: (source: "camera" | "files", workpiece: string) => request<VisionSession>("/sessions", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source, workpiece }),
-  }),
-  capture: (id: string, seq: ShotNumber, image: Blob) =>
-    request<VisionSession>("/sessions/" + encodeURIComponent(id) + "/captures/" + seq, {
-      method: "POST", headers: { "Content-Type": image.type || "image/jpeg" }, body: image,
+  manualInspection: (triggerId: string, signal?: AbortSignal) =>
+    request<ManualInspectionStatus>("/manual-inspections/" + encodeURIComponent(triggerId), { signal }),
+  stageManualInspection: (triggerId: string, image: Blob, signal: AbortSignal) =>
+    request<ManualInspectionStatus>("/manual-inspections/" + encodeURIComponent(triggerId), {
+      method: "POST", signal, headers: { "Content-Type": image.type || "image/jpeg" }, body: image,
+    }),
+  decideManualInspection: (triggerId: string, verdict: ManualVerdict) =>
+    request<VisionSession>("/manual-inspections/" + encodeURIComponent(triggerId) + "/verdict", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ verdict }),
     }),
 };
 

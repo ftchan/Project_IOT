@@ -1,0 +1,273 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
+import { JSDOM } from "jsdom";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { createServer } from "vite";
+
+test("microphone worklet sends complete 20 ms frames without dropping samples between blocks", async () => {
+  const code = await readFile(new URL("../public/speech-input-worklet.js", import.meta.url), "utf8");
+  const frames = [];
+  let Processor;
+  runInNewContext(code, {
+    sampleRate: 48000,
+    AudioWorkletProcessor: class { port = { postMessage: buffer => frames.push(new Float32Array(buffer)) }; },
+    registerProcessor(name, processor) {
+      assert.equal(name, "speech-input");
+      Processor = processor;
+    },
+  });
+  const worklet = new Processor();
+  const samples = Float32Array.from({ length: 2048 }, (_, index) => index / 2048);
+  for (let offset = 0; offset < samples.length; offset += 128) {
+    worklet.process([[samples.subarray(offset, offset + 128)]]);
+  }
+  assert.deepEqual(frames.map(frame => frame.length), [960, 960]);
+  assert.deepEqual(Array.from(frames[0]), Array.from(samples.subarray(0, 960)));
+  assert.deepEqual(Array.from(frames[1]), Array.from(samples.subarray(960, 1920)));
+});
+
+function installPlaybackDom(dom, fetch) {
+  const { window } = dom;
+  const globals = {
+    window, document: window.document, navigator: window.navigator,
+    localStorage: window.localStorage, sessionStorage: window.sessionStorage, IS_REACT_ACT_ENVIRONMENT: true,
+    SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } },
+    fetch,
+  };
+  const originals = Object.getOwnPropertyDescriptors(globalThis);
+  for (const [key, value] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  }
+  return () => {
+    for (const key of Object.keys(globals)) {
+      if (originals[key]) Object.defineProperty(globalThis, key, originals[key]);
+      else delete globalThis[key];
+    }
+  };
+}
+
+test("parallel playback instances serialize announcements, skip duplicates, and release on stop", async t => {
+  const vite = await createServer({
+    configFile: false, appType: "custom", optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, ws: false, hmr: false, watch: null },
+  });
+  t.after(() => vite.close());
+  const { useSpeechPlayback } = await vite.ssrLoadModule("/src/ui/useSpeechPlayback.ts");
+  const dom = new JSDOM("<div></div><div></div>", { url: "http://127.0.0.1:5173/" });
+  const spoken = [];
+  let utterance;
+  dom.window.speechSynthesis = {
+    getVoices: () => [{ lang: "zh-CN", localService: true }],
+    speak(next) {
+      assert.equal(utterance, undefined, "speech overlapped");
+      utterance = next;
+      spoken.push(next.text);
+      next.onstart();
+    },
+    cancel() { utterance = undefined; },
+  };
+  let available = Promise.resolve();
+  Object.defineProperty(dom.window.navigator, "locks", { value: {
+    request(name, { signal }, callback) {
+      assert.equal(name, "iot.speech.output");
+      const task = available.then(() => { signal.throwIfAborted(); return callback(); });
+      available = task.catch(() => {});
+      return task;
+    },
+  } });
+  const restore = installPlaybackDom(dom, async () => Response.json({ voices: [] }));
+  const roots = Array.from(document.querySelectorAll("div"), element => createRoot(element));
+  const players = [];
+  function Playback({ index }) {
+    players[index] = useSpeechPlayback(async () => true, () => {});
+    return null;
+  }
+  const settings = { engine: "system", speed: 1 };
+  const announced = new Set();
+  const enqueue = (player, text) => player.enqueueInspection(text, settings, played => {
+    if (played) announced.add(text);
+  }, () => !announced.has(text));
+
+  try {
+    await act(async () => roots.forEach((root, index) => root.render(createElement(Playback, { index }))));
+    const [first, second] = players;
+    await act(async () => {
+      enqueue(first, "开始视觉检查阶段作业");
+      enqueue(second, "开始视觉检查阶段作业");
+      enqueue(second, "正在质检");
+      enqueue(second, "质检完成");
+      enqueue(second, "质检合格");
+    });
+    assert.deepEqual(spoken, ["开始视觉检查阶段作业"]);
+    await act(async () => {
+      const ended = utterance;
+      utterance = undefined;
+      ended.onend();
+    });
+    assert.deepEqual(spoken, ["开始视觉检查阶段作业", "正在质检"]);
+    for (const expected of ["质检完成", "质检合格"]) {
+      await act(async () => {
+        const ended = utterance;
+        utterance = undefined;
+        ended.onend();
+      });
+      assert.equal(spoken.at(-1), expected);
+    }
+    await act(async () => enqueue(first, "下一件开始"));
+    assert.equal(spoken.at(-1), "质检合格");
+    await act(async () => second.stop());
+    assert.deepEqual(spoken, ["开始视觉检查阶段作业", "正在质检", "质检完成", "质检合格", "下一件开始"]);
+  } finally {
+    await act(async () => roots.forEach(root => root.unmount()));
+    dom.window.close();
+    restore();
+  }
+});
+
+test("the monitor speaks the current stage and discards backlogged operation speech", async t => {
+  const vite = await createServer({
+    configFile: false, appType: "custom", optimizeDeps: { noDiscovery: true, include: [] },
+    resolve: { alias: { "@": fileURLToPath(new URL("../src", import.meta.url)) } },
+    server: { middlewareMode: true, ws: false, hmr: false, watch: null },
+  });
+  t.after(() => vite.close());
+  const dom = new JSDOM("<div></div>", { url: "http://127.0.0.1:5173/", pretendToBeVisual: true });
+  const spoken = [];
+  let activeUtterance;
+  let autoFinish = true;
+  let cancellations = 0;
+  let delaySettings = false;
+  let delayedSettingsSignal;
+  const finishSpeech = () => {
+    const ended = activeUtterance;
+    activeUtterance = undefined;
+    ended.onend();
+  };
+  dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  dom.window.speechSynthesis = {
+    getVoices: () => [{ lang: "zh-CN", localService: true }],
+    speak(utterance) {
+      assert.equal(activeUtterance, undefined, "speech overlapped");
+      activeUtterance = utterance;
+      spoken.push(utterance.text);
+      utterance.onstart();
+      if (autoFinish) queueMicrotask(finishSpeech);
+    },
+    cancel() { cancellations++; activeUtterance = undefined; },
+  };
+  const restore = installPlaybackDom(dom, async (url, options) => {
+    if (String(url).endsWith("/playback")) {
+      if (delaySettings) {
+        delaySettings = false;
+        const { signal } = options;
+        delayedSettingsSignal = signal;
+        return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+      }
+      return Response.json({ engine: "system", speed: 1 });
+    }
+    if (String(url).endsWith("/voices")) return Response.json({ voices: [] });
+    return options?.method === "PUT" ? new Response(null, { status: 204 }) : Response.json([]);
+  });
+  t.after(() => { dom.window.close(); restore(); });
+  const { MonitorAssistant } = await vite.ssrLoadModule("/src/ui/MonitorAssistant.tsx");
+  const root = createRoot(document.querySelector("div"));
+  const time = Date.now();
+  const stage = (id, text, observedAtMs) => ({ id, text, observedAtMs, kind: "stage" });
+  const old = [
+    stage("ready", "就绪等待。", time - 4000),
+    stage("pick", "拾取物料。", time - 2000),
+    stage("dispense", "涂胶中。", time - 1000),
+    stage("inspect", "视觉检查中。", time - 500),
+  ];
+  const oldQuality = [{
+    id: "quality", turnId: "quality-turn", capturedAt: new Date(time - 5000).toISOString(),
+    cycleId: "last", source: "simulation", imageUrl: "/sample.jpg", result: "ok", text: "上件质检完成。",
+  }];
+  const workcell = { liveRunning: true, ioDebugEnabled: false, robotWorkState: 4, liveStage: "inspect" };
+  const render = (overrides = {}) => act(async () => root.render(createElement(MonitorAssistant, {
+    active: true, visible: true, frame: null, workcell, operationAnnouncements: old,
+    qualityAnnouncements: oldQuality, onEvidence() {}, onCommand() {}, ...overrides,
+  })));
+  try {
+    await render({ workcell: null });
+    await render({ visible: false, workcell: { ...workcell, robotWorkState: 3 } });
+    assert.deepEqual(spoken, []);
+
+    await render();
+    assert.deepEqual(spoken, ["视觉检查中。"]);
+
+    const next = [...old, stage("move", "移动到成品区。", time)];
+    await render({ workcell: { ...workcell, robotWorkState: 5 }, operationAnnouncements: next });
+    await render({ workcell: { ...workcell, robotWorkState: 5 }, operationAnnouncements: [...next] });
+    assert.deepEqual(spoken, ["视觉检查中。", "移动到成品区。"]);
+
+    autoFinish = false;
+    const speaking = [...next, stage("next-pick", "拾取物料。", time + 1)];
+    await render({ workcell: { ...workcell, robotWorkState: 2 }, operationAnnouncements: speaking });
+    assert.equal(spoken.at(-1), "拾取物料。");
+
+    const queued = [...speaking, { id: "queued", text: "上一阶段反馈。", observedAtMs: time + 2 }];
+    await render({ workcell: { ...workcell, robotWorkState: 2 }, operationAnnouncements: queued });
+    assert.equal(spoken.at(-1), "拾取物料。");
+
+    const caughtUp = [...queued, stage("next-dispense", "涂胶中。", time + 3), stage("next-inspect", "视觉检查中。", time + 4)];
+    await render({ operationAnnouncements: caughtUp });
+    assert.equal(cancellations, 0);
+    assert.deepEqual(spoken.slice(2), ["拾取物料。"]);
+    await act(async () => finishSpeech());
+    assert.deepEqual(spoken.slice(2), ["拾取物料。", "视觉检查中。"]);
+    await act(async () => finishSpeech());
+    await render({ operationAnnouncements: [...caughtUp] });
+    assert.equal(spoken.length, 4);
+
+    autoFinish = true;
+    const userActivation = { hasBeenActive: false };
+    Object.defineProperty(dom.window.navigator, "userActivation", { value: userActivation });
+    const waiting = [...caughtUp, stage("waiting-move", "移动到成品区。", time + 5)];
+    await render({ workcell: { ...workcell, robotWorkState: 5 }, operationAnnouncements: waiting });
+    const ready = [...waiting, stage("current-ready", "就绪等待。", time + 6)];
+    await render({ workcell: { ...workcell, robotWorkState: 1 }, operationAnnouncements: ready });
+    assert.equal(spoken.length, 4);
+    userActivation.hasBeenActive = true;
+    await act(async () => {
+      window.dispatchEvent(new window.Event("pointerup"));
+      await new Promise(resolve => window.setTimeout(resolve, 0));
+    });
+    assert.deepEqual(spoken.slice(4), ["就绪等待。"]);
+
+    delaySettings = true;
+    const loading = [...ready, stage("loading-pick", "拾取物料。", time + 7)];
+    await render({ workcell: { ...workcell, robotWorkState: 2 }, operationAnnouncements: loading });
+    assert.equal(delayedSettingsSignal.aborted, false);
+    const latest = [...loading, stage("current-dispense", "涂胶中。", time + 8)];
+    await render({ workcell: { ...workcell, robotWorkState: 3 }, operationAnnouncements: latest });
+    assert.equal(delayedSettingsSignal.aborted, true);
+    assert.deepEqual(spoken.slice(5), ["涂胶中。"]);
+
+    autoFinish = false;
+    const firstReport = { ...oldQuality[0], id: "report-1", turnId: "turn-1", source: "live",
+      completedAtMs: time + 9, text: "质检合格。现场图像检测显示，胶路覆盖率达标。" };
+    const secondReport = { ...firstReport, id: "report-2", turnId: "turn-2", completedAtMs: time + 10,
+      text: "质检不合格。现场图像检测显示，发现胶路缺口。" };
+    await render({ operationAnnouncements: latest, qualityAnnouncements: [firstReport] });
+    assert.equal(activeUtterance.text, firstReport.text);
+    const following = [...latest, stage("next-board", "拾取下一块板。", time + 10)];
+    await render({ operationAnnouncements: following, qualityAnnouncements: [firstReport, secondReport] });
+    assert.equal(cancellations, 0);
+    assert.equal(activeUtterance.text, firstReport.text);
+    await act(async () => finishSpeech());
+    assert.equal(activeUtterance.text, "拾取下一块板。");
+    await act(async () => finishSpeech());
+    assert.equal(activeUtterance.text, secondReport.text);
+    await act(async () => finishSpeech());
+    autoFinish = true;
+    await render({ key: "new-page", workcell: { ...workcell, robotWorkState: 0, liveStage: "cure" } });
+    assert.equal(spoken.at(-1), "U V  光固化与输送。");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

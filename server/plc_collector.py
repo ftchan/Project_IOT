@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 import json
 import math
 import os
@@ -16,11 +15,11 @@ import time
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, SecretStr, StrictBool, field_validator
 
 from .local_access import require_local
 from .operation import PROCESS, PlcObservation, sample_timeout, vision_signals
-from .plc_web import WebPlcClient, WebPlcCredentials, WebPlcError
+from .plc_web import HMI_SPEED_ADDRESSES, WebPlcClient, WebPlcCredentials, WebPlcError
 from .workcell_io import POINTS
 from .workcell_stages import infer_stage
 
@@ -42,9 +41,11 @@ _BATCH_IO = (
     (AREA_Q, 0, 0, 13),
     (AREA_M, 0, 0, 21),
 )
-_POINTS = json.loads((Path(__file__).resolve().parents[1] / "shared/plc-memory-map.json").read_text(encoding="utf-8"))
+_SHARED = Path(__file__).resolve().parents[1] / "shared"
+_POINTS = json.loads((_SHARED / "plc-memory-map.json").read_text(encoding="utf-8"))
+_HMI_TAGS = json.loads((_SHARED / "hmi-project.json").read_text(encoding="utf-8"))["tags"]
 _REGISTER_WIDTH = {"B": 1, "W": 2, "D": 4}
-_ADDRESSES = sorted({point["address"] for point in _POINTS} | POINTS.keys())
+_ADDRESSES = sorted({point["address"] for point in _POINTS + _HMI_TAGS} | POINTS.keys())
 _REGISTERS = {}
 for address in _ADDRESSES:
     match = re.fullmatch(r"([MV])([BWD])(\d+)", address)
@@ -59,6 +60,7 @@ _AXIS_REAL_REGISTERS = {
     for axis in (_GANTRY_FEEDBACK["y"], _GANTRY_FEEDBACK["z"])
     for field in ("position", "speed")
 }
+_REAL_REGISTERS = _AXIS_REAL_REGISTERS | {tag["address"] for tag in _HMI_TAGS if tag["kind"] == "real"}
 
 
 def _merge_ranges(spans):
@@ -352,7 +354,7 @@ def _read_registers(m_raw: bytes, v_memory: dict[int, int]) -> dict[str, int | f
     registers = {}
     for address, (area, start, width) in _REGISTERS.items():
         raw = bytes(v_memory[start + offset] for offset in range(width)) if area == "V" else m_raw[start : start + width]
-        if address in _AXIS_REAL_REGISTERS:
+        if address in _REAL_REGISTERS:
             value = _decode_real(raw)
             if value is not None:
                 registers[address] = value
@@ -385,37 +387,7 @@ def _build_sample(i_raw, q_raw, m_raw, v_memory, registers, cycle_state, *, pdu_
     io.update(unpack_bits("M", 20, m_raw[20:21]))   # M20.0..M20.7 (8)
     for byte in _V_BIT_BYTES:
         io.update(unpack_bits("V", byte, bytes([v_memory[byte]])))
-    running = bool(io.get("M0.2"))
-    mode = "manual" if io.get("M0.0") else ("auto" if io.get("M0.1") else "unknown")
-    now = time.monotonic()
-    state = cycle_state if cycle_state is not None else {}
-    if running:
-        previous = state.get("io", {})
-        stage = state.get("stage")
-        if not state.get("cycleId"):
-            state["cycleId"] = "LIVE-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3]
-            state["startedAt"] = now
-        cycle_id = state["cycleId"]
-        elapsed = round(max(0.0, now - float(state.get("startedAt", now))), 2)
-        stage = infer_stage(io, {}, stage, previous, mode=mode)
-        state.update(io=io, stage=stage)
-    else:
-        if mode == "auto" and io.get(PROCESS["stopSignal"]) != PROCESS["stopActiveLevel"]:
-            state["io"] = io
-        else:
-            state.clear()
-        cycle_id = ""
-        elapsed = 0.0
-        stage = None
-
-    obs = PlcObservation(
-        running=running,
-        cycleId=cycle_id,
-        stage=stage,
-        elapsed=elapsed,
-        io=io,
-        registers=registers,
-    )
+    obs = PlcObservation(io=io, registers=registers, running=False)
 
     counts = {
         area: sum(1 for k, v in io.items() if k.startswith(area) and v)
@@ -423,9 +395,9 @@ def _build_sample(i_raw, q_raw, m_raw, v_memory, registers, cycle_state, *, pdu_
     }
     summary = {
         "pduSize": pdu_size,
-        "mode": mode,
-        "running": running,
-        "stage": stage,
+        "mode": "unknown",
+        "running": obs.running,
+        "stage": obs.stage,
         "stopped": io.get(PROCESS["stopSignal"]) == PROCESS["stopActiveLevel"],
         "pointCount": len(io),
         "registerCount": len(registers),
@@ -465,6 +437,8 @@ _WEB_FAST_ADDRESSES = tuple(address for blocks in (*_WEB_IO_BLOCKS, _WEB_V_BIT_B
 _WEB_SLOW_ADDRESSES = tuple(address for address, (area, _, _) in _REGISTERS.items()
                             if area == "V" and address not in _AXIS_REAL_REGISTERS)
 _WEB_REGISTER_REFRESH = 3.0
+_VISION_RESULT_DELAY = 1.0
+_VISION_PENDING = {"queued", "waiting-done"}
 
 
 class WebPlcSampler:
@@ -478,7 +452,12 @@ class WebPlcSampler:
         addresses = _WEB_FAST_ADDRESSES + _WEB_SLOW_ADDRESSES if refresh else _WEB_FAST_ADDRESSES
         values = self.client.read(addresses)
         if refresh:
-            self._registers = {address: values[address] for address in _WEB_SLOW_ADDRESSES}
+            self._registers = {}
+            for address in _WEB_SLOW_ADDRESSES:
+                raw = values[address]
+                value = _decode_real(raw.to_bytes(4, "big")) if address in _REAL_REGISTERS else raw
+                if value is not None:
+                    self._registers[address] = value
             self._refresh_at = time.monotonic() + _WEB_REGISTER_REFRESH
 
         i_raw, q_raw, m_raw = (b"".join(values[address].to_bytes(width, "big") for address, _, width in blocks)
@@ -501,6 +480,10 @@ class WebPlcSampler:
 
     def close(self):
         self.client.close()
+
+    def write_hmi_speed(self, address: str, value: float):
+        self._refresh_at = 0.0  # Refresh even when the write result is uncertain.
+        self.client.write_hmi_speed(address, value)
 
 
 class PlcCollectorManager:
@@ -525,6 +508,9 @@ class PlcCollectorManager:
         self._cycle_state: dict[str, Any] = {}
         self._vision_write = None
         self._vision_prepared = None
+        self._vision_reset = None
+        self._hmi_session = None
+        self._web_credentials_generation = 0
 
     def offer_vision_result(self, cycle_id, visit, inspection_id, verdict):
         target = cycle_id, visit
@@ -548,7 +534,7 @@ class PlcCollectorManager:
         target = self.workcell.vision_target()
         with self.lock:
             entry = self._vision_write
-            pending = bool(entry and entry["state"] == "queued")
+            pending = bool(entry and entry["state"] in _VISION_PENDING)
             if pending and target != entry["target"]:
                 entry["state"] = "expired"
                 pending = False
@@ -559,40 +545,48 @@ class PlcCollectorManager:
                 return
             if not sampler.client.write_allowed:
                 return
-            finished = (target is None and entry and entry["state"] == "sent" and not entry.get("cleared") and
-                        self.workcell.can_clear_vision_result(entry["target"][0]))
-            if not finished and (target is None or (not pending and target == self._vision_prepared)):
-                return
 
         def valid():
-            if cfg is not self.config or self._stop.is_set():
-                return False
-            if finished:
-                return self.workcell.can_clear_vision_result(entry["target"][0])
-            return self.workcell.vision_target() == target
+            return cfg is self.config and not self._stop.is_set() and self.workcell.vision_target() == target
 
         done, ok, ng = (vision_signals[key] for key in ("done", "ok", "ng"))
+        reset = self.workcell.vision_reset_marker()
+        reset_written = reset is not None and reset != self._vision_reset
+        if reset_written:
+            if cfg is not self.config or self._stop.is_set():
+                return
+            sampler.client.write_vision_bits({done: 0, ok: 0, ng: 0})
+            self._vision_reset = reset
+            self._vision_prepared = None
+
+        if target is None or (not pending and target == self._vision_prepared):
+            return
         try:
             if not valid():
                 return
-            if obs.io.get(done):
+            if pending and entry["state"] == "waiting-done":
+                if time.monotonic() < entry["doneAt"]:
+                    return entry["doneAt"]
+                sampler.client.write_vision_bits({done: 1})
+                with self.lock:
+                    if entry["state"] == "waiting-done":
+                        entry["state"] = "sent"
+                return
+
+            if not reset_written and obs.io.get(done):
                 sampler.client.write_vision_bits({done: 0})
-            if pending or obs.io.get(ok) or obs.io.get(ng):
+            if pending or (not reset_written and (obs.io.get(ok) or obs.io.get(ng))):
                 if not valid():
                     return
                 verdict = entry["verdict"] if pending else None
                 sampler.client.write_vision_bits({ok: int(verdict == "ok"), ng: int(verdict == "ng")})
+            self._vision_prepared = target
             if pending:
-                if not valid():
-                    return
-                sampler.client.write_vision_bits({done: 1})
+                done_at = time.monotonic() + _VISION_RESULT_DELAY
                 with self.lock:
-                    entry["state"] = "sent"
-            if finished:
-                with self.lock:
-                    entry["cleared"] = True
-            else:
-                self._vision_prepared = target
+                    if entry["state"] == "queued":
+                        entry.update(state="waiting-done", doneAt=done_at)
+                        return done_at
         except WebPlcError as error:
             if pending:
                 self._vision_prepared = target
@@ -638,7 +632,7 @@ class PlcCollectorManager:
     def refresh_access(self):
         with self.lock:
             self._reset_status()
-            if self._vision_write and self._vision_write["state"] == "queued":
+            if self._vision_write and self._vision_write["state"] in _VISION_PENDING:
                 self._vision_write["state"] = "expired"
         self._wake.set()
 
@@ -647,6 +641,79 @@ class PlcCollectorManager:
         self.last_summary = None
         self.last_sample_ms = self.latency_ms = None
         self.error = ""
+        self._hmi_session = None
+
+    def web_credentials_status(self, host: str) -> dict[str, Any]:
+        try:
+            credentials = WebPlcCredentials.load(host, self.web_credentials_path)
+        except ValueError:
+            return {"username": "", "hasPassword": False, "certificateSha256": ""}
+        return {"username": credentials.username, "hasPassword": True,
+                "certificateSha256": credentials.certificate_sha256}
+
+    def save_web_credentials(self, body: WebPlcSettings) -> dict[str, Any]:
+        if not _HOST_PATTERN.fullmatch(body.host):
+            raise ValueError("请输入有效的 PLC 地址。")
+        with self._sample_lock:
+            if body.password is not None and body.password.get_secret_value():
+                credentials = WebPlcCredentials.from_password(
+                    body.username, body.password.get_secret_value(), body.certificateSha256)
+            else:
+                previous = WebPlcCredentials.load(body.host, self.web_credentials_path)
+                if previous.username != body.username.strip():
+                    raise ValueError("更换 WebPLC 账号时请同时输入密码。")
+                credentials = previous.with_certificate(body.certificateSha256)
+            credentials.save(body.host, self.web_credentials_path)
+            with self.lock:
+                if self.config.accessMode == "read-write" and self.config.host.lower() == body.host.lower():
+                    self._web_credentials_generation += 1
+                    self._reset_status()
+        self._wake.set()
+        return self.web_credentials_status(body.host)
+
+    def set_hmi_speed(self, address: str, value: float, expected: float):
+        if address not in HMI_SPEED_ADDRESSES:
+            raise HTTPException(422, "不是可设置的 HMI 参数。")
+        with self._sample_lock:
+            access = self.workcell.live_access_token()
+            with self.lock:
+                session = self._hmi_session
+                if not access or not self.connected or self._stop.is_set() or not session:
+                    raise HTTPException(409, "PLC 尚未通过 WebPLC 读写模式接入，或当前处于仿真。")
+                sampler, cfg, token = session
+                if cfg is not self.config or token != access:
+                    raise HTTPException(409, "PLC 会话已切换，请刷新读数后重试。")
+            client = sampler.client
+            if not client.write_allowed:
+                raise HTTPException(403, "当前 WebPLC 账号没有写入权限。")
+
+            test_trigger = {"VD4004": "VB4008", "VD4104": "VB4108"}.get(address)
+            addresses = (address, "MB0", "VB700", "VB800", "VD706", "VD806")
+            values = client.read((*addresses, test_trigger) if test_trigger else addresses)
+            axes_still = all(_decode_real(values[key].to_bytes(4, "big")) == 0 for key in ("VD706", "VD806"))
+            if values["MB0"] & 7 != 1 or (values["VB700"] | values["VB800"]) & 7 or not axes_still:
+                raise HTTPException(409, "设备必须处于手动模式，且作业与两个滑台轴均需停止。")
+            if test_trigger and values[test_trigger] & 3:
+                raise HTTPException(409, "定位测试的启动或停止信号尚未释放。")
+            current = _decode_real(values[address].to_bytes(4, "big"))
+            if current is None or current <= 0 or expected != current:
+                raise HTTPException(409, "PLC 当前速度与页面基准不同或无效，请重新读取。")
+            if not 0 < value <= current:
+                raise HTTPException(422, "在现场速度上限未确认前，设置值须大于零且不高于 PLC 当前速度。")
+            raw = struct.pack(">f", value)
+            target = _decode_real(raw)
+            if target is None or target <= 0:
+                raise HTTPException(422, "设置值无法表示为有效的 PLC REAL。")
+            with self.lock:
+                if cfg is not self.config or self._stop.is_set() or access != self.workcell.live_access_token():
+                    raise HTTPException(409, "PLC 会话已切换，请刷新读数后重试。")
+                if target != current:
+                    sampler.write_hmi_speed(address, target)
+            observed = client.read((address,))[address]
+            if observed != int.from_bytes(raw, "big"):
+                raise HTTPException(409, "PLC 回读值与设置值不同，请核对现场 HMI。")
+            self._wake.set()
+            return {"address": address, "value": target}
 
     def status(self) -> dict[str, Any]:
         with self.lock:
@@ -678,7 +745,7 @@ class PlcCollectorManager:
             self._save_config(next_cfg)
             if self.config != next_cfg:
                 self._reset_status()
-                if self._vision_write and self._vision_write["state"] == "queued":
+                if self._vision_write and self._vision_write["state"] in _VISION_PENDING:
                     self._vision_write["state"] = "expired"
             self.config = next_cfg
         self._wake.set()
@@ -753,7 +820,8 @@ class PlcCollectorManager:
                         wait = 0.5
                     else:
                         source = (cfg.host, cfg.port, cfg.localTsap, cfg.remoteTsap, access)
-                        sig = (source, cfg.accessMode)
+                        web = cfg.accessMode == "read-write"
+                        sig = (source, cfg.accessMode, self._web_credentials_generation if web else None)
                         if source != source_sig:
                             self._cycle_state.clear()
                             source_sig = source
@@ -766,7 +834,6 @@ class PlcCollectorManager:
                             retry_wait = 1.5
 
                         started = time.monotonic()
-                        web = cfg.accessMode == "read-write"
                         try:
                             if client is None:
                                 client = self._make_client(cfg)
@@ -782,9 +849,11 @@ class PlcCollectorManager:
                                     self.error = ""
                                     self.sample_count += 1
                                     self.last_summary = summary
-                            if accepted:
-                                self._service_vision(client, obs, cfg)
+                                    self._hmi_session = (client, cfg, access) if isinstance(client, WebPlcSampler) else None
+                            deadline = self._service_vision(client, obs, cfg) if accepted else None
                             wait = cfg.webInterval if web else max(0.05, cfg.interval - (time.monotonic() - started))
+                            if deadline is not None:
+                                wait = min(wait, max(0., deadline - time.monotonic()))
                             retry_wait = 1.5
                         except (OSError, EOFError, S7ProtocolError, WebPlcError, ValueError) as err:
                             if client is not None:
@@ -795,7 +864,7 @@ class PlcCollectorManager:
                                     if not web:
                                         self._cycle_state.clear()
                                     self._reset_status()
-                                    if self._vision_write and self._vision_write["state"] == "queued":
+                                    if self._vision_write and self._vision_write["state"] in _VISION_PENDING:
                                         self._vision_write["state"] = "expired"
                                     self.error = f"无法采集 PLC {cfg.host}:{443 if web else cfg.port}（{err}）"
                             wait = retry_wait
@@ -808,12 +877,47 @@ class PlcCollectorManager:
                     client.close()
 
 
+class HmiSpeedEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    address: str
+    value: FiniteFloat
+    expected: FiniteFloat
+
+
+class WebPlcSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    host: str
+    username: str
+    password: SecretStr | None = None
+    certificateSha256: str = ""
+
+
 def plc_router(workcell, manager: PlcCollectorManager):
     router = APIRouter(prefix=f"/api/v1/lines/{LINE}", tags=["plc"])
 
     @router.get("/plc/collector", dependencies=[Depends(require_local)])
     def get_collector():
         return manager.status()
+
+    @router.get("/plc/web-credentials", dependencies=[Depends(require_local)])
+    def get_web_credentials(host: str):
+        return manager.web_credentials_status(host.strip())
+
+    @router.put("/plc/web-credentials", dependencies=[Depends(require_local)])
+    def save_web_credentials(body: WebPlcSettings):
+        try:
+            return manager.save_web_credentials(body)
+        except OSError as err:
+            raise HTTPException(500, "无法将 WebPLC 凭据保存到本机。") from err
+        except ValueError as err:
+            raise HTTPException(422, str(err)) from err
+
+    @router.put("/plc/hmi/speed", dependencies=[Depends(require_local)])
+    def set_hmi_speed(body: HmiSpeedEdit):
+        try:
+            return manager.set_hmi_speed(body.address, body.value, body.expected)
+        except WebPlcError as err:
+            raise HTTPException(502, f"无法确认 PLC 写入结果，请检查回读。{err}") from err
 
     @router.put("/plc/collector", dependencies=[Depends(require_local)])
     def update_collector(body: PlcCollectorUpdate):

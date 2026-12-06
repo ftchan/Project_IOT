@@ -14,7 +14,7 @@ from fastapi import HTTPException
 import numpy as np
 
 from server.cycle_history import read_cycle, cycle_list
-from server.operation import AbbObservation, PlcObservation, Workcell, start_signal
+from server.operation import AbbObservation, PlcObservation, Workcell
 from server.operation_archive import OperationArchive
 from server.operation_assistant import OperationQuestion, assistant_router
 from server.operation_queries import OperationQuery, StageEdge, read_operation, record_stage_edge
@@ -41,11 +41,13 @@ class RehearsalTests(unittest.TestCase):
     def plc(self, board, stage, elapsed):
         if self.cell.plc is None:
             self.cell.observe("abb", AbbObservation(running=False, joints=[0] * 6, tcpM=[0, 0, 0],
-                                                    opMode="AUTO", tcpValid=False))
-            self.cell.observe("plc", PlcObservation(io={start_signal: 0}, running=False))
-        sample = PlcObservation(io={"M10.4": 0, "M10.5": 0, "M10.6": 0, start_signal: 1}, running=True,
+                                                    opMode="AUTO", tcpValid=False, goShuchu=1))
+        sample = PlcObservation(io={"M10.4": 0, "M10.5": 0, "M10.6": 0}, running=True,
                                 cycleId=board, stage=stage, elapsed=elapsed)
         self.cell.observe("plc", sample)
+
+    def robot_state(self, state):
+        self.cell.observe("abb", self.cell.abb[0].model_copy(update={"goShuchu": state}))
 
     def edge(self, phase, elapsed, visit=1):
         record_stage_edge(self.archive, StageEdge(cycleId="B21", stage="dispense", visit=visit,
@@ -103,23 +105,33 @@ class RehearsalTests(unittest.TestCase):
         check = lambda: plc_handoff(request)
         self.assertIsNone(check()["expected"])
         self.plc("B21", "inspect", 2)
+        self.robot_state(4)
         current = self.cell.capture_context()
         shot = save_camera_capture(SAMPLES[2].read_bytes(), current)
         handoff = check()
         self.assertEqual((handoff["cycleId"], handoff["inspectionId"], handoff["verdict"]), ("B21", shot["id"], "ng"))
         self.assertEqual(handoff["expected"], {"M10.4": 1, "M10.5": 0, "M10.6": 1})
         self.assertEqual(handoff["readback"]["M10.6"], 0)
-        self.assertIsNone(handoff["readback"]["I3.6"])
+        self.assertIsNone(handoff["readback"]["M10.7"])
         self.assertEqual(read_cycle(self.archive, "B21")["routingEvents"], [])
+        self.robot_state(6)
+        self.robot_state(1)
         self.plc("B22", "inspect", 1)
+        self.robot_state(0)
+        self.robot_state(1)
         self.assertIsNone(check()["inspectionId"])
+        self.robot_state(6)
+        self.robot_state(1)
         self.plc("B21", "inspect", 8)
+        self.robot_state(0)
+        self.robot_state(4)
         self.assertIsNone(check()["inspectionId"])
         blank = cv2.imencode(".png", np.zeros((500, 500, 3), np.uint8))[1].tobytes()
         save_camera_capture(blank, self.cell.capture_context())
-        self.assertEqual(check()["verdict"], "review")
-        self.assertEqual(set(check()["expected"].values()), {0})
+        self.assertEqual(check()["verdict"], "ng")
+        self.assertEqual(check()["expected"], {"M10.4": 1, "M10.5": 0, "M10.6": 1})
         self.plc("B21", "cure", 9)
+        self.robot_state(5)
         self.assertIsNone(check()["expected"])
 
     def test_paired_stage_events_are_idempotent_and_do_not_bridge_missing_edges(self):

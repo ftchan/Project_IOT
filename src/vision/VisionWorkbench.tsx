@@ -1,4 +1,4 @@
-import { AudioLines, Camera, Cpu, FlaskConical, History, ImagePlus, Plus } from "lucide-react";
+import { AudioLines, Camera, Cpu, FlaskConical, History, ImagePlus, Images } from "lucide-react";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -7,8 +7,11 @@ import type { TelemetryFeed } from "../sim/useTelemetry";
 import { Button, Notice, Panel, ResultBadge, developerTools, type DeveloperTool } from "../ui/common";
 import { LoadingPanel } from "../ui/Loading";
 import { OperationWorkbench } from "../ui/OperationWorkbench";
-import { visionApi, type ShotNumber, type VisionSession, type VisionSessionSummary } from "./api";
+import { visionApi, type VisionSession, type VisionSessionSummary } from "./api";
 import { CameraCapture } from "./CameraCapture";
+import { LensCorrectionOption, useLensCorrection } from "./LensCorrection";
+import { InspectionPresets } from "./InspectionPresets";
+import { maxInspectionDisplaySeconds } from "./LiveInspectionPreview";
 import { time } from "./presentation";
 import { sources, VisionResults, type VisionRecordSelection } from "./VisionResults";
 import { VisionRecordDialog } from "./VisionRecordDialog";
@@ -19,23 +22,29 @@ const VisionComparison = lazy(() => import("./VisionComparison"));
 const toolIcons: Record<DeveloperTool, typeof Camera> = {
   operation: Cpu,
   camera: Camera,
-  samples: FlaskConical,
+  presets: Images,
+  photo: ImagePlus,
   comparison: FlaskConical,
-  files: ImagePlus,
   history: History,
   speech: AudioLines,
 };
 const toolDescriptions: Record<DeveloperTool, string> = {
   operation: "管理现场 PLC / 机器人接入状态、点位绑定与 I/O 模拟调试。",
   camera: "连接本地 USB 工业相机，实时预览并手动采集质检照片。",
-  samples: "使用内置双拍测试样图，快速验证 PCB 定位与胶路分析算法。",
+  presets: "",
+  photo: "运行内置样本或上传一张 PCB 照片，定位工件并检测涂胶质量。",
   comparison: "",
-  files: "手动上传定位与胶路照片，分步执行双拍视觉质检。",
   history: "检索并查看往期采集与质检记录的完整标注图像和测量数据。",
   speech: "配置关键词语音回复规则、语音合成引擎与 AI 问答接口。",
 };
 
-export function DeveloperWorkbench({ view, query, onToolChange, feed, onBlueprint }: {
+interface InspectionDisplaySettings {
+  displaySeconds: number;
+  onSaveDisplaySeconds(seconds: number): boolean;
+}
+
+export function DeveloperWorkbench({ view, query, onToolChange, feed, onBlueprint,
+  displaySeconds, onSaveDisplaySeconds }: InspectionDisplaySettings & {
   view: DeveloperTool; query: URLSearchParams; onToolChange(tool: DeveloperTool): void;
   feed: TelemetryFeed; onBlueprint(): void;
 }) {
@@ -51,31 +60,55 @@ export function DeveloperWorkbench({ view, query, onToolChange, feed, onBlueprin
         </a>;
       })}
     </nav>
-    {view === "operation" ? <OperationWorkbench feed={feed} onBlueprint={onBlueprint}
+    {view === "presets" ? <InspectionPresets /> : view === "operation" ? <OperationWorkbench feed={feed} onBlueprint={onBlueprint}
       focusIo={query.get("section") === "io"} /> :
       view === "comparison" ? <Suspense fallback={<LoadingPanel message="正在加载同图调参…" />}>
       <VisionComparison />
     </Suspense> : view === "speech" ? <Suspense fallback={<LoadingPanel message="正在加载语音回复配置…" />}>
       <SpeechReplyWorkbench />
     </Suspense> : <VisionWorkbench key={`${view}/${query.get("record") ?? ""}`} view={view} query={query}
-      onCamera={() => onToolChange("camera")} />}
+      onCamera={() => onToolChange("camera")} displaySeconds={displaySeconds} onSaveDisplaySeconds={onSaveDisplaySeconds} />}
   </div>;
 }
 
-function VisionWorkbench({ view, query, onCamera }: {
+function DisplaySettings({ displaySeconds, onSaveDisplaySeconds }: InspectionDisplaySettings) {
+  const [draft, setDraft] = useState<string>();
+  const [feedback, setFeedback] = useState("");
+  return <Panel className="vision-input-panel">
+    <form className="vision-display-settings" onSubmit={event => {
+      event.preventDefault();
+      const duration = Number(draft ?? displaySeconds);
+      if (!Number.isInteger(duration) || duration < 1 || duration > maxInspectionDisplaySeconds) return;
+      const stored = onSaveDisplaySeconds(duration);
+      setDraft(undefined);
+      setFeedback(stored ? "已保存" : "已应用到当前页面");
+    }}>
+      <div className="vision-field">
+        <Label htmlFor="vision-display-seconds">现场质检照片展示时长（秒）</Label>
+        <Input id="vision-display-seconds" type="number" min={1} max={maxInspectionDisplaySeconds} step={1}
+          required value={draft ?? String(displaySeconds)}
+          onChange={event => { setDraft(event.target.value); setFeedback(""); }} />
+      </div>
+      <Button type="submit">保存</Button>
+      {feedback && <span role="status">{feedback}</span>}
+    </form>
+  </Panel>;
+}
+
+function VisionWorkbench({ view, query, onCamera, displaySeconds, onSaveDisplaySeconds }: InspectionDisplaySettings & {
   view: DeveloperTool;
   query: URLSearchParams;
   onCamera(): void;
 }) {
   const record = query.get("record") ?? "";
   const cameraView = view === "camera";
+  const lensCorrection = useLensCorrection(view === "photo");
   const archive = view === "history" || (cameraView && Boolean(record));
   const [openRecord, setOpenRecord] = useState<VisionRecordSelection | null>(() => archive && record ? {
     id: record, cameraOnly: cameraView,
   } : null);
   const [session, setSession] = useState<VisionSession | null>(null);
   const [recent, setRecent] = useState<VisionSessionSummary[]>([]);
-  const [selected, setSelected] = useState<ShotNumber>(1);
   const [annotated, setAnnotated] = useState(true);
   const [workpiece, setWorkpiece] = useState("");
   const [search, setSearch] = useState("");
@@ -83,47 +116,33 @@ function VisionWorkbench({ view, query, onCamera }: {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const pending = useRef(false);
-  const interacted = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const historySelect = useRef<HTMLButtonElement>(null);
   const cameraButton = useRef<HTMLButtonElement>(null);
-  const uploadPhase = useRef<ShotNumber>(1);
-  const first = session?.captures.find(shot => shot.sequence === 1);
-  const second = session?.captures.find(shot => shot.sequence === 2);
   const historySelection = recent.find(item => item.id === openRecord?.id);
 
   useEffect(() => {
-    if (view !== "samples" && view !== "history") return;
+    if (view !== "history") return;
     const controller = new AbortController();
     const { signal } = controller;
-    void visionApi.list(signal, filter).then(async response => {
+    void visionApi.list(signal, filter).then(response => {
       if (signal.aborted) return;
-      if (view === "history") {
-        setProblem("");
-        setRecent(response.sessions.filter(item => item.captureCount > 0));
-        return;
-      }
-      const sample = response.sessions.find(item => item.source === "samples");
-      if (!sample || interacted.current) return;
-      const saved = await visionApi.session(sample.id, signal);
-      if (!signal.aborted && !interacted.current) {
-        setSession(saved);
-        setSelected(2);
-      }
+      setProblem("");
+      setRecent(response.sessions.filter(item => item.captureCount > 0));
     }).catch(error => {
-      if (!signal.aborted && view === "history") setProblem(error.message);
+      if (!signal.aborted) setProblem(error.message);
     });
     return () => controller.abort();
   }, [view, filter]);
 
-  async function run(task: () => Promise<void>) {
+  async function run(task: () => Promise<VisionSession>) {
     if (pending.current) return;
-    interacted.current = true;
     pending.current = true;
     setBusy(true);
     setProblem("");
+    setSession(null);
     try {
-      await task();
+      setSession(await task());
     } catch (error) {
       setProblem(error instanceof Error ? error.message : "质检请求失败");
     } finally {
@@ -132,28 +151,12 @@ function VisionWorkbench({ view, query, onCamera }: {
     }
   }
 
-  function reset() {
-    setSession(null);
-    setWorkpiece("");
-    setSelected(1);
-    setProblem("");
-  }
-
   function submit(file: File) {
-    const sequence = uploadPhase.current;
     void run(async () => {
       if (!["image/jpeg", "image/png"].includes(file.type)) throw new Error("请选择 JPEG 或 PNG 照片");
       if (file.size > 12 * 1024 * 1024) throw new Error("照片超过 12 MiB");
-      const active = session ?? await visionApi.create("files", workpiece.trim());
-      setSession(active);
-      setSession(await visionApi.capture(active.id, sequence, file));
-      setSelected(sequence);
+      return visionApi.inspectPhoto(file, workpiece.trim(), lensCorrection.apply);
     });
-  }
-
-  function choosePhoto(sequence: ShotNumber) {
-    uploadPhase.current = sequence;
-    fileInput.current?.click();
   }
 
   return <section className={"vision-workbench " + (cameraView ? "camera-workbench" : "")} aria-label="质检开发工具">
@@ -163,16 +166,13 @@ function VisionWorkbench({ view, query, onCamera }: {
         <p className="developer-page-desc">{toolDescriptions[view]}</p>
       </div>
       {cameraView && archive && <Button ref={cameraButton} onClick={onCamera} icon={<Camera size={16} />}>返回相机</Button>}
-      {view === "samples" && <Button tone="accent" disabled={busy} icon={<FlaskConical size={16} />} onClick={() => void run(async () => {
-        setSession(await visionApi.samples());
-        setSelected(2);
-      })}>{busy ? "检测中…" : "运行双拍测试"}</Button>}
     </header>
     {cameraView && !archive && <Panel className="vision-input-panel">
       <CameraCapture onCaptured={setSession} extraActions={session && (
         <Button ref={cameraButton} onClick={() => setOpenRecord({ id: session.id, session })}>查看质检记录</Button>
       )} />
     </Panel>}
+    {cameraView && !archive && <DisplaySettings displaySeconds={displaySeconds} onSaveDisplaySeconds={onSaveDisplaySeconds} />}
     {view === "history" && <Panel className="vision-input-panel vision-history-panel">
       <div className="vision-history-toolbar">
         <form className="vision-field" onSubmit={event => { event.preventDefault(); setFilter(search.trim()); }}>
@@ -217,20 +217,20 @@ function VisionWorkbench({ view, query, onCamera }: {
         <p className="vision-history-hint">{filter ? "未找到该工件的质检记录" : "采集或上传质检照片后，记录会显示在这里。"}</p>
       )}
     </Panel>}
-    {view === "files" && <Panel className="vision-input-panel">
+    {view === "photo" && <Panel className="vision-input-panel">
       <div className="vision-upload-row">
         <div className="vision-field">
           <Label htmlFor="vision-workpiece">工件编号</Label>
-          <Input id="vision-workpiece" placeholder="自动生成" maxLength={80} disabled={Boolean(session) || busy}
-            value={session?.workpiece ?? workpiece} onChange={event => setWorkpiece(event.target.value)} />
+          <Input id="vision-workpiece" placeholder="上传时可填，留空自动生成" maxLength={80} disabled={busy}
+            value={workpiece} onChange={event => setWorkpiece(event.target.value)} />
         </div>
+        <LensCorrectionOption correction={lensCorrection} disabled={busy} />
         <div className="vision-capture-buttons">
-          <Button tone={!first?.located ? "accent" : "soft"} icon={<ImagePlus size={16} />} disabled={busy || Boolean(second)}
-            onClick={() => choosePhoto(1)}>1. 上传定位照片</Button>
-          <Button tone={first?.located && !second ? "accent" : "soft"} icon={<ImagePlus size={16} />}
-            disabled={busy || !first?.located} onClick={() => choosePhoto(2)}>2. 上传胶路照片</Button>
-          {session && <Button icon={<Plus size={15} />} disabled={busy} onClick={reset}>新建工件</Button>}
-          {busy && <span className="muted" role="status">分析中…</span>}
+          <Button tone="accent" icon={<ImagePlus size={16} />} disabled={busy || lensCorrection.loading}
+            onClick={() => fileInput.current?.click()}>上传照片</Button>
+          <Button icon={<FlaskConical size={16} />} disabled={busy}
+            onClick={() => void run(visionApi.inspectSample)}>运行测试样本</Button>
+          {busy && <span className="muted" role="status">正在定位并检测胶路…</span>}
         </div>
       </div>
       <input ref={fileInput} type="file" accept="image/jpeg,image/png" aria-label="上传质检照片" hidden
@@ -243,7 +243,7 @@ function VisionWorkbench({ view, query, onCamera }: {
     {problem && <Notice>{problem}</Notice>}
     <VisionRecordDialog record={openRecord} onOpenChange={open => { if (!open) setOpenRecord(null); }}
       restoreFocus={() => (cameraView ? cameraButton.current : historySelect.current)?.focus()} />
-    {!cameraView && session && (first || second) && <VisionResults session={session} selected={selected} onSelect={setSelected}
+    {view === "photo" && session && <VisionResults session={session}
       annotated={annotated} onToggleAnnotation={() => setAnnotated(show => !show)} />}
   </section>;
 }

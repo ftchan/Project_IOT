@@ -243,6 +243,26 @@ export function wasteTrayPose(parent: Object3D, boardSize: Vector3, tray: Object
   }
 }
 
+export function recordedWasteLanding(board: Object3D, size: Vector3, tray: Object3D, support: BoardPose): BoardPose | undefined {
+  const parent = board.parent;
+  const deck = tray.getObjectByName(wasteDeckName);
+  if (!parent || !deck) return;
+  const forward = new Vector3(0, 0, 1).applyQuaternion(board.quaternion);
+  const rotation = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), Math.atan2(forward.x, forward.z));
+  const position = board.position.clone().setY(support.position.y);
+  const bounds = trayBounds(tray, deck);
+  const sample = new Vector3();
+  const supported = (x: number, z: number) => {
+    sample.set(x, 0, z).multiply(board.scale).applyQuaternion(rotation).add(position);
+    tray.worldToLocal(parent.localToWorld(sample));
+    return sample.x > bounds.min.x + .001 && sample.x < bounds.max.x - .001 &&
+      sample.z > bounds.min.z + .001 && sample.z < bounds.max.z - .001;
+  };
+  const halfX = size.x / 2;
+  const halfZ = size.z / 2;
+  if ([-halfX, halfX].every(x => [-halfZ, halfZ].every(z => supported(x, z)))) return { position, rotation };
+}
+
 export function nearBoardPlacement(point: Vector3, target: Vector3, horizontal = .065, vertical = .055) {
   return Math.hypot(point.x - target.x, point.z - target.z) <= horizontal && Math.abs(point.y - target.y) <= vertical;
 }

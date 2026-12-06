@@ -3,13 +3,11 @@ import * as ZhHans from "blockly/msg/zh-hans";
 import { CONVEYOR_ARRIVAL } from "../sim/conveyorFeedback";
 import { PLC_START_SIGNAL, PROCESS, STEPS } from "../sim/types";
 import {
-  describePlcAddress,
-  PLC_I_ONLY_OPTIONS,
+  describeSignalAddress,
   PLC_INPUT_OPTIONS,
   PLC_OUTPUT_OPTIONS,
   PLC_PLAN_INPUT_OPTIONS,
   PLC_Q_ONLY_OPTIONS,
-  ROBOT_DI_OPTIONS,
   ROBOT_DO_OPTIONS,
 } from "./plcMemoryMap";
 
@@ -17,8 +15,8 @@ let registered = false;
 
 const STAGE_OPTIONS: [string, string][] = STEPS.map(step => [step.label, step.id]);
 
-function conveyorInputOptions(address: string): [string, string][] {
-  return [[describePlcAddress(address), address], ...PLC_PLAN_INPUT_OPTIONS.filter(([, value]) => value !== address)];
+function fixedSignal(address: string): [string, string][] {
+  return [[describeSignalAddress(address), address]];
 }
 
 const ON_OFF: [string, string][] = [
@@ -148,7 +146,7 @@ export function registerWorkcellBlocks() {
     // 1. 流程事件与控制
     {
       type: "workcell_start",
-      message0: `当模拟 PLC ${PLC_START_SIGNAL} 从 0 变 1 %1`,
+      message0: `当模拟机器人 ${PLC_START_SIGNAL} 进入 1–6 %1`,
       args0: [
         {
           type: "field_dropdown",
@@ -161,7 +159,7 @@ export function registerWorkcellBlocks() {
       ],
       nextStatement: null,
       style: "event_blocks",
-      tooltip: `准备仿真后，${PLC_START_SIGNAL} 的上升沿会执行连接在此积木下方的流程。`,
+      tooltip: `准备仿真后，${PLC_START_SIGNAL} 进入新有效状态即执行连接在此积木下方的流程。`,
     },
     {
       type: "workcell_repeat",
@@ -189,35 +187,35 @@ export function registerWorkcellBlocks() {
     },
     {
       type: "workcell_reset",
-      message0: "工作站复位（回上料口）",
+      message0: "工作站复位（回进料红外位）",
       previousStatement: null,
       nextStatement: null,
       style: "event_blocks",
-      tooltip: "将 PCB 放回普通传送带上料口，机械臂、点胶针、UV 灯、龙门架恢复初始位。",
+      tooltip: "将 PCB 放回普通传送带的红外停位，机械臂、点胶针、UV 灯、龙门架恢复初始位。",
     },
 
     // 2. 完整工艺积木（双行紧凑排版，避免左侧浮窗过宽遮挡拼搭区）
     {
       type: "step_automatic_ready",
       message0: PROCESS.blueprintAutoReady.label,
-      message1: "I0.2 启动 · M0.1 自动 · M0.2 运行 · go_shuchu=1",
+      message1: "go_shuchu=1 就绪等待",
       previousStatement: null,
       nextStatement: null,
       style: "process_blocks",
-      tooltip: "仿真 I0.2 触发后，显示 PLC 自动与运行状态，等待机器人就绪。",
+      tooltip: "机器人组输出进入 1，表示就绪等待。",
     },
     {
       type: "step_infeed_to_infrared",
-      message0: "普通传送带进料 → 黄色红外停位",
+      message0: "普通传送带红外位确认到料",
       message1: "电机 %1 · 到料回读 %2",
       args1: [
-        { type: "field_dropdown", name: "OUT", options: PLC_Q_ONLY_OPTIONS },
-        { type: "field_dropdown", name: "IN", options: conveyorInputOptions(CONVEYOR_ARRIVAL.infeed) },
+        { type: "field_dropdown", name: "OUT", options: fixedSignal("Q8.6") },
+        { type: "field_dropdown", name: "IN", options: fixedSignal(CONVEYOR_ARRIVAL.infeed) },
       ],
       previousStatement: null,
       nextStatement: null,
       style: "process_blocks",
-      tooltip: "Q8.6 启动普通传送带，I2.2 检到 PCB 或 M4.7 联锁时停止。",
+      tooltip: "PCB 默认放在黄色红外停位，I2.2 确认到料后等待 ABB 取板。",
     },
     {
       type: "step_abb_pick_and_dispense",
@@ -225,12 +223,12 @@ export function registerWorkcellBlocks() {
       message1: "时长 %1s · 机器人输出 %2",
       args1: [
         { type: "field_number", name: "SECONDS", value: 5.5, min: 2, max: 20, precision: 0.5 },
-        { type: "field_dropdown", name: "OUT", options: ROBOT_DO_OPTIONS },
+        { type: "field_dropdown", name: "OUT", options: fixedSignal("DO10_3") },
       ],
       previousStatement: null,
       nextStatement: null,
       style: "process_blocks",
-      tooltip: "机器人在普通带红外位合爪取板，等待夹爪闭合到位后抬升，沿胶路喷胶，完成后收针。",
+      tooltip: "机器人在普通带红外位合爪取板，DO10_4 闭合后抬升，沿胶路喷胶，完成后收针。",
     },
     {
       type: "step_abb_inspect_camera",
@@ -238,19 +236,19 @@ export function registerWorkcellBlocks() {
       message1: "补光 %1s · 照明 %2",
       args1: [
         { type: "field_number", name: "SECONDS", value: 1.8, min: 0.5, max: 10, precision: 0.1 },
-        { type: "field_dropdown", name: "OUT", options: PLC_Q_ONLY_OPTIONS },
+        { type: "field_dropdown", name: "OUT", options: fixedSignal("Q1.5") },
       ],
       previousStatement: null,
       nextStatement: null,
       style: "process_blocks",
-      tooltip: "go_shuchu=4 进入视觉检查。M10.7 请求补光，Q1.5 同步实际照明输出。",
+      tooltip: "go_shuchu=4 进入视觉检查。M10.7 请求拍照，Q1.5 控制照明。",
     },
     {
       type: "step_abb_place_to_uv",
       message0: "机器人放板 → UV 灯下",
       message1: "完成信号 %1",
       args1: [
-        { type: "field_dropdown", name: "IN", options: PLC_I_ONLY_OPTIONS },
+        { type: "field_dropdown", name: "IN", options: fixedSignal(PROCESS.uvPlacementSignal) },
       ],
       previousStatement: null,
       nextStatement: null,
@@ -260,15 +258,14 @@ export function registerWorkcellBlocks() {
     {
       type: "step_abb_route_after_inspection",
       message0: PROCESS.blueprintUv.routeLabel,
-      message1: "仿真结果 %1 · UV 交接回读 %2",
+      message1: "仿真结果 %1",
       args1: [
         { type: "field_dropdown", name: "RESULT", options: [["自动模拟 OK", "ok"], ["自动模拟 NG", "ng"], ["等待模拟 I/O", "io"]] },
-        { type: "field_dropdown", name: "IN", options: conveyorInputOptions("I3.6") },
       ],
       previousStatement: null,
       nextStatement: null,
       style: "process_blocks",
-      tooltip: `读取 ${PROCESS.visionSignals.done} 完成及 ${PROCESS.visionSignals.ok} OK / ${PROCESS.visionSignals.ng} NG，通过 DI10_14 / DI10_15 回传结果。OK 由机器人直接放在 UV 灯下，此时传送带静止。NG 放入废料托盘后机器人回待机位。`,
+      tooltip: `读取 ${PROCESS.visionSignals.done} 完成及 ${PROCESS.visionSignals.ok} OK / ${PROCESS.visionSignals.ng} NG，PLC 检测完成反馈为 M10.0。OK 由机器人直接放在 UV 灯下，此时传送带静止。NG 放入废料托盘后机器人回待机位。`,
     },
     {
       type: "step_uv_convey_and_cure",
@@ -276,7 +273,7 @@ export function registerWorkcellBlocks() {
       message1: "固化 %1s · 灯控 %2",
       args1: [
         { type: "field_number", name: "SECONDS", value: 3.5, min: 1, max: 20, precision: 0.5 },
-        { type: "field_dropdown", name: "OUT", options: PLC_Q_ONLY_OPTIONS },
+        { type: "field_dropdown", name: "OUT", options: fixedSignal("Q8.4") },
       ],
       previousStatement: null,
       nextStatement: null,
@@ -288,8 +285,8 @@ export function registerWorkcellBlocks() {
       message0: "UV 传送带 → 黄色红外停位",
       message1: "电机 %1 · 到料回读 %2",
       args1: [
-        { type: "field_dropdown", name: "OUT", options: PLC_Q_ONLY_OPTIONS },
-        { type: "field_dropdown", name: "IN", options: conveyorInputOptions(CONVEYOR_ARRIVAL.uv) },
+        { type: "field_dropdown", name: "OUT", options: fixedSignal("Q8.7") },
+        { type: "field_dropdown", name: "IN", options: fixedSignal(CONVEYOR_ARRIVAL.uv) },
       ],
       previousStatement: null,
       nextStatement: null,
@@ -301,19 +298,19 @@ export function registerWorkcellBlocks() {
       message0: "龙门架 → UV 红外位抓取 PCB",
       message1: "夹爪 %1",
       args1: [
-        { type: "field_dropdown", name: "OUT", options: PLC_Q_ONLY_OPTIONS },
+        { type: "field_dropdown", name: "OUT", options: fixedSignal("Q1.7") },
       ],
       previousStatement: null,
       nextStatement: null,
       style: "process_blocks",
-      tooltip: "滑台移到 UV 红外位置并下降，夹爪闭合后取板，I2.0 显示闭合到位。",
+      tooltip: "滑台移到 UV 红外位置并下降，Q1.7 闭合后取板。",
     },
     {
       type: "step_gantry_place_finished",
       message0: "龙门架 → 放置 PCB 到成品区",
       message1: "夹爪 %1",
       args1: [
-        { type: "field_dropdown", name: "OUT", options: PLC_Q_ONLY_OPTIONS },
+        { type: "field_dropdown", name: "OUT", options: fixedSignal("Q1.7") },
       ],
       previousStatement: null,
       nextStatement: null,
@@ -357,6 +354,14 @@ export function registerWorkcellBlocks() {
     {
       type: "io_uv_sensor",
       message0: `UV 传送带物料 %1 (${CONVEYOR_ARRIVAL.uv})`,
+      args0: [{ type: "field_dropdown", name: "STATE", options: ARRIVAL_STATE }],
+      previousStatement: null,
+      nextStatement: null,
+      style: "conveyor_blocks",
+    },
+    {
+      type: "io_uv_placement",
+      message0: `PCB 放置到 UV 灯下 %1 (${PROCESS.uvPlacementSignal})`,
       args0: [{ type: "field_dropdown", name: "STATE", options: ARRIVAL_STATE }],
       previousStatement: null,
       nextStatement: null,
@@ -433,7 +438,7 @@ export function registerWorkcellBlocks() {
       previousStatement: null,
       nextStatement: null,
       style: "plc_blocks",
-      tooltip: "等待指定 PLC 输入 (I) / M / V 存储区位达到目标电平后继续。",
+      tooltip: "等待机台点表中的 PLC 输入或视觉位达到目标电平后继续。",
     },
     {
       type: "plc_set_output",
@@ -444,7 +449,7 @@ export function registerWorkcellBlocks() {
       previousStatement: null,
       nextStatement: null,
       style: "plc_blocks",
-      tooltip: "指定 PLC Q / M / V 位的目标电平。实机模式根据遥测值推进蓝图。",
+      tooltip: "指定机台点表中的 PLC 输出或视觉位。实机模式根据遥测值推进蓝图。",
     },
     {
       type: "plc_bind_stage",
@@ -461,18 +466,7 @@ export function registerWorkcellBlocks() {
       tooltip: "将该工序的 PLC 触发输入和完成输出同步写入真实作业点位表。",
     },
 
-    // 7. 机器人 DSQC652 I/O 积木（DI / DO）
-    {
-      type: "robot_wait_di",
-      message0: "等待机器人 DI %1",
-      args0: [{ type: "field_dropdown", name: "ADDR", options: ROBOT_DI_OPTIONS }],
-      message1: "状态为 %1",
-      args1: [{ type: "field_dropdown", name: "STATE", options: ON_OFF }],
-      previousStatement: null,
-      nextStatement: null,
-      style: "robot_io_blocks",
-      tooltip: "等待 DSQC652 机器人数字量输入 (DI10_0–DI10_15) 达到目标电平后继续。",
-    },
+    // 7. ABB 输出
     {
       type: "robot_set_do",
       message0: "输出机器人 DO %1",
@@ -482,7 +476,7 @@ export function registerWorkcellBlocks() {
       previousStatement: null,
       nextStatement: null,
       style: "robot_io_blocks",
-      tooltip: "控制 DSQC652 机器人数字量输出 (DO10_0–DO10_15) 开关状态。",
+      tooltip: "设定仿真夹爪或喷胶输出，实机模式回读 ABB 输出。",
     },
   ]);
 }
@@ -510,7 +504,7 @@ export const WORKCELL_TOOLBOX: Blockly.utils.toolbox.ToolboxDefinition = {
         { kind: "block", type: "step_infeed_to_infrared", fields: { OUT: "Q8.6", IN: CONVEYOR_ARRIVAL.infeed } },
         { kind: "block", type: "step_abb_pick_and_dispense", fields: { SECONDS: 5.5, OUT: "DO10_3" } },
         { kind: "block", type: "step_abb_inspect_camera", fields: { SECONDS: 1.8, OUT: "Q1.5" } },
-        { kind: "block", type: "step_abb_route_after_inspection", fields: { RESULT: "ok", IN: "I3.6" } },
+        { kind: "block", type: "step_abb_route_after_inspection", fields: { RESULT: "ok" } },
         { kind: "block", type: "step_uv_convey_and_cure", fields: { SECONDS: 3.5, OUT: "Q8.4" } },
         { kind: "block", type: "step_uv_convey_to_infrared", fields: { OUT: "Q8.7", IN: CONVEYOR_ARRIVAL.uv } },
         { kind: "block", type: "step_gantry_pick_pcb", fields: { OUT: "Q1.7" } },
@@ -526,6 +520,7 @@ export const WORKCELL_TOOLBOX: Blockly.utils.toolbox.ToolboxDefinition = {
         { kind: "block", type: "io_infeed_sensor" },
         { kind: "block", type: "io_uv_belt" },
         { kind: "block", type: "io_uv_lamp" },
+        { kind: "block", type: "io_uv_placement" },
         { kind: "block", type: "io_uv_sensor" },
       ],
     },
@@ -565,7 +560,6 @@ export const WORKCELL_TOOLBOX: Blockly.utils.toolbox.ToolboxDefinition = {
       name: "机器人 I/O",
       categorystyle: "robot_io_category",
       contents: [
-        { kind: "block", type: "robot_wait_di", fields: { ADDR: "DI10_6", STATE: "ON" } },
         { kind: "block", type: "robot_set_do", fields: { ADDR: "DO10_3", STATE: "ON" } },
       ],
     },

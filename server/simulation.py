@@ -40,31 +40,28 @@ def cycle_id(number):
 
 
 def inspection_result(number):
-    if number % 23 == 8:
-        return "review"
-    if number == FIRST_CYCLE or number % 31 == 12:
-        return "ng"
-    return "ok"
+    return camera_records(number)[0]["result"]
 
 
 @lru_cache(maxsize=64)
 def camera_records(number):
     identifier = cycle_id(number)
-    result = inspection_result(number)
+    missing_sample = number % 23 == 8
+    result = "ng" if missing_sample or number == FIRST_CYCLE or number % 31 == 12 else "ok"
+    image, reason = {
+        "ok": ("pcb-glue-ok.jpg", "红胶胶路连续，宽度在设定公差内"),
+        "ng": ("pcb-glue-gap.jpg", "胶路上边缘连续性异常"),
+    }[result]
     return (
         {
             "cycleId": identifier, "captureSeq": 2, "at": TIMELINE["inspection"],
             "result": result,
-            "image": {"ok": "pcb-glue-ok.jpg", "ng": "pcb-glue-gap.jpg", "review": None}[result],
-            "measurements": {} if result == "review" else {
+            "image": None if missing_sample else image,
+            "measurements": {} if missing_sample else {
                 "widthMm": 1.42, "widthMinMm": 1.20, "widthMaxMm": 1.60,
                 "gapMm": 2.10 if result == "ng" else 0.0,
             },
-            "reason": {
-                "ok": "红胶胶路连续，宽度在设定公差内",
-                "ng": "胶路上边缘连续性异常",
-                "review": "相机样本缺失，等待复核",
-            }[result],
+            "reason": "相机样本缺失，请复拍" if missing_sample else reason,
         },
     )
 
@@ -154,7 +151,7 @@ def robot_angles(seconds, decision="ok"):
     elif seconds <= end:
         x, y, z = glue_board_position(glue_progress(seconds))
     else:
-        delivery = ROBOT_DELIVERY if decision == "ok" else ROBOT_REJECT if decision == "ng" else ROBOT_DELIVERY[:6]
+        delivery = ROBOT_DELIVERY if decision == "ok" else ROBOT_REJECT
         x, y, z = follow_points(seconds, delivery)
     y += PROCESS["robotGripDrop"]
 
@@ -228,17 +225,16 @@ def frame(number, seconds):
     t = TIMELINE
     accepted = result == "ok"
     gantry_x, gantry_y, gantry_opening = gantry_pose(seconds) if accepted else (GANTRY["dropX"], GANTRY["raisedY"], .9)
-    infeed_travel = math.dist(PART["infeed"], PART["infrared"]) * ease(progress(seconds, 0, t["infrared"]))
+    at_infeed_sensor = seconds < t["robotGrasp"]
     belt_travel = (math.dist(PART["uvIn"], PART["uvDwell"]) * ease(progress(seconds, t["uvMove"], t["uvStop"]))
                    + math.dist(PART["uvDwell"], PART["gantryIn"]) * ease(progress(seconds, t["uvResume"], t["uvEnd"])))
     gripper = (
         (t["robotAtPick"], (0.90,)), (t["robotGrasp"], (PROCESS["robotClosedOpening"],)),
+        (t["robotRelease"], (PROCESS["robotClosedOpening"],)), (t["robotOpen"], (0.90,)),
     )
-    if result != "review":
-        gripper += ((t["robotRelease"], (PROCESS["robotClosedOpening"],)), (t["robotOpen"], (0.90,)))
     robot_opening = follow_points(seconds, gripper)[0]
     captures = [shot for shot in camera_records(number) if shot["at"] <= seconds]
-    verdict_ready = bool(captures and result != "review")
+    verdict_ready = bool(captures)
 
     return {
         "cycleId": identifier, "sequence": int(round(seconds * HZ)), "elapsed": seconds,
@@ -249,20 +245,20 @@ def frame(number, seconds):
         "plc": {
             "step": index + 1, "captureSeq": len(captures),
             "io": {
+                PROCESS["conveyorArrival"]["infeed"]: at_infeed_sensor,
                 VISION_SIGNALS["ok"]: verdict_ready and accepted,
                 VISION_SIGNALS["ng"]: verdict_ready and result == "ng",
                 VISION_SIGNALS["done"]: verdict_ready,
                 VISION_SIGNALS["internalDone"]: verdict_ready,
-                VISION_SIGNALS["internalOk"]: verdict_ready and accepted,
             },
-            "infrared": t["infrared"] <= seconds < t["robotGrasp"],
-            "infeedTravel": round(infeed_travel, 5),
+            "infrared": at_infeed_sensor,
+            "infeedTravel": 0,
             "dispensing": t["dispenseStart"] <= seconds < t["dispenseEnd"],
             "uvLampOn": accepted and t["uvStop"] <= seconds < t["uvResume"],
             "beltTravel": round(belt_travel, 5) if accepted else 0,
             "gantryX": gantry_x, "gantryY": gantry_y, "gantryOpening": gantry_opening,
             "glueProgress": round(glue_progress(seconds), 6),
-            "glueGap": result == "ng",
+            "glueGap": bool(camera_records(number)[0]["measurements"].get("gapMm")),
         },
         "abb": {
             "program": "PCB_Dispense", "joints": joints, "tcpM": tcp,
@@ -277,7 +273,7 @@ def summary(number):
     return {
         "cycleId": cycle_id(number), "duration": DURATION,
         "result": result, "captureCount": len(camera_records(number)),
-        "destination": "finished" if result == "ok" else "reject" if result == "ng" else None,
+        "destination": "finished" if result == "ok" else "reject",
     }
 
 

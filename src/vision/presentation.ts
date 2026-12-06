@@ -1,7 +1,7 @@
 import type { QualityCheck, ShotNumber, VisionCapture } from "./api";
 
 export const phase = (shot: ShotNumber) => shot === 1 ? "定位照片" : "胶路照片";
-export const status = (shot: VisionCapture) => ({ located: "已定位", ok: "合格", ng: "不合格", review: "待复核" })[shot.status];
+export const status = (shot: VisionCapture) => ({ located: "已定位", ok: "合格", ng: "不合格" })[shot.status];
 export const statusTone = (shot: VisionCapture) => shot.status === "located" ? "ok" : shot.status;
 export function checkReading(check: QualityCheck) {
   const unit = check.unit ? " " + check.unit : "";
@@ -9,7 +9,7 @@ export function checkReading(check: QualityCheck) {
   return (check.value === null ? "未测得" : check.value + unit) + "（要求 " + limit + unit + "）";
 }
 export const evidenceUrl = (shot: VisionCapture, annotated = true) =>
-  (annotated ? shot.overlayUrl : shot.imageUrl) + "?at=" + encodeURIComponent(shot.capturedAt);
+  (annotated && (shot.judgmentSource !== "operator" || shot.located) ? shot.overlayUrl : shot.imageUrl) + "?at=" + encodeURIComponent(shot.capturedAt);
 export const time = (stamp: string) => new Date(stamp).toLocaleString("zh-CN", {
   month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
 });
@@ -32,20 +32,26 @@ export function glueRows(glue: NonNullable<VisionCapture["glue"]>) {
   } satisfies Record<string, MeasurementRow>;
 }
 
+export function positioningMeasurements(pose: NonNullable<VisionCapture["pose"]>, compact = false): MeasurementRow[] {
+  const rows: MeasurementRow[] = [
+    ["PCB 中心", pose.boardCenterPx.join(" / ") + " px"],
+    ["PCB 方向", pose.angleDeg.toFixed(2) + "°"],
+  ];
+  if (pose.targetCenterPx) rows.splice(1, 0, ["U6 目标中心", pose.targetCenterPx.join(" / ") + " px"]);
+  for (const target of pose.targetPaths ?? []) {
+    const point = target.pathPx[Math.floor(target.pathPx.length / 2)];
+    if (point) rows.push([target.label, point.join(" / ") + " px"]);
+  }
+  if (!compact && pose.inliers != null && pose.matchPct != null && pose.reprojectionPx != null) {
+    rows.push(["配准内点", pose.inliers + " · " + pose.matchPct + "%"],
+      ["重投影误差中位值", pose.reprojectionPx + " px"]);
+  }
+  return rows;
+}
+
 export function measurements(shot?: VisionCapture, compact = false): MeasurementRow[] {
   const { pose, glue } = shot ?? {};
-  if (pose && (shot?.sequence === 1 || pose.method === "outline")) {
-    const positioning: MeasurementRow[] = [
-      ["PCB 中心", pose.boardCenterPx.join(" / ") + " px"],
-      ["PCB 方向", pose.angleDeg.toFixed(2) + "°"],
-    ];
-    if (pose.targetCenterPx) positioning.splice(1, 0, ["U6 目标中心", pose.targetCenterPx.join(" / ") + " px"]);
-    if (!compact && pose.inliers != null && pose.matchPct != null && pose.reprojectionPx != null) {
-      positioning.push(["配准内点", pose.inliers + " · " + pose.matchPct + "%"],
-        ["重投影误差中位值", pose.reprojectionPx + " px"]);
-    }
-    return positioning;
-  }
+  if (pose && (shot?.sequence === 1 || pose.method === "outline")) return positioningMeasurements(pose, compact);
   if (!glue) return [];
   const { presence, coverage, gap, location, median, range, spread, spill, residue } = glueRows(glue);
   const coating = [coverage, gap, median];

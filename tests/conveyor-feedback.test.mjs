@@ -51,13 +51,14 @@ function createScene() {
   };
 }
 
-test("either PLC arrival bit stops ordinary infeed regardless of the physical sensor inputs", () => {
+test("ordinary infeed stops only for its own physical sensor", () => {
   const points = [{ address: "Q8.6", action: "infeed-belt", plcValue: true, active: true },
     { address: "I2.2", action: "infeed-sensor", active: true },
     { address: "I1.7", action: "uv-sensor", active: false }];
-  for (const [infeed, uv, expected] of [[0, 0, true], [1, 0, false], [0, 1, false], [1, 1, false]]) {
-    const { requested, infeedArrived, uvArrived } = readInfeedSignals({ "Q8.6": 1, "M4.7": infeed, "M4.4": uv }, points, false);
-    assert.equal(infeedRuns(requested, infeedArrived, uvArrived), expected);
+  for (const [infeed, uv, expected] of [[0, 0, true], [1, 0, false], [0, 1, true], [1, 1, false]]) {
+    const { requested, infeedArrived, uvArrived } = readInfeedSignals({ "Q8.6": 1, "I2.2": infeed, "I1.7": uv }, points, false);
+    assert.equal(infeedRuns(requested, infeedArrived), expected);
+    assert.equal(uvArrived, Boolean(uv));
   }
   assert.deepEqual(readInfeedSignals({ "Q8.6": 0, "M4.4": 1 }, points, true),
     { requested: true, infeedArrived: true, uvArrived: false });
@@ -65,7 +66,7 @@ test("either PLC arrival bit stops ordinary infeed regardless of the physical se
   assert.equal(readInfeedSignals({ "Q8.6": 1 }, undefined, false).requested, true);
 });
 
-test("live Blockly freezes infeed travel for either arrival and resumes without advancing skipped travel", () => {
+test("live Blockly keeps the PCB at the infeed sensor while the belt follows PLC signals", () => {
   const { scene, belt, board } = createScene();
   const runner = new BlueprintRunner();
   const program = { version: 1, loop: false, steps: [{ kind: "infeed_to_infrared", duration: 0.2 }] };
@@ -76,19 +77,15 @@ test("live Blockly freezes infeed travel for either arrival and resumes without 
   }
 
   render(0, true);
+  const waitingPosition = board.position.clone();
+  assert.equal(waitingPosition.x, belt.infraredStopX);
   render(40, true);
   const running = belt.travel;
-  const runningPosition = board.position.clone();
   assert.ok(running < 0);
   render(80, true, false, true);
-  render(400, true, false, true);
-  assert.equal(belt.travel, running);
-  assert.equal(belt.opening, 0);
-  assert.ok(board.position.equals(runningPosition));
-
-  render(440, true);
-  assert.ok(Math.abs(belt.travel - running + 0.18 * 0.04) < 1e-9);
   const resumed = belt.travel;
+  assert.ok(resumed < running);
+  assert.ok(board.position.equals(waitingPosition));
   render(480, true, true);
   assert.equal(belt.travel, resumed);
   assert.equal(belt.opening, 0);
@@ -99,17 +96,19 @@ test("live Blockly freezes infeed travel for either arrival and resumes without 
   assert.equal(belt.travel, resumed);
   render(600, true);
   assert.ok(belt.travel < resumed);
+  assert.ok(board.position.equals(waitingPosition));
 });
 
-test("Blockly debug keeps ordinary infeed stopped until both simulated arrival bits clear", () => {
+test("Blockly debug stops each conveyor at its own simulated sensor", () => {
   const { scene, belt, uv, board } = createScene();
   const runner = new BlueprintRunner();
   const program = { version: 1, loop: false, steps: [
+    { kind: "set_infeed_sensor", active: false },
     { kind: "set_infeed_belt", active: true },
     { kind: "set_uv_belt", active: true },
     { kind: "set_uv_sensor", active: true },
     { kind: "delay" },
-    { kind: "plc_set_output", address: "M4.7", active: true },
+    { kind: "set_infeed_sensor", active: true },
     { kind: "set_uv_sensor", active: false },
     { kind: "delay" },
     { kind: "set_infeed_sensor", active: false },
@@ -119,25 +118,89 @@ test("Blockly debug keeps ordinary infeed stopped until both simulated arrival b
       undefined, elapsed * 1000);
   }
 
-  render(1);
+  render(1.5);
   const running = belt.travel;
-  const runningPosition = board.position.clone();
+  const waitingPosition = board.position.clone();
+  assert.equal(waitingPosition.x, belt.infraredStopX);
   const uvTravel = uv.travel;
-  render(1.75);
-  assert.equal(belt.travel, running);
-  assert.equal(belt.opening, 0);
-  assert.ok(board.position.equals(runningPosition));
-  assert.notEqual(uv.travel, uvTravel);
-  render(3.25);
-  assert.equal(belt.travel, running);
+  render(2.25);
+  assert.ok(belt.travel < running);
+  assert.ok(board.position.equals(waitingPosition));
+  assert.equal(uv.travel, uvTravel);
+  render(2.65);
+  const stopped = belt.travel;
+  render(3.75);
+  assert.equal(belt.travel, stopped);
   assert.equal(belt.opening, 0);
   assert.equal(belt.infrared, true);
-  render(3.75);
-  assert.ok(belt.travel < running);
+  assert.notEqual(uv.travel, uvTravel);
+  render(4.25);
+  assert.ok(belt.travel < stopped);
   assert.ok(belt.opening > 0);
+  assert.ok(board.position.equals(waitingPosition));
 });
 
-test("Blockly presets use physical sensors and preserve the mapped interlock feedback", () => {
+test("blueprint simulation overrides drive the scene and expose the effective I/O", () => {
+  const { scene, belt, uv, board } = createScene();
+  scene.motion = { infeed: new Vector3(.4, 0, 0), pickup: new Vector3(-.35, 0, 0),
+    uvEntry: new Vector3(.283, .84, .48), uvDwell: new Vector3(.12, .84, .48), uvExit: new Vector3(-.78, .84, .48), beltYaw: 0 };
+  const gantry = { setX(x) { this.x = x; }, setY(y) { this.y = y; }, setOpening(value) { this.opening = value; } };
+  const camera = { setFlash(value) { this.on = value; }, getLensCenter() { return null; } };
+  const glue = { getOutlet(out) { return out.set(.8, 1, .5); }, setNeedleExtension(value) { this.extension = value; }, setResinEndpoint() {} };
+  const robot = { getJointAngles: () => [0, 0, 0, 0, 0, 0], aimWorkpiece() {}, setOpening(value) { this.opening = value; } };
+  const robotGroup = new Group();
+  scene.parent.add(robotGroup);
+  scene.robot = { action: robot, group: robotGroup };
+  scene.gantry = { action: gantry, group: new Group() };
+  scene.glue = glue;
+  scene.camera = camera;
+  scene.pcb.board.resinPoint = () => null;
+  const runner = new BlueprintRunner();
+  const program = { version: 1, loop: false, steps: [{ kind: "delay", duration: 10 }] };
+  const run = { mode: "debug", state: "paused", runId: 1, loop: false, speed: 1, elapsed: 1 };
+  const draw = (time, overrides) => runner.apply(scene, program, run, undefined, time,
+    Object.entries(overrides).map(([address, override]) => ({ address, override })));
+  const overrides = { "I3.6": true, "I1.7": true, "Q8.7": true, "Q8.6": true, "I2.2": false, "Q8.4": true, "Q1.5": true,
+    "Q1.7": true, "DO10_3": true, "DO10_4": true, "VD702": 315, "VD802": 0, go_shuchu: 4, "M10.7": true };
+  draw(0, overrides);
+  const { io } = draw(100, overrides);
+  assert.equal(io.go_shuchu, 4);
+  assert.equal(io["M10.7"], true);
+  assert.ok(board.position.equals(scene.motion.uvExit));
+  assert.ok(belt.travel < 0);
+  assert.equal(uv.travel, 0);
+  assert.equal(uv.lamp, true);
+  assert.equal(camera.on, true);
+  assert.equal(glue.extension, 1);
+  assert.equal(gantry.opening, .12);
+  assert.ok(robot.opening <= .2);
+  assert.ok(Math.abs(io.VD702 - 315) < 1e-6);
+  assert.ok(Math.abs(io.VD802) < 1e-6);
+  const moved = draw(200, { ...overrides, VD702: 500, VD706: 40, VD802: 100, VD806: 20 }).io;
+  assert.ok(Math.abs(moved.VD702 - 319) < 1e-6);
+  assert.ok(Math.abs(moved.VD802 - 2) < 1e-6);
+  const held = draw(300, { ...overrides, "I0.0": false, VD702: 500, VD706: 40, go_shuchu: 5, "M10.4": true, "M10.5": true });
+  assert.equal(held.io.VD702, moved.VD702);
+  assert.equal(held.io["M10.4"], false);
+  assert.equal(held.io["M10.5"], false);
+});
+
+test("stored blueprint migration bypasses retired I/O blocks and retains their successors", () => {
+  const state = { blocks: { blocks: [{ type: "workcell_start", next: { block: {
+    type: "robot_wait_di", id: "retired", fields: { ADDR: "DI10_5" }, next: { block: {
+      type: "plc_wait_input", id: "sensor", fields: { ADDR: "M4.7", STATE: "ON" }, next: { block: {
+        type: "plc_set_output", id: "obsolete", fields: { ADDR: "Q12.5" }, next: { block: { type: "workcell_delay", id: "keep" } },
+      } },
+    } },
+  } } }] } };
+  const migrated = compiler.migrateBlueprintWorkspace(state).blocks.blocks[0].next.block;
+  assert.equal(migrated.id, "sensor");
+  assert.equal(migrated.fields.ADDR, "I2.2");
+  assert.equal(migrated.next.block.id, "keep");
+  assert.equal(state.blocks.blocks[0].next.block.id, "retired");
+});
+
+test("Blockly presets use physical sensors and migrate legacy arrival fields", () => {
   const ws = new Blockly.Workspace();
   try {
     Blockly.serialization.workspaces.load(compiler.createDefaultWorkspaceState(), ws);
@@ -164,12 +227,12 @@ test("Blockly presets use physical sensors and preserve the mapped interlock fee
   }
 });
 
-test("Blockly compiles only the flow connected to the enabled PLC startup block", () => {
+test("Blockly compiles only the flow connected to the enabled robot startup block", () => {
   const ws = new Blockly.Workspace();
   try {
     Blockly.serialization.workspaces.load(compiler.createDefaultWorkspaceState(), ws);
     const start = ws.getBlockById("start-main");
-    assert.match(start.toString(), /I0\.2 从 0 变 1/);
+    assert.match(start.toString(), /go_shuchu 进入 1–6/);
     assert.ok(compiler.compileWorkspace(ws, {}).program.steps.length > 0);
     start.setDisabledReason(true, "test");
     assert.deepEqual(compiler.compileWorkspace(ws, {}).program.steps, []);
@@ -184,10 +247,10 @@ test("Blockly compiles only the flow connected to the enabled PLC startup block"
 });
 
 test("Blockly debug does not begin the first action while waiting for the startup input", () => {
-  const { scene, belt } = createScene();
+  const { scene, belt, board } = createScene();
   const runner = new BlueprintRunner();
   const program = { version: 1, loop: false, steps: [
-    { kind: "set_infeed_belt", active: true, duration: 1 },
+    { kind: "infeed_to_infrared", duration: 1 },
   ] };
   const run = { mode: "debug", state: "waiting", runId: 1, loop: false, speed: 1, elapsed: 0 };
   assert.equal(runner.apply(scene, program, run, undefined, 1000), null);
@@ -195,7 +258,9 @@ test("Blockly debug does not begin the first action while waiting for the startu
   assert.equal(belt.travel, 0);
   const active = runner.apply(scene, program, { ...run, state: "running", elapsed: 0.5 }, undefined, 1100);
   assert.equal(active.state, "running");
-  assert.ok(belt.opening > 0);
+  assert.equal(belt.travel, 0);
+  assert.equal(belt.infrared, true);
+  assert.equal(board.position.x, belt.infraredStopX);
 });
 
 test("standard automatic blueprint shows both complete PLC-controlled branches", async () => {
@@ -250,8 +315,13 @@ test("standard automatic blueprint shows both complete PLC-controlled branches",
   const pending = draw(reject, .8);
   assert.equal(pending.stepLabel, "等待相机判定");
   assert.ok(aim.distanceTo(scene.waste.position) > .1);
+  const result = draw(reject, .5 / program.steps[reject].duration, { [reject]: "ng" });
+  assert.ok(result.activeSignals.some(signal => signal.startsWith("M10.6")));
+  assert.ok(!result.activeSignals.some(signal => signal.startsWith("M10.4")));
+  const sent = draw(reject, 1.1 / program.steps[reject].duration, { [reject]: "ng" });
+  assert.ok(sent.activeSignals.some(signal => signal.startsWith("M10.4")));
   const rejected = draw(reject, .99, { [reject]: "ng" });
-  assert.ok(rejected.activeSignals.some(signal => signal.startsWith("M10.6")));
+  assert.ok(rejected.activeSignals.every(signal => !/^M10\.[456]/.test(signal)));
   assert.equal(rejected.goShuchu, 6);
   assert.equal(uv.travel, 0);
   assert.equal(uv.lamp, false);
@@ -259,10 +329,10 @@ test("standard automatic blueprint shows both complete PLC-controlled branches",
   assert.ok(draw(accept - 1, .75, { [reject]: "ng" }).activeSignals.includes("相机采图"));
 
   const decisions = { [reject]: "ng", [accept]: "ok" };
-  const handoff = draw(accept, .72, decisions);
+  const handoff = draw(accept, .84, decisions);
   assert.ok(handoff.activeSignals.some(signal => signal.includes("I3.6")));
-  assert.ok(handoff.activeSignals.some(signal => signal.startsWith("M10.5")));
-  assert.notEqual(handoff.goShuchu, 5);
+  assert.ok(handoff.activeSignals.every(signal => !/^M10\.[456]/.test(signal)));
+  assert.equal(handoff.goShuchu, 5);
   assert.ok(board.position.equals(scene.motion.uvDwell));
   draw("uv_convey_and_cure", .5, decisions);
   assert.ok(board.position.equals(scene.motion.uvDwell));
@@ -272,8 +342,9 @@ test("standard automatic blueprint shows both complete PLC-controlled branches",
   draw("uv_convey_to_infrared", .96, decisions);
   assert.equal(uv.lamp, false);
   assert.equal(uv.infrared, true);
-  assert.ok(draw("gantry_pick_pcb", .95, decisions).activeSignals.some(signal => signal.includes("M4.1")));
-  assert.equal(draw("gantry_place_finished", 1, decisions).goShuchu, 5);
+  assert.ok(draw("gantry_pick_pcb", .95, decisions).activeSignals.some(signal => signal.includes("Q1.7")));
+  assert.equal(draw("gantry_place_finished", .9, decisions).goShuchu, 5);
+  assert.equal(draw("gantry_place_finished", 1, decisions).goShuchu, 1);
   assert.ok(board.position.equals(finished.position));
   scene.finishedBox.clear();
 });

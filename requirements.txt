@@ -1,5 +1,6 @@
 fastapi>=0.115,<1
 uvicorn>=0.34,<1
+watchfiles>=1,<2
 websockets>=15,<18
 opencv-python-headless>=4.10,<5
 pypinyin==0.55.0

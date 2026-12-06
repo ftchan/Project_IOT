@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { JSDOM } from "jsdom";
-import { BufferGeometry, Float32BufferAttribute, Group, OrthographicCamera, Scene, Vector3 } from "three";
+import { Group, OrthographicCamera, Scene, Vector3 } from "three";
 import { createServer } from "vite";
 
-let vite, Runtime, MonitorEffects, STEPS, readPlcSelectedMode;
+let vite, Runtime, MonitorEffects, STEPS, WORKCELL_POINTS;
 
 before(async () => {
   vite = await createServer({
@@ -14,43 +14,16 @@ before(async () => {
   ({ Runtime } = await vite.ssrLoadModule("/src/scene/Runtime.ts"));
   ({ MonitorEffects } = await vite.ssrLoadModule("/src/scene/MonitorEffects.ts"));
   ({ STEPS } = await vite.ssrLoadModule("/src/sim/types.ts"));
-  ({ readPlcSelectedMode } = await vite.ssrLoadModule("/src/sim/workcellIo.ts"));
+  ({ WORKCELL_POINTS } = await vite.ssrLoadModule("/src/sim/workcellIo.ts"));
 });
 
 after(async () => { await vite?.close(); });
 
-test("the product monitor follows both levels of the physical PLC selector", () => {
-  assert.equal(readPlcSelectedMode({ "I0.1": 0, "M0.1": 1 }), "manual");
-  assert.equal(readPlcSelectedMode({ "I0.1": true, "M0.0": 1 }), "auto");
-  assert.equal(readPlcSelectedMode({ "I0.1": 1 }), "auto");
-  assert.equal(readPlcSelectedMode({ "I0.1": false }), "manual");
-  assert.equal(readPlcSelectedMode({ "M0.1": 1 }), "auto");
-  assert.equal(readPlcSelectedMode(null), "unknown");
-});
-
-test("the monitor displays only TCP samples inside the selected job", () => {
-  const geometry = new BufferGeometry();
-  const samples = new Float32BufferAttribute(30, 3);
-  geometry.setAttribute("position", samples);
-  let abb = { tcpM: [.1, 1, 0], tcpValid: true, observedAtMs: 999 };
-  const runtime = Object.assign(Object.create(Runtime.prototype), {
-    handlers: { readAbbLive: () => abb }, layoutGeneration: 0, path: { geometry },
-    lastPoint: new Vector3(), position: new Vector3(), tracePositions: samples.array,
-    visiblePath: false, invalidate() {},
-  });
-  const first = { cycleId: "first", startedAtMs: 1000, running: true };
-  runtime.updateMonitorJobTrace(first);
-  assert.equal(geometry.drawRange.count, 0);
-  abb = { ...abb, tcpM: [.2, 1, 0], observedAtMs: 1100 };
-  runtime.updateMonitorJobTrace(first);
-  runtime.updateMonitorJobTrace(first);
-  assert.equal(geometry.drawRange.count, 1);
-  abb = { ...abb, tcpM: [.3, 1, 0], observedAtMs: 1200 };
-  runtime.updateMonitorJobTrace({ ...first, running: false });
-  assert.equal(geometry.drawRange.count, 1);
-  runtime.updateMonitorJobTrace({ cycleId: "second", startedAtMs: 1500, running: true });
-  assert.equal(geometry.drawRange.count, 0);
-  geometry.dispose();
+test("the shared workcell list exposes only the configured machine points", () => {
+  assert.deepEqual(WORKCELL_POINTS.map(point => point.address).sort(), [
+    "I0.0", "I1.7", "I2.2", "I3.6", "Q1.5", "Q1.7", "Q8.4", "Q8.6", "Q8.7",
+    "VD702", "VD706", "VD802", "VD806", "DO10_3", "DO10_4", "M10.0", "M10.4", "M10.5", "M10.6", "M10.7",
+  ].sort());
 });
 
 function monitor(t) {

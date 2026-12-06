@@ -1,8 +1,13 @@
+import asyncio
+import json
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
+from starlette.websockets import WebSocket
 
+from server import speech_api
 from server.speech import Engines, Recognition, Settings, spoken_command, strip_wake_prefix
 
 
@@ -36,6 +41,53 @@ class FakeModel:
     def reset(self, _stream):
         self.text = ""
         self.endpoint = False
+
+
+class BrowserSpeechTests(unittest.IsolatedAsyncioTestCase):
+    async def test_browser_silence_keeps_listening_without_the_native_microphone(self):
+        incoming, outgoing = asyncio.Queue(), asyncio.Queue()
+        socket = WebSocket({
+            "type": "websocket", "scheme": "ws", "path": "/ws/v1/speech",
+            "query_string": b"source=browser&rate=48000",
+            "headers": [(b"host", b"localhost:18872"), (b"origin", b"http://localhost:18872")],
+            "client": ("127.0.0.1", 54321),
+        }, incoming.get, outgoing.put)
+        incoming.put_nowait({"type": "websocket.connect"})
+
+        class ProbeRecognition(Recognition):
+            def accept(self, samples):
+                super().accept(samples)
+                self.publish("accepted_audio", rate=self.rate, size=len(samples), peak=float(np.max(samples)))
+
+        settings = Settings.model_validate_json(Path(speech_api.__file__).with_name("speech_config.json").read_text(encoding="utf-8"))
+        engines = Engines(settings, {}, FakeModel(), FakeModel())
+        with patch.object(speech_api, "engines", engines), patch.object(speech_api, "Recognition", ProbeRecognition), \
+                patch.dict("sys.modules", {"sounddevice": None}):
+            session = asyncio.create_task(speech_api.speech_events(socket))
+
+            async def receive():
+                frame = await asyncio.wait_for(outgoing.get(), 2)
+                return json.loads(frame["text"])
+
+            try:
+                self.assertEqual((await asyncio.wait_for(outgoing.get(), 2))["type"], "websocket.accept")
+                self.assertEqual((await receive())["state"], "idle")
+                silence = bytes(960 * 4)
+                for _ in range(105):
+                    incoming.put_nowait({"type": "websocket.receive", "bytes": silence})
+                    frame = await receive()
+                    self.assertEqual((frame["type"], frame["rate"], frame["size"], frame["peak"]),
+                                     ("accepted_audio", 48000, 960, 0))
+                incoming.put_nowait({"type": "websocket.receive", "text": "suspend"})
+                self.assertEqual((await receive())["state"], "suspended")
+                incoming.put_nowait({"type": "websocket.receive", "text": "resume"})
+                self.assertEqual((await receive())["reason"], "resumed")
+                signal = np.full(960, .125, dtype="<f4").tobytes()
+                incoming.put_nowait({"type": "websocket.receive", "bytes": signal})
+                self.assertEqual((await receive())["peak"], .125)
+            finally:
+                incoming.put_nowait({"type": "websocket.disconnect", "code": 1000})
+                await asyncio.wait_for(session, 2)
 
 
 class SpeechTests(unittest.TestCase):
@@ -186,6 +238,10 @@ class SpeechTests(unittest.TestCase):
         ):
             with self.subTest(blocked=blocked):
                 self.assertIsNone(spoken_command(self.commands, blocked))
+
+        for retired in ("打开生产数据", "查看产量统计", "良率统计"):
+            with self.subTest(retired=retired):
+                self.assertIsNone(spoken_command(self.commands, retired))
 
         self.assertEqual(strip_wake_prefix("你好，小智，打开后端通信", "你好，小智"), "打开后端通信")
         self.assertEqual(strip_wake_prefix("你好小志", "你好，小智"), "")

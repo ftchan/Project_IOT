@@ -1,4 +1,4 @@
-.scene-editor .blueprint-workbench {
+.blueprint-page .blueprint-workbench {
   --bp-title: 1.15rem;
   --bp-heading: 1.02rem;
   --bp-body: 0.95rem;
@@ -6,20 +6,19 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) 416px;
   gap: var(--pane-gap, 14px);
-  height: calc(100dvh - var(--header) - var(--edge) - 62px - var(--pane-gap, 14px));
+  height: calc(100dvh - var(--header) - var(--edge) - 14px);
   min-height: 520px;
-  max-height: calc(100dvh - var(--header) - var(--edge) - 62px - var(--pane-gap, 14px));
   min-width: 0;
   font-size: var(--bp-body);
   line-height: 1.5;
   color: var(--ef-ink);
 }
 
-.scene-editor .blueprint-workbench[data-sidebar-collapsed="true"] {
+.blueprint-page .blueprint-workbench[data-sidebar-collapsed="true"] {
   grid-template-columns: minmax(0, 1fr);
 }
 
-.scene-editor .blueprint-workbench :is(.button, [data-slot="tabs-trigger"], [data-slot="label"], [data-slot="input"], [data-slot="select-trigger"]) {
+.blueprint-page .blueprint-workbench :is(.button, [data-slot="tabs-trigger"], [data-slot="label"], [data-slot="input"], [data-slot="select-trigger"]) {
   font-size: var(--bp-body);
 }
 
@@ -52,7 +51,7 @@
   min-width: 0;
 }
 
-.blueprint-toolbar-title h2 {
+.blueprint-toolbar-title h1 {
   margin: 0;
   font-size: var(--bp-title);
   font-weight: 800;
@@ -301,7 +300,7 @@
   flex: none;
 }
 
-.scene-editor .blueprint-sidebar-tabs-list [role="tab"] {
+.blueprint-page .blueprint-sidebar-tabs-list [role="tab"] {
   min-height: 36px;
   padding: 5px 8px;
   font-size: var(--bp-body);
@@ -348,7 +347,7 @@
   letter-spacing: -0.01em;
 }
 
-.scene-editor .blueprint-section-head .button {
+.blueprint-page .blueprint-section-head .button {
   min-height: 30px;
   padding: 3px 10px;
   font-size: var(--bp-caption);
@@ -496,8 +495,8 @@
   align-items: center;
 }
 
-.scene-editor .blueprint-io-compact-form [data-slot="input"],
-.scene-editor .blueprint-io-compact-form [data-slot="select-trigger"] {
+.blueprint-page .blueprint-io-compact-form [data-slot="input"],
+.blueprint-page .blueprint-io-compact-form [data-slot="select-trigger"] {
   height: 36px;
   min-height: 36px;
   padding-inline: 10px;
@@ -698,7 +697,7 @@
   gap: 6px;
 }
 
-.scene-editor .blueprint-memory-sticky [data-slot="input"] {
+.blueprint-page .blueprint-memory-sticky [data-slot="input"] {
   height: 38px;
   min-height: 38px;
   font-size: var(--bp-body);
@@ -1008,10 +1007,9 @@
 }
 
 @media (max-width: 1080px) {
-  .scene-editor .blueprint-workbench {
+  .blueprint-page .blueprint-workbench {
     grid-template-columns: minmax(0, 1fr);
     height: auto;
-    max-height: none;
   }
 
   .blueprint-canvas-panel {

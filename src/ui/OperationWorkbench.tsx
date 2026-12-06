@@ -297,6 +297,93 @@ function AbbCollectorPanel({ feed }: { feed: TelemetryFeed }) {
   );
 }
 
+type WebPlcCredentialsStatus = { username: string; hasPassword: boolean; certificateSha256: string };
+
+function WebPlcCredentialsForm({ host, busy, paused, test }: { host: string; busy: boolean; paused: boolean; test: () => void }) {
+  const [saved, setSaved] = useState<WebPlcCredentialsStatus>();
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [fingerprint, setFingerprint] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [feedback, setFeedback] = useState("");
+  const endpoint = LINE_API + "/plc/web-credentials";
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(endpoint + "?host=" + encodeURIComponent(host), { cache: "no-store", signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error("无法读取 WebPLC 配置。");
+        const status: WebPlcCredentialsStatus = await response.json();
+        if (controller.signal.aborted) return;
+        setSaved(status);
+        setUsername(status.username);
+        setFingerprint(status.certificateSha256);
+      })
+      .catch(() => { if (!controller.signal.aborted) setProblem("无法读取 WebPLC 配置。"); });
+    return () => controller.abort();
+  }, [host, endpoint]);
+
+  const dirty = username.trim() !== saved?.username || fingerprint !== saved?.certificateSha256 || Boolean(password);
+  const needsPassword = !saved?.hasPassword || username.trim() !== saved.username;
+  const disabled = busy || saving || !host || !saved;
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (disabled || !dirty) return;
+    setSaving(true);
+    setProblem("");
+    setFeedback("");
+    try {
+      const response = await fetch(endpoint, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ host, username, password: password || undefined, certificateSha256: fingerprint }),
+      });
+      const reply = await response.json();
+      if (!response.ok) throw new Error(typeof reply.detail === "string" ? reply.detail : "无法保存 WebPLC 配置。");
+      setSaved(reply);
+      setUsername(reply.username);
+      setFingerprint(reply.certificateSha256);
+      setPassword("");
+      setFeedback("WebPLC 凭据已保存。");
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : "无法保存 WebPLC 配置。");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <details className="operation-webplc">
+    <summary>WebPLC 凭据 <span>{saved?.hasPassword ? "已保存" : "未配置"}</span></summary>
+    <form className="operation-abb-form" onSubmit={save}>
+      <div>
+        <Label htmlFor="plc-web-user">WebPLC 账号</Label>
+        <Input id="plc-web-user" required maxLength={128} value={username} disabled={disabled}
+          onChange={event => setUsername(event.target.value)} autoComplete="username" />
+      </div>
+      <div>
+        <Label htmlFor="plc-web-password">WebPLC 密码</Label>
+        <Input id="plc-web-password" type="password" autoComplete="new-password" required={needsPassword}
+          maxLength={512} placeholder={saved?.hasPassword ? "留空保留已保存的密码" : undefined}
+          disabled={disabled} value={password} onChange={event => setPassword(event.target.value)} />
+      </div>
+      <div className="operation-webplc-fingerprint">
+        <Label htmlFor="plc-web-fingerprint">HTTPS 证书 SHA-256 指纹</Label>
+        <Input id="plc-web-fingerprint" maxLength={95} value={fingerprint} disabled={disabled}
+          onChange={event => setFingerprint(event.target.value)} spellCheck={false} autoComplete="off" />
+        <small>使用设备自带证书时，填入通过现场可信渠道核对的指纹。</small>
+      </div>
+      <div className="operation-abb-actions">
+        <Button type="submit" tone="accent" disabled={disabled || !dirty}>保存凭据</Button>
+        <Button type="button" tone="soft" disabled={disabled || paused || dirty || !saved?.hasPassword} onClick={test}>测试 WebPLC</Button>
+      </div>
+    </form>
+    {feedback && <p className="operation-abb-feedback ef-field" role="status">{feedback}</p>}
+    {problem && <Notice>{problem}</Notice>}
+  </details>;
+}
+
 function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
   const plcIO = useSyncExternalStore(feed.subscribe, feed.getPlcIO);
   const plcRegisters = useSyncExternalStore(feed.subscribe, feed.getPlcRegisters);
@@ -388,7 +475,7 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
     }
   }
 
-  async function testConnection() {
+  async function testConnection(web = usesWebPlc) {
     if (busy) return;
     setBusy(true);
     setProblem("");
@@ -397,7 +484,7 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
       const res = await fetch(LINE_API + "/plc/collector/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(connectionSettings()),
+        body: JSON.stringify(web ? { host: host.trim(), accessMode: "read-write" } : connectionSettings()),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => null);
@@ -405,7 +492,7 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
       }
       const result = (await res.json()) as PlcCollectorSummary & { latencyMs: number };
       const modeLabel = result.mode === "auto" ? "自动模式" : result.mode === "manual" ? "手动模式" : "待机";
-      const connection = usesWebPlc
+      const connection = web
         ? `WebPLC · 写权限${result.webWriteAllowed ? "已授权" : "未授权"}`
         : `S7comm · PDU ${result.pduSize}`;
       setFeedback(
@@ -524,6 +611,8 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
           <Button tone="soft" disabled={busy || collector?.paused} onClick={() => void testConnection()}>测试连接</Button>
         </div>
       </form>
+      <WebPlcCredentialsForm key={host.trim()} host={host.trim()} busy={busy} paused={Boolean(collector?.paused)}
+        test={() => void testConnection(true)} />
       {feedback && <p className="operation-abb-feedback ef-field" role="status">{feedback}</p>}
       {(problem || (collector?.enabled && !collector.connected && collector.error)) && (
         <Notice>{problem || collector?.error}</Notice>

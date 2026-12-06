@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreImage
+import Darwin
 import Foundation
 import IOKit.audio
 
@@ -48,10 +49,53 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
+func connect(to path: String) -> Int32 {
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    let bytes = Array(path.utf8CString)
+    guard bytes.count <= MemoryLayout.size(ofValue: address.sun_path) else { fail("本机相机连接路径过长") }
+    withUnsafeMutableBytes(of: &address.sun_path) { target in
+        bytes.withUnsafeBytes { target.copyBytes(from: $0) }
+    }
+    let channel = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard channel >= 0 else { fail("无法建立本机相机连接") }
+    let size = socklen_t(MemoryLayout<sockaddr_un>.size)
+    let result = withUnsafePointer(to: &address) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(channel, $0, size) }
+    }
+    guard result == 0 else { fail("无法连接工作站相机服务") }
+    DispatchQueue.global(qos: .utility).async {
+        var byte: UInt8 = 0
+        while Darwin.read(channel, &byte, 1) > 0 {}
+        exit(0)
+    }
+    return channel
+}
+
+func authorizeCamera() {
+    switch AVCaptureDevice.authorizationStatus(for: .video) {
+    case .authorized:
+        return
+    case .notDetermined:
+        let ready = DispatchSemaphore(value: 0)
+        AVCaptureDevice.requestAccess(for: .video) { _ in ready.signal() }
+        ready.wait()
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
+            fail("请在 macOS 系统设置的相机权限中允许 PCBA USB 相机")
+        }
+    default:
+        fail("请在 macOS 系统设置的相机权限中允许 PCBA USB 相机")
+    }
+}
+
 final class JPEGOutput: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     let context = CIContext(options: [.cacheIntermediates: false])
     let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-    let destination = FileHandle.standardOutput
+    let destination: FileHandle
+
+    init(destination: FileHandle) {
+        self.destination = destination
+    }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pixels = sampleBuffer.imageBuffer else { return }
@@ -80,12 +124,14 @@ if args.count == 2 && args[1] == "--list" {
     exit(0)
 }
 
-guard args.count == 3 && args[1] == "--capture",
+guard args.count == 4 && args[1] == "--capture",
       let device = devices.first(where: { $0.uniqueID == args[2] }),
       let selected = mode(for: device) else { fail("所选 USB 相机已断开或不支持采集") }
 
+let channel = connect(to: args[3])
+authorizeCamera()
 let session = AVCaptureSession()
-let delegate = JPEGOutput()
+let delegate = JPEGOutput(destination: FileHandle(fileDescriptor: channel, closeOnDealloc: true))
 let output = AVCaptureVideoDataOutput()
 let queue = DispatchQueue(label: "vision.usb.camera")
 

@@ -8,7 +8,9 @@ from threading import Event, Thread
 import unittest
 from unittest.mock import MagicMock, patch
 
-from server.operation import AbbObservation, PlcObservation, Workcell
+from fastapi import HTTPException
+
+from server.operation import AbbObservation, PlcObservation, Workcell, stop_signal
 from server.plc_collector import (
     AREA_DB,
     AREA_I,
@@ -18,6 +20,7 @@ from server.plc_collector import (
     PlcCollectorUpdate,
     S7Client,
     WebPlcSampler,
+    WebPlcSettings,
     infer_plc_stage,
     poll_plc_once,
     unpack_bits,
@@ -120,15 +123,35 @@ def mock_s7_plc(memory: dict[tuple[int, int, int, int], bytes]):
 
 
 class PlcCollectorTests(unittest.TestCase):
+    def test_saved_web_credentials_are_scoped_to_host_and_keep_password_private(self):
+        with TemporaryDirectory() as tmp, patch.dict("os.environ", {}, clear=True):
+            manager = PlcCollectorManager(Workcell(Path(tmp) / "workcell.json"), Path(tmp) / "plc.json")
+            body = {"host": "192.0.2.1", "username": "operator", "password": "example-password"}
+            status = manager.save_web_credentials(WebPlcSettings.model_validate(body))
+            self.assertEqual(status, {"username": "operator", "hasPassword": True, "certificateSha256": ""})
+            credentials = WebPlcCredentials.load(body["host"], manager.web_credentials_path)
+            self.assertNotIn(body["password"], manager.web_credentials_path.read_text())
+            self.assertNotIn(credentials.password_digest, repr(credentials))
+
+            manager.save_web_credentials(WebPlcSettings.model_validate({**body, "host": "192.0.2.2"}))
+            update = WebPlcSettings(host=body["host"], username="operator", certificateSha256="AA:" * 31 + "AA")
+            self.assertEqual(manager.save_web_credentials(update)["certificateSha256"], "aa" * 32)
+            stored = WebPlcCredentials.load(body["host"], manager.web_credentials_path)
+            self.assertEqual(stored.password_digest, credentials.password_digest)
+            self.assertTrue(manager.web_credentials_status("192.0.2.2")["hasPassword"])
+            self.assertFalse(manager.web_credentials_status("192.0.2.3")["hasPassword"])
+            with self.assertRaises(ValueError):
+                manager.save_web_credentials(update.model_copy(update={"username": "another"}))
+
     def test_unpack_bits_and_stage_inference(self):
         bits = unpack_bits("Q", 12, bytes([0x20]))
         self.assertEqual(bits["Q12.5"], 1)
         self.assertEqual(bits["Q12.0"], 0)
         self.assertEqual(infer_plc_stage({"Q8.6": 1}), "infeed")
-        self.assertEqual(infer_plc_stage({"I1.3": 1}), "dispense")
-        self.assertEqual(infer_plc_stage({"Q1.5": 1}), "inspect")
+        self.assertEqual(infer_plc_stage({"I1.3": 1}), "infeed")
+        self.assertEqual(infer_plc_stage({"M10.7": 1}), "inspect")
         self.assertEqual(infer_plc_stage({"Q8.4": 1}), "cure")
-        self.assertEqual(infer_plc_stage({"M12.2": 1}), "gantry")
+        self.assertEqual(infer_plc_stage({"Q1.7": 1}), "gantry")
 
     def test_s7_client_poll_and_workcell_integration(self):
         # I0.2=start, I1.3=robot gripper closed. Q1.6 is the glue syringe clamp.
@@ -164,9 +187,9 @@ class PlcCollectorTests(unittest.TestCase):
         with mock_s7_plc(memory) as port, TemporaryDirectory() as tmp:
             with S7Client("127.0.0.1", port) as client:
                 obs, summary = poll_plc_once(client, {})
-            self.assertTrue(obs.running)
-            self.assertEqual(obs.stage, "dispense")
-            self.assertTrue(obs.cycleId.startswith("LIVE-"))
+            self.assertFalse(obs.running)
+            self.assertIsNone(obs.stage)
+            self.assertEqual(obs.cycleId, "")
             self.assertEqual(obs.io["I0.0"], 1)
             self.assertEqual(obs.io["I0.2"], 1)
             self.assertEqual(obs.io["Q1.6"], 1)
@@ -182,7 +205,7 @@ class PlcCollectorTests(unittest.TestCase):
             self.assertEqual(obs.registers["VD4216"], 0x12345678)
             self.assertEqual({address: obs.registers[address] for address in ("VD702", "VD706", "VD802", "VD806")},
                              {"VD702": -315.25, "VD706": 63.5, "VD802": -125.5, "VD806": 37.5})
-            self.assertEqual(summary["mode"], "auto")
+            self.assertEqual(summary["mode"], "unknown")
             self.assertTrue(summary["yHomed"])
             self.assertTrue(summary["zHomed"])
 
@@ -197,9 +220,9 @@ class PlcCollectorTests(unittest.TestCase):
             manager = PlcCollectorManager(cell, Path(tmp) / "plc.json")
             res = manager.test(PlcCollectorUpdate(host="127.0.0.1", port=port))
             self.assertTrue(res["ok"])
-            self.assertEqual(res["mode"], "auto")
+            self.assertEqual(res["mode"], "unknown")
             self.assertEqual(res["pointCount"], 408)
-            self.assertEqual(res["registerCount"], 58)
+            self.assertEqual(res["registerCount"], 66)
             self.assertEqual(res["yAxisSpeed"], 63.5)
             self.assertEqual(res["zAxisSpeed"], 37.5)
 
@@ -214,7 +237,8 @@ class PlcCollectorTests(unittest.TestCase):
 
     def test_web_sampling_batches_reads_and_refreshes_background_registers_less_often(self):
         values = {"ID0": 0x05000000, "MD0": 0x06000010, "VB710": 2,
-                  "VD702": int.from_bytes(struct.pack(">f", -315.25), "big"), "VD4216": 25}
+                  "VD702": int.from_bytes(struct.pack(">f", -315.25), "big"), "VD4216": 25,
+                  "VD602": int.from_bytes(struct.pack(">f", 12.5), "big")}
         connection = MagicMock()
         requests = []
 
@@ -244,11 +268,12 @@ class PlcCollectorTests(unittest.TestCase):
             sampler = WebPlcSampler(WebPlcClient("localhost", WebPlcCredentials("user", "digest")))
             try:
                 first, summary = sampler.poll()
-                self.assertEqual((summary["pointCount"], summary["registerCount"]), (408, 58))
+                self.assertEqual((summary["pointCount"], summary["registerCount"]), (408, 66))
                 self.assertTrue(summary["webWriteAllowed"])
                 self.assertEqual((first.io["I0.2"], first.io["V710.1"], first.registers["MB3"]), (1, 1, 16))
                 self.assertEqual(first.registers["VD702"], -315.25)
                 self.assertEqual(first.registers["VD4216"], 25)
+                self.assertEqual(first.registers["VD602"], 12.5)
 
                 values.update(VD702=0, VD4216=30)
                 clock.return_value = 100.5
@@ -256,7 +281,7 @@ class PlcCollectorTests(unittest.TestCase):
                 self.assertEqual(second.registers["VD702"], 0)
                 self.assertEqual(second.registers["VD4216"], 25)
                 self.assertEqual(requests, [("login", 0), ("get_permission", 0), ("read", 32),
-                                            ("read", 32), ("read", 15), ("read", 30)])
+                                            ("read", 32), ("read", 23), ("read", 30)])
 
                 clock.return_value = 104.0
                 third, _ = sampler.poll()
@@ -265,18 +290,87 @@ class PlcCollectorTests(unittest.TestCase):
                 sampler.close()
         self.assertEqual(requests[-1], ("logout", 0))
 
-    def test_vision_write_is_visit_scoped_and_sends_done_after_the_exclusive_result(self):
+    def test_hmi_speed_uses_fresh_manual_idle_state_and_verifies_readback(self):
+        with TemporaryDirectory() as tmp:
+            cell = Workcell(Path(tmp) / "workcell.json")
+            manager = PlcCollectorManager(cell, Path(tmp) / "plc.json")
+            manager.config = manager.config.model_copy(update={"accessMode": "read-write"})
+            connection = MagicMock()
+            memory = {"MB0": 1, "VB700": 0, "VB800": 0, "VD706": 0, "VD806": 0,
+                      "VD602": int.from_bytes(struct.pack(">f", 20), "big")}
+            writes = []
+            apply_write = True
+
+            def response():
+                request = json.loads(connection.request.call_args.args[2])
+                data = []
+                for point in request["params"]:
+                    address = point["var"]
+                    result = {"var": address, "code": 0}
+                    if request["method"] == "write":
+                        writes.append(point)
+                        if apply_write:
+                            memory[address] = int.from_bytes(struct.pack(">f", point["value"]), "big")
+                    else:
+                        result["value"] = memory[address]
+                    data.append(result)
+                reply = MagicMock(status=200)
+                reply.__enter__.return_value = reply
+                reply.read.return_value = json.dumps({"id": request["id"], "result": {"data": data}}).encode()
+                return reply
+
+            connection.getresponse.side_effect = response
+            with patch("server.plc_web._PlcHttpsConnection", return_value=connection):
+                client = WebPlcClient("localhost", WebPlcCredentials("test", "digest"))
+            client._cookie = "Session-Id=mock"
+            manager.connected = True
+            manager._hmi_session = (WebPlcSampler(client), manager.config, cell.live_access_token())
+
+            with self.assertRaises(HTTPException) as denied:
+                manager.set_hmi_speed("VD602", 10, 20)
+            self.assertEqual(denied.exception.status_code, 403)
+            client.write_allowed = True
+            for address, value, expected in (("Q8.4", 1, 1), ("VD602", 21, 20), ("VD602", 10, 19)):
+                with self.assertRaises(HTTPException):
+                    manager.set_hmi_speed(address, value, expected)
+            memory["VB700"] = 2
+            with self.assertRaises(HTTPException):
+                manager.set_hmi_speed("VD602", 10, 20)
+            memory["VB700"] = 0
+            self.assertEqual(writes, [])
+            self.assertEqual(manager.set_hmi_speed("VD602", 10, 20), {"address": "VD602", "value": 10})
+            self.assertEqual(writes, [{"var": "VD602", "mode": "float", "value": 10}])
+            memory["VD4004"] = int.from_bytes(struct.pack(">f", 40), "big")
+            memory["VB4008"] = 2
+            with self.assertRaises(HTTPException) as test_active:
+                manager.set_hmi_speed("VD4004", 30, 40)
+            self.assertEqual(test_active.exception.status_code, 409)
+            self.assertEqual(len(writes), 1)
+            memory["VB4008"] = 0
+            self.assertEqual(manager.set_hmi_speed("VD4004", 30, 40), {"address": "VD4004", "value": 30})
+            self.assertEqual(writes[-1], {"var": "VD4004", "mode": "float", "value": 30})
+            apply_write = False
+            with self.assertRaises(HTTPException) as mismatch:
+                manager.set_hmi_speed("VD602", 5, 10)
+            self.assertIn("回读值", mismatch.exception.detail)
+
+    @patch("server.plc_collector.time.monotonic", return_value=100.0)
+    def test_vision_handoff_waits_one_second_and_clears_on_robot_placement(self, clock):
         with TemporaryDirectory() as tmp:
             cell = Workcell(Path(tmp) / "workcell.json")
             manager = PlcCollectorManager(cell, Path(tmp) / "plc.json")
             robot = AbbObservation(running=False, joints=[0] * 6, tcpM=[0, 0, 0], goShuchu=1)
 
+            def report(state):
+                cell.observe("abb", robot.model_copy(update={"goShuchu": state}))
+
             def pcb():
-                cell.observe("abb", robot.model_copy(update={"goShuchu": 2}))
-                cell.observe("abb", robot.model_copy(update={"goShuchu": 4}))
+                report(2)
+                report(4)
                 return cell.vision_target()
 
-            cell.observe("plc", PlcObservation(io={"M0.0": 1, "I0.0": 0, "I0.3": 0}, running=False))
+            plc = PlcObservation(io={"M0.1": 1, "M10.7": 1, "I0.3": 1, stop_signal: 1}, running=False)
+            cell.observe("plc", plc)
             cell.observe("abb", robot)
             cycle, visit = pcb()
             manager.offer_vision_result(cycle, visit, "RO", "ok")
@@ -309,36 +403,66 @@ class PlcCollectorTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 client.write_vision_bits({"Q8.6": 1})
             sampler = WebPlcSampler(client)
-            sample = PlcObservation(io={"M0.0": 1, "M10.4": 1, "M10.5": 1}, running=False)
+            cleared = {"M10.4": 0, "M10.5": 0, "M10.6": 0}
 
-            cell.observe("abb", robot.model_copy(update={"goShuchu": 5}))
+            def service(sample=plc):
+                return manager._service_vision(sampler, sample, manager.config)
+
+            report(5)
+            self.assertTrue(cell.status()["liveRunning"])
+            service()
+            self.assertEqual(writes, [cleared])
+            report(1)
             cycle, visit = pcb()
             manager.offer_vision_result(cycle, visit, "NG", "ng")
-            manager._service_vision(sampler, sample, manager.config)
-            self.assertEqual(writes, [{"M10.4": 0}, {"M10.5": 0, "M10.6": 1}, {"M10.4": 1}])
-            self.assertEqual(manager.vision_write_status()["state"], "sent")
+            sample = plc.model_copy(update={"io": {**plc.io, "M10.4": 1, "M10.5": 1}})
+            self.assertEqual(service(sample), 101.0)
+            self.assertEqual(writes[1:], [{"M10.4": 0}, {"M10.5": 0, "M10.6": 1}])
+            self.assertEqual(manager.vision_write_status()["state"], "waiting-done")
             manager.offer_vision_result(cycle, visit, "DUPLICATE", "ok")
-            manager._service_vision(sampler, sample, manager.config)
+            clock.return_value = 100.999
+            self.assertEqual(service(), 101.0)
             self.assertEqual(len(writes), 3)
+            clock.return_value = 101.0
+            service()
+            self.assertEqual(writes[3:], [{"M10.4": 1}])
+            self.assertEqual(manager.vision_write_status()["state"], "sent")
 
-            cell.observe("abb", robot.model_copy(update={"goShuchu": 6}))
-            manager._service_vision(sampler, sample, manager.config)
-            manager._service_vision(sampler, sample, manager.config)
-            self.assertEqual(writes[3:], [{"M10.4": 0}, {"M10.5": 0, "M10.6": 0}])
+            # The next PLC poll still clears the bits after the robot has returned to ready.
+            report(6)
+            report(1)
+            service()
+            service()
+            self.assertEqual(writes[4:], [cleared])
+
+            cycle, visit = pcb()
+            manager.offer_vision_result(cycle, visit, "EARLY", "ok")
+            service()
+            report(5)
+            service()
+            self.assertEqual(manager.vision_write_status()["state"], "expired")
+            report(1)
+            clock.return_value = 102.0
+            service()
+            self.assertEqual(writes[5:], [{"M10.5": 1, "M10.6": 0}, cleared])
+
             cycle, visit = pcb()
             manager.offer_vision_result(cycle, visit, "FAIL", "ok")
             reject.add("M10.6")
-            manager._service_vision(sampler, sample, manager.config)
-            self.assertEqual(writes[5:], [{"M10.4": 0}, {"M10.5": 1, "M10.6": 0}])
+            service()
+            self.assertEqual(writes[7:], [{"M10.5": 1, "M10.6": 0}])
             self.assertEqual(manager.vision_write_status()["state"], "failed")
 
-            cell.observe("abb", robot.model_copy(update={"goShuchu": 5}))
+            reject.clear()
+            report(5)
+            report(1)
+            service()
             cycle, visit = pcb()
             manager.offer_vision_result(cycle, visit, "STOP", "ng")
-            cell.observe("plc", PlcObservation(io={"M0.0": 1, "I0.3": 1}, running=False))
-            manager._service_vision(sampler, sample, manager.config)
+            cell.observe("plc", plc.model_copy(update={"io": {**plc.io, stop_signal: 0}}))
+            service()
             self.assertEqual(manager.vision_write_status()["state"], "expired")
-            self.assertEqual(len(writes), 7)
+            self.assertEqual(writes[8:], [cleared])
 
 
 if __name__ == "__main__":

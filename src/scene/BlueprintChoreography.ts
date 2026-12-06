@@ -1,10 +1,11 @@
 import { Object3D, Quaternion, Vector3 } from "three";
 import { clamp, lerp, PROCESS, smooth, STEPS, type ConveyorDirections, type IoPointStatus, type JointAngles, type RobotWorkState } from "../sim/types";
-import { CONVEYOR_ARRIVAL, CONVEYOR_INTERLOCK, INFEED_SPEED, infeedRuns, type InfeedSignals } from "../sim/conveyorFeedback";
-import { ROBOT_STATE_SIGNAL } from "../sim/workcellIo";
+import { CONVEYOR_ARRIVAL, INFEED_SPEED, infeedRuns, type InfeedSignals } from "../sim/conveyorFeedback";
+import { gantryAxes, gantryModelPosition, gantryPositionMm, GANTRY_PLC } from "../sim/gantryFeedback";
+import { ROBOT_STATE_SIGNAL, WORKCELL_POINTS } from "../sim/workcellIo";
 import type { BlueprintLiveTelemetry, BlueprintProgram, BlueprintRunStatus, BlueprintStep } from "../blueprint/types";
 import { Conveyor, Dispenser, Gantry, Robot, VisionCamera } from "./devices";
-import { dispenserOutlets, glueBoardTarget, levelWorkpiecePose, robotForwardAngle, robotPark, swingToWaste, wasteToolOrientation,
+import { dispenserOutlets, glueBoardTarget, infeedSensorPosition, levelWorkpiecePose, robotForwardAngle, robotPark, swingToWaste, wasteToolOrientation,
   type WorkpieceMotion, type WorkpieceOrientation } from "./workpieceMotion";
 import { inspectionFromIo, nearBoardPlacement, type WasteBoardPose, type BoardTrayContents, type InspectionDecision } from "./workpiecePlacement";
 
@@ -67,7 +68,9 @@ const verticalAxis = new Vector3(0, 1, 0);
 const PARK_POINT = robotPark;
 const WASTE_PARK = robotPark.clone().add(new Vector3(0, .05, 0));
 const { glue: GLUE, gantry: GANTRY, workpiece: WORKPIECE } = PROCESS;
-const BELT_ARRIVAL_PROGRESS = 0.88;
+const BELT_ARRIVAL_PROGRESS = PROCESS.blueprintBeltArrivalProgress;
+const { trigger: photoRequest, done: visionDone, ok: visionOk, ng: visionNg, internalDone } = PROCESS.visionSignals;
+const workcellAddresses = new Set(WORKCELL_POINTS.map(point => point.address));
 
 const stageIndexById = new Map(STEPS.map((step, index) => [step.id, index]));
 
@@ -102,10 +105,50 @@ function cloneState(state: MachineState): MachineState {
   };
 }
 
+function applyActuatorBits(state: MachineState, bits: Readonly<Record<string, boolean | number>>) {
+  function read(address: string, fallback: boolean) {
+    const value = bits[address];
+    return typeof value === "boolean" ? value : fallback;
+  }
+  state.infeedBeltOn = read("Q8.6", state.infeedBeltOn);
+  state.infeedInfrared = read(CONVEYOR_ARRIVAL.infeed, state.infeedInfrared);
+  state.uvBeltOn = read("Q8.7", state.uvBeltOn);
+  state.uvInfrared = read(CONVEYOR_ARRIVAL.uv, state.uvInfrared);
+  state.uvLampOn = read("Q8.4", state.uvLampOn);
+  state.cameraFlash = read("Q1.5", state.cameraFlash);
+  if (typeof bits.DO10_3 === "boolean") {
+    state.dispensing = bits.DO10_3;
+    state.needleExtension = bits.DO10_3 ? 1 : 0;
+  }
+  if (typeof bits.DO10_4 === "boolean") state.robotOpening = bits.DO10_4 ? PROCESS.robotClosedOpening : .9;
+  if (typeof bits["Q1.7"] === "boolean") state.gantryOpening = bits["Q1.7"] ? .12 : .9;
+}
+
+function readSimulatedIo(state: MachineState, anchors: CalibratedAnchors, overrides: Readonly<Record<string, boolean | number>>) {
+  const signals = new Set(state.activeSignals.map(signal => signal.split(/[ =]/, 1)[0]));
+  const io: Record<string, boolean | number> = {
+    [PROCESS.stopSignal]: true,
+    [photoRequest]: signals.has(photoRequest), [internalDone]: signals.has(internalDone),
+    [visionDone]: signals.has(visionDone), [visionOk]: signals.has(visionOk), [visionNg]: signals.has(visionNg),
+    ...state.outputs,
+    "Q8.6": state.infeedBeltOn, [CONVEYOR_ARRIVAL.infeed]: state.infeedInfrared,
+    "Q8.7": state.uvBeltOn, [CONVEYOR_ARRIVAL.uv]: state.uvInfrared,
+    "Q8.4": state.uvLampOn, "Q1.5": state.cameraFlash, "Q1.7": state.gantryOpening <= .2,
+    "DO10_3": state.dispensing, "DO10_4": state.robotOpening <= .2,
+    [PROCESS.uvPlacementSignal]: state.outputs[PROCESS.uvPlacementSignal] ??
+      (state.pcbCarrier === "uv" && nearBoardPlacement(state.pcbPos, anchors.uvDwell, .01, .02)),
+    [ROBOT_STATE_SIGNAL]: state.goShuchu,
+    ...overrides,
+  };
+  if (state.goShuchu === 5 || state.goShuchu === 6 || (state.goShuchu === 1 && state.inspected)) {
+    io[visionDone] = io[visionOk] = io[visionNg] = false;
+  }
+  return io;
+}
+
 interface CalibratedAnchors {
   armOrigin: Vector3;
   armForward: number;
-  infeedEntry: Vector3;
   infeedInfrared: Vector3;
   infeedYaw: number;
   dispenseCenter: Vector3;
@@ -123,35 +166,16 @@ interface CalibratedAnchors {
   gantryRaisedY: number;
 }
 
-function calibrateAnchors(scene: ChoreographyScene, directions?: ConveyorDirections): CalibratedAnchors {
+function calibrateAnchors(scene: ChoreographyScene): CalibratedAnchors {
   const { parent, motion, belt, uv, robot, pcb } = scene;
-  const lift = (pcb?.lift ?? PROCESS.workpieceSize[1] / 2) + 0.000005;
+  const lift = pcb?.lift ?? PROCESS.workpieceSize[1] / 2;
   const armOrigin = robot
     ? parent.worldToLocal(robot.group.getWorldPosition(new Vector3()))
     : new Vector3().fromArray(PROCESS.robotBase.position);
   const armForward = robot ? robotForwardAngle(parent, robot.group, armOrigin) : -PROCESS.robotBase.yaw;
 
-  const infeedReverse = directions?.infeed === "reverse";
-  let infeedEntry = motion?.infeed.clone() ?? new Vector3().fromArray(WORKPIECE.infeed);
-  let infeedInfrared = motion?.pickup.clone() ?? new Vector3().fromArray(WORKPIECE.infrared);
-
-  if (belt?.action) {
-    const infraredX = belt.action.infraredStopX;
-    if (infraredX !== undefined) {
-      const worldIr = belt.action.getBeltPoint(infraredX, new Vector3());
-      if (worldIr) {
-        infeedInfrared = parent.worldToLocal(worldIr);
-        infeedInfrared.y += lift;
-      }
-    }
-    // Ordinary conveyor default forward runs +Z -> -Z (local +X -> -X), so entry is at local +X (~+0.44).
-    const entryLocalX = infeedReverse ? -0.49 : 0.44;
-    const worldEntry = belt.action.getBeltPoint(entryLocalX, new Vector3());
-    if (worldEntry) {
-      infeedEntry = parent.worldToLocal(worldEntry);
-      infeedEntry.y += lift;
-    }
-  }
+  const infeedInfrared = motion?.pickup ?? infeedSensorPosition(parent, belt?.action, lift) ??
+    new Vector3().fromArray((scene.compactLayout ? WORKPIECE : PROCESS.legacyWorkpiece).infrared);
 
   const infeedYaw = Math.atan2(infeedInfrared.x - armOrigin.x, infeedInfrared.z - armOrigin.z);
   const uvEntry = motion?.uvEntry.clone() ?? new Vector3().fromArray(WORKPIECE.uvIn);
@@ -181,7 +205,6 @@ function calibrateAnchors(scene: ChoreographyScene, directions?: ConveyorDirecti
   return {
     armOrigin,
     armForward,
-    infeedEntry,
     infeedInfrared,
     infeedYaw,
     dispenseCenter,
@@ -203,7 +226,7 @@ function calibrateAnchors(scene: ChoreographyScene, directions?: ConveyorDirecti
 function initialState(anchors: CalibratedAnchors): MachineState {
   return {
     pcbCarrier: "belt",
-    pcbPos: anchors.infeedEntry.clone(),
+    pcbPos: anchors.infeedInfrared.clone(),
     pcbYaw: anchors.infeedYaw,
     glueFraction: 0,
     robotTarget: PARK_POINT.clone(),
@@ -213,7 +236,7 @@ function initialState(anchors: CalibratedAnchors): MachineState {
     cameraFlash: false,
     infeedBeltOn: false,
     infeedTravel: 0,
-    infeedInfrared: false,
+    infeedInfrared: true,
     uvBeltOn: false,
     uvTravel: 0,
     uvLampOn: false,
@@ -234,7 +257,7 @@ function simulatedVerdict(state: MachineState, mode: BlueprintStep["inspectionMo
   const { ok, ng, done } = PROCESS.visionSignals;
   const read = (action: string, address: string, fallback: boolean) => {
     const point = points?.find(item => item.action === action);
-    return point?.override ?? state.outputs[point?.address ?? address] ?? fallback;
+    return typeof point?.override === "boolean" ? point.override : state.outputs[point?.address ?? address] ?? fallback;
   };
   return inspectionFromIo({
     [done]: read("vision-done", done, mode !== "io"),
@@ -262,7 +285,9 @@ function evaluateStep(
 ): MachineState {
   const s = cloneState(prev);
   s.robotOrientation = undefined;
-  const t = clamp(p);
+  const routeElapsed = p * step.duration;
+  const routeMoveAt = PROCESS.blueprintVisionMoveDelay;
+  const t = isVisionRoute(step) ? clamp((routeElapsed - routeMoveAt) / Math.max(.2, step.duration - routeMoveAt)) : clamp(p);
   const infeedSign = infeedReverse ? 1 : -1;
   const uvSign = uvReverse ? 1 : -1;
   const signals: string[] = [];
@@ -281,12 +306,8 @@ function evaluateStep(
       s.robotOpening = .9;
       s.gantryY = anchors.gantryRaisedY;
       s.gantryOpening = .9;
-      signals.push("M0.1 自动模式");
+      s.goShuchu = 1;
       if (t < .25) signals.push(PROCESS.startSignal + " 启动已触发");
-      else {
-        s.goShuchu = 1;
-        signals.push("M0.2 设备运行中");
-      }
       break;
     }
 
@@ -294,8 +315,8 @@ function evaluateStep(
       const target = initialState(anchors);
       const blend = smooth(t);
       s.pcbCarrier = "belt";
-      s.pcbPos.lerpVectors(prev.pcbPos, target.pcbPos, blend);
-      s.pcbYaw = lerp(prev.pcbYaw, target.pcbYaw, blend);
+      s.pcbPos.copy(target.pcbPos);
+      s.pcbYaw = target.pcbYaw;
       s.glueFraction = 0;
       s.goShuchu = 1;
       s.glueHolderClosed = false;
@@ -308,7 +329,7 @@ function evaluateStep(
       s.dispensing = false;
       s.cameraFlash = false;
       s.infeedBeltOn = false;
-      s.infeedInfrared = false;
+      s.infeedInfrared = true;
       s.uvBeltOn = false;
       s.uvLampOn = false;
       s.uvInfrared = false;
@@ -319,20 +340,14 @@ function evaluateStep(
     }
 
     case "infeed_to_infrared": {
-      const move = segment(t, 0, BELT_ARRIVAL_PROGRESS);
-      const start = prev.pcbCarrier === "belt" ? prev.pcbPos : anchors.infeedEntry;
-      const distance = start.distanceTo(anchors.infeedInfrared);
       s.pcbCarrier = "belt";
-      s.pcbPos.lerpVectors(start, anchors.infeedInfrared, move);
+      s.pcbPos.copy(anchors.infeedInfrared);
       s.pcbYaw = anchors.infeedYaw;
       s.glueFraction = 0;
       s.inspected = false;
       s.verdict = null;
-      s.infeedTravel = prev.infeedTravel + distance * move * infeedSign;
-      s.infeedInfrared = distance === 0 || t >= BELT_ARRIVAL_PROGRESS;
-      s.infeedBeltOn = !s.infeedInfrared;
-      if (s.infeedBeltOn) signals.push("M11.0 自动送料", (step.outputAddress ?? "Q8.6") + " 普通传送带运转");
-      else signals.push(step.inputAddress ?? CONVEYOR_ARRIVAL.infeed, "I2.2 红外检测到料");
+      s.infeedInfrared = true;
+      s.infeedBeltOn = false;
       s.cameraFlash = false;
       s.dispensing = false;
       break;
@@ -355,8 +370,6 @@ function evaluateStep(
       s.infeedBeltOn = false;
       s.cameraFlash = false;
       s.goShuchu = t < .43 ? 2 : 3;
-      s.glueHolderClosed = t >= .38 && t < .93;
-      if (s.glueHolderClosed) signals.push("Q1.6 胶筒固定夹爪", "M4.6 胶筒夹爪闭合到位");
 
       if (t < 0.10) {
         s.robotTarget.lerpVectors(prev.robotTarget, pickAbove, segment(t, 0, 0.10));
@@ -371,7 +384,7 @@ function evaluateStep(
         s.robotOpening = lerp(0.9, PROCESS.robotClosedOpening, segment(t, 0.17, 0.21));
         s.pcbCarrier = s.robotOpening <= .2 ? "robot" : "belt";
         s.infeedInfrared = s.pcbCarrier === "belt";
-        signals.push("Q12.4 夹爪闭合指令", "DI10_4 机器人收到闭合指令");
+        signals.push("DO10_4 机器人夹爪闭合");
       } else if (t < 0.27) {
         s.pcbCarrier = "robot";
         s.infeedInfrared = false;
@@ -419,7 +432,7 @@ function evaluateStep(
         s.needleExtension = 0;
         s.robotTarget.lerpVectors(afterGlue, dispenseClear, segment(t, 0.93, 1.0));
       }
-      if (s.pcbCarrier === "robot") signals.push("DO10_4 机器人夹爪闭合", "I1.3 / M4.3 夹爪闭合到位");
+      if (s.pcbCarrier === "robot") signals.push("DO10_4 机器人夹爪闭合");
       break;
     }
 
@@ -440,8 +453,10 @@ function evaluateStep(
       } else if (t < 0.88) {
         s.robotTarget.copy(anchors.inspection);
         s.cameraFlash = true;
-        signals.push((step.inputAddress ?? "M10.7") + " 补光请求", (step.outputAddress ?? "Q1.5") + " 视觉照明");
-        if (t >= PROCESS.blueprintCaptureProgress) signals.push("相机采图");
+        const requested = points?.find(point => point.address === photoRequest)?.override ?? s.outputs[photoRequest] ?? true;
+        signals.push("Q1.5 视觉照明");
+        if (requested) signals.push("M10.7 拍照请求");
+        if (requested && t >= PROCESS.blueprintCaptureProgress) signals.push("相机采图");
       } else {
         s.robotTarget.copy(anchors.inspection);
         s.cameraFlash = false;
@@ -456,10 +471,11 @@ function evaluateStep(
       if (prev.pcbCarrier !== "robot" || !s.inspected) break;
       s.verdict = visionDecision === undefined ? simulatedVerdict(s, step.inspectionMode, points) : visionDecision;
       if (!s.verdict) break;
-      const done = points?.find(point => point.action === "vision-done")?.address ?? PROCESS.visionSignals.done;
       const verdict = points?.find(point => point.action === "vision-" + s.verdict)?.address ?? PROCESS.visionSignals[s.verdict];
-      signals.push(`${done} 本机 → PLC 视觉检测完成`,
-        `${verdict} 本机 → PLC 视觉检测 ${s.verdict.toUpperCase()}`);
+      signals.push(`${verdict} 本机 → PLC 视觉检测 ${s.verdict.toUpperCase()}`);
+      if (routeElapsed < 1) break;
+      signals.push("M10.4 本机 → PLC 视觉检测完成", "M10.0 PLC 视觉检测完成");
+      if (routeElapsed < routeMoveAt) break;
       if (s.verdict === "ng") {
         if (!waste) {
           signals.push("废料托盘没有可用落点，机器人保持夹持");
@@ -469,6 +485,7 @@ function evaluateStep(
         above.y += waste.approachLift;
         const aligned = wasteToolOrientation(anchors.armOrigin, waste, 1);
         s.robotOpening = PROCESS.robotClosedOpening;
+        s.goShuchu = t >= 1 ? 1 : 6;
         if (t < .27) {
           signals.push("夹持 NG 板移至废料托盘上方");
           swingToWaste(s.robotTarget, anchors.armOrigin, anchors.armForward, prev.robotTarget, above, segment(t, 0, .27));
@@ -484,13 +501,12 @@ function evaluateStep(
           s.robotTarget.copy(waste.position);
           s.robotOrientation = aligned;
           s.robotOpening = lerp(PROCESS.robotClosedOpening, .9, segment(t, .58, .68));
-          signals.push("Q12.5 / DI10_5 夹爪释放指令");
+          signals.push("DO10_4=0 夹爪张开");
           if (s.robotOpening >= .65) {
-            s.goShuchu = 6;
             s.pcbCarrier = "waste";
             s.wastePose = waste;
             s.pcbPos.copy(waste.position);
-            signals.push("I1.4 / M4.2 夹爪打开到位", "NG 电路板已放到废料托盘");
+            signals.push("NG 电路板已放到废料托盘");
           }
           if (t >= .87) {
             s.robotOrientation = undefined;
@@ -510,6 +526,7 @@ function evaluateStep(
       const mouth = anchors.uvEntry.clone().add(new Vector3(0, .008, 0));
       const inside = anchors.uvDwell.clone().add(new Vector3(0, .008, 0));
 
+      s.goShuchu = 5;
       s.cameraFlash = false;
       s.dispensing = false;
       s.needleExtension = 0;
@@ -524,7 +541,7 @@ function evaluateStep(
       } else if (t < .70) {
         s.robotTarget.copy(anchors.uvDwell);
         s.robotOpening = lerp(PROCESS.robotClosedOpening, 0.9, segment(t, .58, .70));
-        signals.push("Q12.5 / DI10_5 夹爪释放指令");
+        signals.push("DO10_4=0 夹爪张开");
       } else {
         s.robotOpening = 0.9;
         interpolateWaypoints(s.robotTarget, [
@@ -536,8 +553,6 @@ function evaluateStep(
         s.pcbCarrier = "uv";
         s.pcbPos.copy(anchors.uvDwell);
         s.pcbYaw = anchors.deliveryYaw;
-        signals.push("I1.4 / M4.2 夹爪打开到位", (step.inputAddress ?? "I3.6") + " UV 交接回读",
-          "M11.1 UV 区物料放置完成");
       }
       break;
     }
@@ -547,7 +562,7 @@ function evaluateStep(
       s.uvBeltOn = false;
       s.uvLampOn = t < 1;
       s.uvInfrared = false;
-      if (s.uvLampOn) signals.push("M12.0 UV 固化灯控制", (step.outputAddress ?? "Q8.4") + " UV 固化灯点亮");
+      if (s.uvLampOn) signals.push((step.outputAddress ?? "Q8.4") + " UV 固化灯点亮");
       break;
     }
 
@@ -563,8 +578,8 @@ function evaluateStep(
       s.uvBeltOn = distance > 0 && t < BELT_ARRIVAL_PROGRESS;
       s.uvTravel = prev.uvTravel + distance * move * uvSign;
       s.uvInfrared = !s.uvBeltOn;
-      if (s.uvBeltOn) signals.push("M12.1 UV 输送启动", (step.outputAddress ?? "Q8.7") + " UV 传送带运转");
-      else signals.push(step.inputAddress ?? CONVEYOR_ARRIVAL.uv, "I1.7 UV 红外到料", "M12.2 滑台入库指令");
+      if (s.uvBeltOn) signals.push((step.outputAddress ?? "Q8.7") + " UV 传送带运转");
+      else signals.push(step.inputAddress ?? CONVEYOR_ARRIVAL.uv, "I1.7 UV 红外到料");
       break;
     }
 
@@ -573,7 +588,6 @@ function evaluateStep(
           !nearBoardPlacement(prev.pcbPos, anchors.uvExit, .01, .02)) break;
       s.uvBeltOn = false;
       s.uvLampOn = false;
-      signals.push("M12.2 滑台入库指令");
       if (t < 0.34) {
         s.gantryX = lerp(prev.gantryX, anchors.gantryPickX, segment(t, 0, 0.34));
         s.gantryY = lerp(prev.gantryY, anchors.gantryRaisedY, segment(t, 0, 0.25));
@@ -592,7 +606,7 @@ function evaluateStep(
         s.gantryOpening = lerp(0.9, 0.12, segment(t, 0.62, 0.76));
         s.pcbCarrier = s.gantryOpening <= .2 ? "gantry" : "uv";
         s.uvInfrared = s.pcbCarrier === "uv";
-        signals.push("M10.3 滑台夹爪自动控制", (step.outputAddress ?? "Q1.7") + " 滑台夹爪闭合");
+        signals.push((step.outputAddress ?? "Q1.7") + " 滑台夹爪闭合");
       } else {
         s.gantryX = anchors.gantryPickX;
         s.gantryY = lerp(anchors.gantryPickY, anchors.gantryRaisedY, segment(t, 0.76, 1.0));
@@ -601,7 +615,6 @@ function evaluateStep(
         s.uvInfrared = false;
         signals.push("VD802 龙门抬升");
       }
-      if (s.pcbCarrier === "gantry") signals.push("M4.1 滑台夹爪闭合到位");
       break;
     }
 
@@ -635,7 +648,6 @@ function evaluateStep(
         s.pcbPos.copy(finishedPosition);
         s.pcbYaw = anchors.uvYaw;
         signals.push((step.outputAddress ?? "Q1.7") + " = 0 滑台夹爪释放");
-        if (s.pcbCarrier === "outfeed") signals.push("M4.0 滑台夹爪打开到位");
       } else {
         s.gantryX = anchors.gantryDropX;
         s.gantryY = lerp(anchors.gantryDropY, anchors.gantryRaisedY, segment(t, 0.80, 1.0));
@@ -643,9 +655,9 @@ function evaluateStep(
         s.pcbCarrier = "outfeed";
         s.pcbPos.copy(finishedPosition);
         s.pcbYaw = anchors.uvYaw;
-        signals.push("M4.0 滑台夹爪打开到位", "PCB 已放到成品盒槽位");
+        signals.push("PCB 已放到成品盒槽位");
       }
-      if (s.pcbCarrier === "outfeed") s.goShuchu = 5;
+      s.goShuchu = t >= 1 ? 1 : t >= .52 ? 5 : s.goShuchu;
       break;
     }
 
@@ -666,6 +678,14 @@ function evaluateStep(
       break;
     case "set_uv_sensor":
       s.uvInfrared = Boolean(step.active);
+      break;
+    case "set_uv_placement":
+      s.outputs[PROCESS.uvPlacementSignal] = Boolean(step.active);
+      if (step.active && (s.pcbCarrier === "belt" || s.pcbCarrier === "robot")) {
+        s.pcbCarrier = "uv";
+        s.pcbPos.copy(anchors.uvDwell);
+        s.pcbYaw = anchors.deliveryYaw;
+      }
       break;
     case "abb_move_to": {
       let target = PARK_POINT;
@@ -719,44 +739,36 @@ function evaluateStep(
     }
     case "plc_set_output":
     case "plc_wait_input":
-    case "robot_wait_di":
     case "robot_set_do":
     case "delay":
-      if (step.kind === "plc_set_output") {
-        if (step.address) {
-          s.outputs[step.address] = Boolean(step.active);
-        }
-        if (step.address === "Q8.6") s.infeedBeltOn = Boolean(step.active);
-        if (step.address === "Q8.7") s.uvBeltOn = Boolean(step.active);
-        if (step.address === CONVEYOR_ARRIVAL.infeed || step.address === CONVEYOR_INTERLOCK.infeed) s.infeedInfrared = Boolean(step.active);
-        if (step.address === CONVEYOR_ARRIVAL.uv || step.address === CONVEYOR_INTERLOCK.uv) s.uvInfrared = Boolean(step.active);
-        if (step.address === "Q1.6") s.glueHolderClosed = Boolean(step.active);
+      if ((step.kind === "plc_set_output" || step.kind === "robot_set_do") && step.address && workcellAddresses.has(step.address)) {
+        const value = Boolean(step.active);
+        s.outputs[step.address] = value;
+        applyActuatorBits(s, { [step.address]: value });
       }
       break;
   }
 
-  if (s.pcbCarrier === "belt" && step.kind !== "infeed_to_infrared" &&
-      infeedRuns(s.infeedBeltOn, s.infeedInfrared, s.uvInfrared)) {
-    const remaining = s.pcbPos.distanceTo(anchors.infeedInfrared);
-    const travel = Math.min(remaining, INFEED_SPEED * step.duration * t);
-    if (remaining > 0) s.pcbPos.lerp(anchors.infeedInfrared, travel / remaining);
-    s.infeedTravel += travel * infeedSign;
-    s.infeedInfrared = travel === remaining;
-  }
-  if (s.pcbCarrier === "uv" && s.uvBeltOn && !step.kind.startsWith("uv_convey")) {
+  if (infeedRuns(s.infeedBeltOn, s.infeedInfrared)) s.infeedTravel += INFEED_SPEED * step.duration * t * infeedSign;
+  const uvRunning = s.uvBeltOn && !s.uvInfrared && !step.kind.startsWith("uv_convey");
+  if (s.pcbCarrier === "uv" && uvRunning) {
     const remaining = s.pcbPos.distanceTo(anchors.uvExit);
     const travel = Math.min(remaining, INFEED_SPEED * step.duration * t);
     if (remaining > 0) s.pcbPos.lerp(anchors.uvExit, travel / remaining);
     s.uvTravel += travel * uvSign;
     s.uvInfrared = travel === remaining;
-    s.uvBeltOn = !s.uvInfrared;
-  } else if (s.pcbCarrier !== "uv" && s.uvBeltOn && !step.kind.startsWith("uv_convey")) {
+  } else if (uvRunning) {
     s.uvTravel += INFEED_SPEED * step.duration * t * uvSign;
   }
   if (s.infeedInfrared) signals.push(CONVEYOR_ARRIVAL.infeed);
   if (s.uvInfrared) signals.push(CONVEYOR_ARRIVAL.uv);
+  if (s.gantryOpening <= .2) signals.push("Q1.7 滑台夹爪闭合");
+  if (s.pcbCarrier === "uv" && nearBoardPlacement(s.pcbPos, anchors.uvDwell, .01, .02)) {
+    signals.push(`${PROCESS.uvPlacementSignal} PCB 已放到 UV 灯下`);
+  }
   signals.push(`${ROBOT_STATE_SIGNAL}=${s.goShuchu}`);
-  s.activeSignals = Array.from(new Set(signals));
+  const clearingVision = s.goShuchu === 5 || s.goShuchu === 6 || (s.goShuchu === 1 && s.inspected);
+  s.activeSignals = Array.from(new Set(clearingVision ? signals.filter(signal => !/^M10\.[456]\b/.test(signal)) : signals));
   return s;
 }
 
@@ -771,6 +783,11 @@ export class BlueprintRunner {
   private localBaseElapsed = 0;
   private lastTelemetry: BlueprintLiveTelemetry | null = null;
   private liveInfeed?: { key: string; at: number; distance: number };
+  private debugMotion?: {
+    runId: number; step: number; at: number;
+    position: Partial<Record<"y" | "z", number>>;
+    travel: { infeed: number; uv: number };
+  };
 
   getTelemetry(): BlueprintLiveTelemetry | null {
     return this.lastTelemetry;
@@ -780,6 +797,7 @@ export class BlueprintRunner {
     this.lastRunKey = "";
     this.lastTelemetry = null;
     this.liveInfeed = undefined;
+    this.debugMotion = undefined;
   }
 
   apply(
@@ -832,7 +850,7 @@ export class BlueprintRunner {
       if (effectiveState === "running" && !run.loop) effectiveState = "completed";
     }
 
-    const anchors = calibrateAnchors(scene, directions);
+    const anchors = calibrateAnchors(scene);
     const infeedReverse = directions?.infeed === "reverse";
     const uvReverse = directions?.uv === "reverse";
 
@@ -855,8 +873,9 @@ export class BlueprintRunner {
       const finished = placementKey ? scene.finishedBox?.slotFor(placementKey) : undefined;
       const wasteKey = isVisionRoute(step) && state.pcbCarrier === "robot" ? `blueprint:waste:${run.runId}:${i}` : null;
       const waste = wasteKey && scene.wasteTray ? scene.wasteTray.slotFor(wasteKey) : scene.waste;
-      const progress = active ? clamp((elapsed - cursor) / dur) : 1;
-      state = evaluateStep(state, step, progress, anchors, scene.pcb, infeedReverse, uvReverse, points, decision, finished?.position, waste);
+      const progress = active && elapsed < cursor + dur - .0005 ? clamp((elapsed - cursor) / dur) : 1;
+      state = evaluateStep(state, step, progress, anchors, scene.pcb, infeedReverse, uvReverse,
+        active ? points : undefined, decision, finished?.position, waste);
       if (wasteKey && state.pcbCarrier === "waste" && scene.pcb && scene.pcb.visible !== false && scene.wasteTray) {
         scene.pcb.board.coat(state.glueFraction, true);
         state.wasteParked = Boolean(scene.wasteTray.place(wasteKey, scene.pcb.group));
@@ -877,17 +896,90 @@ export class BlueprintRunner {
       const key = `${run.runId}:${activeStepIndex}`;
       if (this.liveInfeed?.key !== key) this.liveInfeed = { key, at: nowMs, distance: 0 };
       const motion = this.liveInfeed;
-      const span = anchors.infeedEntry.distanceTo(anchors.infeedInfrared);
-      const moving = infeedRuns(infeed.requested, infeed.infeedArrived, infeed.uvArrived);
-      if (moving) motion.distance = Math.min(span, motion.distance + INFEED_SPEED * Math.max(0, nowMs - motion.at) / 1000);
+      if (infeedRuns(infeed.requested, infeed.infeedArrived)) {
+        motion.distance += INFEED_SPEED * Math.max(0, nowMs - motion.at) / 1000;
+      }
       motion.at = nowMs;
       state.infeedTravel = motion.distance * (infeedReverse ? 1 : -1);
-      state.pcbPos.lerpVectors(anchors.infeedEntry, anchors.infeedInfrared, span ? motion.distance / span : 1);
       state.infeedBeltOn = infeed.requested;
-      state.infeedInfrared = infeed.infeedArrived || motion.distance === span;
+      state.infeedInfrared = infeed.infeedArrived;
       state.uvInfrared = infeed.uvArrived;
     }
 
+    let io: Record<string, boolean | number> | undefined;
+    if (mode === "debug") {
+      const overrides = Object.fromEntries((points ?? []).flatMap(point =>
+        point.override == null ? [] : [[point.address, point.override]]));
+      applyActuatorBits(state, overrides);
+      const robotState = overrides[ROBOT_STATE_SIGNAL];
+      if (typeof robotState === "number") state.goShuchu = robotState as RobotWorkState;
+      if (overrides[PROCESS.uvPlacementSignal] === true && (state.pcbCarrier === "robot" || state.pcbCarrier === "belt")) {
+        state.pcbCarrier = "uv";
+        state.pcbPos.copy(anchors.uvDwell);
+        state.pcbYaw = anchors.deliveryYaw;
+      }
+      if (overrides[CONVEYOR_ARRIVAL.uv] === true && state.pcbCarrier === "uv") state.pcbPos.copy(anchors.uvExit);
+
+      io = readSimulatedIo(state, anchors, overrides);
+      if (this.debugMotion?.runId !== run.runId) {
+        this.debugMotion = { runId: run.runId, step: activeStepIndex, at: nowMs, position: {}, travel: { infeed: 0, uv: 0 } };
+      }
+      const motion = this.debugMotion;
+      const seconds = clamp((nowMs - motion.at) / 1000, 0, .1);
+      motion.at = nowMs;
+      if (motion.step !== activeStepIndex) {
+        motion.step = activeStepIndex;
+        motion.travel = { infeed: 0, uv: 0 };
+      }
+      const stopped = io[PROCESS.stopSignal] === false;
+      if (!stopped && overrides["Q8.6"] === true && !io[CONVEYOR_ARRIVAL.infeed]) {
+        motion.travel.infeed += seconds * INFEED_SPEED * (infeedReverse ? 1 : -1);
+      }
+      if (activeStep.kind !== "uv_convey_to_infrared") {
+        const sensor = CONVEYOR_ARRIVAL.uv;
+        let distance = Math.abs(motion.travel.uv);
+        if (!stopped && overrides["Q8.7"] === true && !io[sensor]) distance += seconds * INFEED_SPEED;
+        if (distance > 0 && state.pcbCarrier === "uv") {
+          const remaining = state.pcbPos.distanceTo(anchors.uvExit);
+          if (remaining > 0) state.pcbPos.lerp(anchors.uvExit, clamp(distance / remaining));
+          if (distance >= remaining && overrides[sensor] !== false) {
+            io[sensor] = state.uvInfrared = true;
+            if (remaining > 0) distance = remaining;
+          }
+        }
+        motion.travel.uv = distance * (uvReverse ? 1 : -1);
+      }
+      state.infeedTravel += motion.travel.infeed;
+      state.uvTravel += motion.travel.uv;
+      for (const axis of gantryAxes) {
+        const field = axis === "y" ? "gantryX" : "gantryY";
+        const { position, speed } = GANTRY_PLC[axis];
+        const previous = motion.position[axis] ?? gantryPositionMm(axis, state[field]);
+        const positionOverride = overrides[position];
+        const speedOverride = overrides[speed];
+        const target = typeof positionOverride === "number" ? positionOverride : gantryPositionMm(axis, state[field]);
+        const limit = stopped ? 0 : typeof speedOverride === "number" ? Math.abs(speedOverride) * seconds : Infinity;
+        const next = previous + clamp(target - previous, -limit, limit);
+        if (stopped || typeof positionOverride === "number" || typeof speedOverride === "number") {
+          state[field] = gantryModelPosition(axis, next);
+        }
+        io[position] = gantryPositionMm(axis, state[field]);
+        io[speed] = typeof speedOverride === "number" ? speedOverride : seconds > 0 ? Math.abs(next - previous) / seconds : 0;
+        motion.position[axis] = Number(io[position]);
+      }
+      if (stopped) state.infeedBeltOn = state.uvBeltOn = false;
+      state.activeSignals = state.activeSignals.filter(signal => {
+        const address = signal.split(/[ =]/, 1)[0];
+        return address !== ROBOT_STATE_SIGNAL && !(address in overrides) &&
+          (!(address === visionDone || address === visionOk || address === visionNg) || Boolean(io?.[address]));
+      });
+      for (const address of Object.keys(overrides)) {
+        if (workcellAddresses.has(address) && typeof io[address] === "boolean") {
+          state.activeSignals.push(`${address}=${Number(io[address])}`);
+        }
+      }
+      state.activeSignals.push(`${ROBOT_STATE_SIGNAL}=${state.goShuchu}`);
+    }
     this.applyToScene(scene, state, infeedReverse, uvReverse);
 
     const joints: JointAngles = scene.robot?.action.getJointAngles() ?? [0, 0, 0, 0, 0, 0];
@@ -914,6 +1006,7 @@ export class BlueprintRunner {
       totalDuration,
       activeSignals: state.activeSignals,
       goShuchu: state.goShuchu,
+      io,
       joints,
       waitingFor: run.waitingFor ?? null,
       triggeredBy: run.triggeredBy ?? null,
@@ -950,13 +1043,13 @@ export class BlueprintRunner {
     if (belt) {
       belt.action.setDirection(!infeedReverse);
       belt.action.setTravel(state.infeedTravel);
-      belt.action.setGuideOpening(infeedRuns(state.infeedBeltOn, state.infeedInfrared, state.uvInfrared) ? 0.85 : 0);
+      belt.action.setGuideOpening(infeedRuns(state.infeedBeltOn, state.infeedInfrared) ? 0.85 : 0);
       belt.action.setInfrared(state.infeedInfrared);
     }
     if (uv) {
       uv.action.setDirection(uvReverse);
       uv.action.setTravel(state.uvTravel);
-      uv.action.setGuideOpening(state.uvBeltOn ? 0.85 : 0);
+      uv.action.setGuideOpening(state.uvBeltOn && !state.uvInfrared ? 0.85 : 0);
       uv.action.setActive(state.uvLampOn);
       uv.action.setInfrared(state.uvInfrared);
     }

@@ -2,12 +2,10 @@ import * as Blockly from "blockly";
 import {
   Check,
   ChevronDown,
-  Database,
   LocateFixed,
   PanelRightClose,
   PanelRightOpen,
   Play,
-  Plus,
   RotateCcw,
   Sparkles,
   Trash2,
@@ -20,17 +18,9 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type FormEvent,
 } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   registerWorkcellBlocks,
@@ -42,35 +32,35 @@ import { getEffectiveTheme, subscribeTheme } from "./theme";
 import {
   compileWorkspace,
   createDefaultWorkspaceState,
+  migrateBlueprintWorkspace,
   updateConveyorBlocks,
 } from "../blueprint/compiler";
 import {
   isRobotIoAddress,
-  PLC_MEMORY_MAP,
-  SIMULATION_IO_POINT_PRESETS,
-  ROBOT_IO_MAP,
   type PlcMemoryArea,
   type RobotIoArea,
 } from "../blueprint/plcMemoryMap";
 import type { BlueprintProgram } from "../blueprint/types";
-import { PLC_PLAN_INPUT, PLC_OUTPUT, type Operation } from "../scene/document";
+import { type Operation } from "../scene/document";
 import {
   controlBlueprintRun,
-  ioActionLabels,
+  pulseBlueprintStart,
   saveRemoteBlueprint,
   writeIoSetting,
 } from "../sim/ioDebug";
 import {
-  IO_ACTIONS,
   PLC_START_SIGNAL,
+  PLC_STOP_SIGNAL,
   STEPS,
   type ConveyorDirection,
   type ConveyorDirections,
   type IoPointStatus,
 } from "../sim/types";
 import type { TelemetryFeed } from "../sim/useTelemetry";
+import { ROBOT_STATE_SIGNAL, WORKCELL_POINTS } from "../sim/workcellIo";
 import { Button, Notice, Panel, deviceLabels, liveOperationLabel } from "./common";
 import { IoSwitch } from "./IoSwitch";
+import { SimulationIoPoints } from "./SimulationIoPoints";
 import "./blueprint.css";
 
 const noPoints: IoPointStatus[] = [];
@@ -97,7 +87,6 @@ const plcMemoryFilters: readonly { id: "ALL" | PlcMemoryArea; label: string }[] 
 ];
 const robotIoFilters: readonly { id: "ALL" | RobotIoArea; label: string }[] = [
   { id: "ALL", label: "全部" },
-  { id: "DI", label: "DI 机器人输入" },
   { id: "DO", label: "DO 机器人输出" },
 ];
 
@@ -124,11 +113,10 @@ export function Blueprint({
   const debugEnabled = status?.ioDebugEnabled ?? false;
   const directions = status?.blueprintDirections ?? defaultDirections;
   const points = status?.blueprintIoPoints ?? noPoints;
-  const startActive = points.find(point => point.address === PLC_START_SIGNAL)?.active ?? false;
+  const emergency = points.some(point => point.address === PLC_STOP_SIGNAL && point.override === false);
   const simulation = debugEnabled ? status?.blueprintRun : undefined;
   const awaitingStart = simulation?.state === "waiting";
   const showSimulationControls = simulation && simulation.state !== "idle";
-  const usedActions = useMemo(() => new Set(points.map(point => point.action)), [points]);
 
   const blocklyHost = useRef<HTMLDivElement>(null);
   const workspaceRef = useRef<Blockly.WorkspaceSvg | null>(null);
@@ -153,12 +141,10 @@ export function Blueprint({
 
   // 蓝图仿真设置
   const [writing, setWriting] = useState(false);
-  const [ioAddress, setIoAddress] = useState("");
-  const [ioAction, setIoAction] = useState("");
   const [ioProblem, setIoProblem] = useState("");
   const [sideTab, setSideTab] = useState<"operation" | "memory" | "steps">("operation");
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [ioPointsExpanded, setIoPointsExpanded] = useState(false);
+  const [ioPointsExpanded, setIoPointsExpanded] = useState(true);
   const [ioDomain, setIoDomain] = useState<"plc" | "robot">("plc");
   const [plcArea, setPlcArea] = useState<"ALL" | PlcMemoryArea>("ALL");
   const [robotArea, setRobotArea] = useState<"ALL" | RobotIoArea>("ALL");
@@ -168,43 +154,27 @@ export function Blueprint({
     () => program.steps.reduce((sum, step) => sum + Math.max(0.2, step.duration), 0),
     [program.steps],
   );
-  const connectStartMessage = `将动作连接到 PLC ${PLC_START_SIGNAL} 启动积木下方。`;
-  let statusMessage = syncMessage || (saved ? `启动条件为模拟 PLC ${PLC_START_SIGNAL} 上升沿。` : "蓝图有未同步的更改。");
+  const connectStartMessage = `将动作连接到 机器人 ${PLC_START_SIGNAL} 启动积木下方。`;
+  let statusMessage = syncMessage || (saved ? `模拟机器人进入有效状态后启动。` : "蓝图有未同步的更改。");
   if (dirty) statusMessage = "蓝图有未同步的更改。";
-  else if (awaitingStart) statusMessage = startActive
-    ? `${PLC_START_SIGNAL} 已为 1，请先切回 0 再置 1。`
-    : `等待模拟 PLC ${PLC_START_SIGNAL} 从 0 变 1。`;
-  else if (simulation?.state === "running") statusMessage = "蓝图仿真运行中。";
+  else if (awaitingStart) statusMessage = `等待模拟机器人 ${PLC_START_SIGNAL} 进入 1–6。`;
+  else if (simulation?.state === "running") statusMessage = simulation.waitingFor ?? "蓝图仿真运行中。";
+  else if (simulation?.state === "paused") statusMessage = emergency ? "模拟 I0.0=0，作业已暂停。" : "蓝图仿真已暂停。";
   if (!program.steps.length) statusMessage = connectStartMessage;
 
   const filteredPlcMemory = useMemo(() => {
     const q = memoryQuery.trim().toLowerCase();
-    return PLC_MEMORY_MAP.filter(entry => {
-      if (plcArea !== "ALL" && entry.area !== plcArea) return false;
-      if (!q) return true;
-      return (
-        entry.address.toLowerCase().includes(q) ||
-        entry.name.toLowerCase().includes(q) ||
-        entry.group.toLowerCase().includes(q) ||
-        (entry.linkedRobot?.toLowerCase().includes(q) ?? false) ||
-        (entry.note?.toLowerCase().includes(q) ?? false)
-      );
-    });
+    return WORKCELL_POINTS.filter(point => /^[IQMV]/.test(point.address) &&
+      (plcArea === "ALL" || point.address.startsWith(plcArea)) &&
+      [point.address, point.label, point.component, point.note].some(value => value.toLowerCase().includes(q)));
   }, [plcArea, memoryQuery]);
 
   const filteredRobotIo = useMemo(() => {
     const q = memoryQuery.trim().toLowerCase();
-    return ROBOT_IO_MAP.filter(entry => {
-      if (robotArea !== "ALL" && entry.area !== robotArea) return false;
-      if (!q) return true;
-      return (
-        entry.address.toLowerCase().includes(q) ||
-        entry.name.toLowerCase().includes(q) ||
-        entry.group.toLowerCase().includes(q) ||
-        (entry.linkedPlc?.toLowerCase().includes(q) ?? false) ||
-        (entry.note?.toLowerCase().includes(q) ?? false)
-      );
-    });
+    const points = [{ address: ROBOT_STATE_SIGNAL, label: "机器人作业状态", component: "组输出", action: "workcell-start" },
+      ...WORKCELL_POINTS.filter(point => isRobotIoAddress(point.address))];
+    return points.filter(point => (robotArea === "ALL" || point.address.startsWith(robotArea)) &&
+      [point.address, point.label, point.component].some(value => value.toLowerCase().includes(q)));
   }, [robotArea, memoryQuery]);
 
   function recompileFromWorkspace(markDirty: boolean) {
@@ -226,7 +196,7 @@ export function Blueprint({
     if (!markDirty) Blockly.Events.disable();
     try {
       ws.clear();
-      Blockly.serialization.workspaces.load(state, ws);
+      Blockly.serialization.workspaces.load(migrateBlueprintWorkspace(state), ws);
       updateConveyorBlocks(ws);
     } finally {
       if (!markDirty) Blockly.Events.enable();
@@ -388,57 +358,27 @@ export function Blueprint({
     }
   }
 
-  async function writeIo(path: string, method: "POST" | "PUT" | "DELETE", body?: object) {
-    if (!online || writing) return false;
+  async function writeIo(path: string, body: object) {
+    if (!online || writing) return;
     setWriting(true);
     setIoProblem("");
     try {
-      const scoped = path === "/io-points" || path === "/conveyor-directions" ||
-        (method === "DELETE" && path.startsWith("/io-points/"));
-      await writeIoSetting(scoped ? path + "?scope=blueprint" : path, method, body);
-      return true;
+      await writeIoSetting(path === "/conveyor-directions" ? path + "?scope=blueprint" : path, "PUT", body);
     } catch (cause) {
       setIoProblem(cause instanceof Error ? cause.message : "无法更新 I/O 设置。");
-      return false;
     } finally {
       setWriting(false);
     }
   }
 
-  async function addPoint(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const pointAddress = ioAddress.trim().toUpperCase();
-    if (!PLC_PLAN_INPUT.test(pointAddress) && !PLC_OUTPUT.test(pointAddress) && !isRobotIoAddress(pointAddress)) {
-      setIoProblem("请输入 PLC 或机器人位地址，如 Q8.6、M10.4 或 DO10_3。");
-      return;
-    }
-    if (!ioAction || usedActions.has(ioAction)) {
-      setIoProblem("请选择一个尚未绑定的全景动作。");
-      return;
-    }
-    if (await writeIo("/io-points", "POST", { address: pointAddress, action: ioAction })) {
-      setIoAddress("");
-      setIoAction("");
-    }
-  }
-
-  async function loadSimulationPoints() {
+  async function triggerSimulation() {
     if (!online || writing) return;
     setWriting(true);
     setIoProblem("");
     try {
-      for (const existing of points) {
-        if (existing.address === PLC_START_SIGNAL) continue;
-        await writeIoSetting("/io-points/" + existing.address + "?scope=blueprint", "DELETE");
-      }
-      for (const preset of SIMULATION_IO_POINT_PRESETS) {
-        await writeIoSetting("/io-points?scope=blueprint", "POST", {
-          address: preset.address,
-          action: preset.action,
-        });
-      }
+      await pulseBlueprintStart();
     } catch (cause) {
-      setIoProblem(cause instanceof Error ? cause.message : "载入点表预设失败。");
+      setIoProblem(cause instanceof Error ? cause.message : "无法触发仿真。");
     } finally {
       setWriting(false);
     }
@@ -489,18 +429,10 @@ export function Blueprint({
 
   return (
     <div className="blueprint-workbench" data-sidebar-collapsed={!sidebarOpen}>
-      <form
-        id="work-plan-form"
-        hidden
-        onSubmit={event => {
-          event.preventDefault();
-          void saveBlueprintToAll(false);
-        }}
-      />
       <Panel className="blueprint-canvas-panel" role="region" aria-labelledby="blueprint-heading">
         <header className="blueprint-toolbar">
           <div className="blueprint-toolbar-title">
-            <h2 id="blueprint-heading">可视化作业蓝图</h2>
+            <h1 id="blueprint-heading">可视化作业蓝图</h1>
             <span className="blueprint-meta-pill">
               {program.steps.length} 步 · {totalDuration.toFixed(1)}s · {program.loop ? "循环" : "单次"}
             </span>
@@ -532,7 +464,7 @@ export function Blueprint({
                 tone="accent"
                 icon={<Play size={14} />}
                 disabled={syncing || preparing || !program.steps.length || !debugEnabled || !online}
-                title={debugEnabled ? `保存后等待模拟 PLC ${PLC_START_SIGNAL} 上升沿` : "请先开启 I/O 调试模式"}
+                title={debugEnabled ? `保存后等待模拟机器人 ${PLC_START_SIGNAL} 进入 1–6` : "请先开启 I/O 调试模式"}
                 onClick={() => void saveBlueprintToAll(true)}
               >
                 {preparing ? "准备中…" : `保存并等待 ${PLC_START_SIGNAL}`}
@@ -612,18 +544,19 @@ export function Blueprint({
             {syncProblem || (awaitingStart && ioProblem) || statusMessage}
           </span>
           {showSimulationControls && <div className="blueprint-start-controls">
-            {awaitingStart && <>
-              <code>PLC {PLC_START_SIGNAL}</code>
-              <IoSwitch label={`模拟 PLC ${PLC_START_SIGNAL} 启动输入`} description="blueprint-start-status"
-                enabled={startActive} disabled={!online || writing || syncing || preparing || dirty}
-                onChange={value => void writeIo(`/io-points/${PLC_START_SIGNAL}/override`, "PUT", { value })} />
-            </>}
+            {awaitingStart && <Button tone="accent" disabled={!online || writing || syncing || preparing || dirty || emergency}
+              onClick={() => void triggerSimulation()}>触发仿真</Button>}
+            {(simulation.state === "running" || simulation.state === "paused") &&
+              <Button tone="soft" disabled={!online || writing || emergency}
+                onClick={() => void writeIo("/blueprint/run", { action: simulation.state === "running" ? "pause" : "resume" })}>
+                {simulation.state === "running" ? "暂停" : "继续"}
+              </Button>}
             <Button tone="soft" onClick={onOpenSimulation}>查看仿真</Button>
           </div>}
         </div>
       </Panel>
 
-      {sidebarOpen && <Panel className="blueprint-sidebar" role="region" aria-label="真实作业与 I/O 点表">
+      {sidebarOpen && <Panel className="blueprint-sidebar" role="region" aria-label="蓝图 I/O 调试与点表">
         <Tabs
           value={sideTab}
           onValueChange={value => {
@@ -632,7 +565,7 @@ export function Blueprint({
           className="blueprint-sidebar-tabs"
         >
           <TabsList className="blueprint-sidebar-tabs-list" aria-label="蓝图侧栏">
-            <TabsTrigger value="operation">真实作业</TabsTrigger>
+            <TabsTrigger value="operation">I/O 调试</TabsTrigger>
             <TabsTrigger value="memory">I/O 点表</TabsTrigger>
             <TabsTrigger value="steps">步骤 ({program.steps.length})</TabsTrigger>
           </TabsList>
@@ -645,12 +578,12 @@ export function Blueprint({
                   label="IO调试"
                   enabled={debugEnabled}
                   disabled={!online || writing}
-                  onChange={enabled => void writeIo("/io-debug", "PUT", { enabled })}
+                  onChange={enabled => void writeIo("/io-debug", { enabled })}
                 />
               </div>
               <p className="blueprint-section-note">
                 {debugEnabled
-                  ? "实时采集已暂停。可在全景监控切换模拟信号并运行蓝图。"
+                  ? "实时采集已暂停。可在下方控制点位，或在全景中观察仿真。"
                   : "开启后会暂停实时采集，并启用全景监控的模拟信号。"}
               </p>
               {debugEnabled && (
@@ -659,6 +592,19 @@ export function Blueprint({
                   <span aria-hidden="true">→</span>
                 </a>
               )}
+            </section>
+
+            <section className="blueprint-section" aria-label="I/O 调试点位">
+              <div className="blueprint-section-head">
+                <button type="button" className="blueprint-collapse-trigger" aria-expanded={ioPointsExpanded}
+                  onClick={() => setIoPointsExpanded(open => !open)}>
+                  <span>模拟点位</span>
+                  <span className="blueprint-count-badge">{points.length}</span>
+                  <ChevronDown size={14} aria-hidden="true" />
+                </button>
+              </div>
+              {ioProblem && <Notice>{ioProblem}</Notice>}
+              {ioPointsExpanded && <SimulationIoPoints points={points} disabled={!online || !debugEnabled} />}
             </section>
 
             <section className="blueprint-section" aria-label="传送带方向">
@@ -684,7 +630,7 @@ export function Blueprint({
                               className="blueprint-seg-btn"
                               aria-pressed={selected}
                               disabled={!online || writing || selected}
-                              onClick={() => void writeIo("/conveyor-directions", "PUT", { [row.key]: choice.value })}
+                              onClick={() => void writeIo("/conveyor-directions", { [row.key]: choice.value })}
                             >
                               {choice.label}
                             </button>
@@ -695,98 +641,6 @@ export function Blueprint({
                   );
                 })}
               </div>
-            </section>
-
-            <section className="blueprint-section" aria-label="I/O 调试点位">
-              <div className="blueprint-section-head">
-                <button
-                  type="button"
-                  className="blueprint-collapse-trigger"
-                  aria-expanded={ioPointsExpanded}
-                  onClick={() => setIoPointsExpanded(open => !open)}
-                >
-                  <span>I/O 调试点位</span>
-                  <span className="blueprint-count-badge">{points.length}/{IO_ACTIONS.length}</span>
-                  <ChevronDown size={14} aria-hidden="true" />
-                </button>
-                <Button
-                  tone="soft"
-                  icon={<Database size={13} />}
-                  disabled={!online || writing}
-                  onClick={() => void loadSimulationPoints()}
-                >
-                  载入点表
-                </Button>
-              </div>
-              {!ioPointsExpanded ? (
-                points.length ? (
-                  <div className="blueprint-io-chips" aria-label="已绑定地址概览">
-                    {points.map(point => (
-                      <code key={point.address} title={ioActionLabels.get(point.action) ?? point.action}>
-                        {point.address}
-                      </code>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="blueprint-section-note">暂无点位，可点击「载入点表」或点击标题展开添加。</p>
-                )
-              ) : (
-                <>
-                  <form className="blueprint-io-compact-form" onSubmit={event => void addPoint(event)}>
-                    <Input
-                      placeholder="Q8.6"
-                      aria-label="IO 地址"
-                      value={ioAddress}
-                      maxLength={10}
-                      spellCheck={false}
-                      autoComplete="off"
-                      disabled={!online || writing}
-                      onChange={event => setIoAddress(event.target.value)}
-                    />
-                    <Select value={ioAction} onValueChange={setIoAction} disabled={!online || writing}>
-                      <SelectTrigger aria-label="全景动作">
-                        <SelectValue placeholder="选择动作" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {IO_ACTIONS.map(item => (
-                          <SelectItem key={item.id} value={item.id} disabled={usedActions.has(item.id)}>
-                            {item.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <Button
-                      type="submit"
-                      tone="accent"
-                      aria-label="添加 I/O 点"
-                      icon={<Plus size={14} />}
-                      disabled={!online || writing || usedActions.size === IO_ACTIONS.length}
-                    />
-                  </form>
-                  {ioProblem && <Notice>{ioProblem}</Notice>}
-                  {points.length ? (
-                    <ul className="blueprint-io-list" aria-label="已绑定 I/O 点位">
-                      {points.map(point => (
-                        <li key={point.address}>
-                          <div className="blueprint-io-item-main">
-                            <code>{point.address}</code>
-                            <span>{ioActionLabels.get(point.action) ?? point.action}</span>
-                          </div>
-                          {point.address !== PLC_START_SIGNAL && <Button
-                            tone="plain"
-                            disabled={!online || writing}
-                            aria-label={"移除 " + point.address}
-                            icon={<Trash2 size={14} />}
-                            onClick={() => void writeIo("/io-points/" + point.address, "DELETE")}
-                          />}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="blueprint-section-note">暂无绑定点位，可点击「载入点表」一键映射。</p>
-                  )}
-                </>
-              )}
             </section>
 
             <section className="blueprint-section" aria-label="现场设备接入">
@@ -894,7 +748,7 @@ export function Blueprint({
                     ))}
                   </div>
                   <div className="blueprint-memory-meta">
-                    <span>DSQC652 · 点击联线项可填入对应 PLC I/Q</span>
+                    <span>ABB 作业点位</span>
                     <span>共 {filteredRobotIo.length} 项</span>
                   </div>
                 </>
@@ -903,41 +757,16 @@ export function Blueprint({
             {ioDomain === "plc" ? (
               filteredPlcMemory.length ? (
                 <ul className="blueprint-memory-list" aria-label="PLC 存储区点位列表">
-                  {filteredPlcMemory.map(entry => {
-                    const fillable = entry.area === "I" || entry.area === "Q";
-                    return (
-                      <li key={entry.address}>
-                        <button
-                          type="button"
-                          className="blueprint-memory-card"
-                          data-fillable={fillable || undefined}
-                          onClick={() => {
-                            if (fillable) {
-                              setIoAddress(entry.address);
-                              setIoPointsExpanded(true);
-                              setSideTab("operation");
-                            }
-                          }}
-                        >
-                          <div className="blueprint-memory-card-top">
-                            <code>{entry.address}</code>
-                            <strong>{entry.name}</strong>
-                            <span className="blueprint-memory-group">{entry.group}</span>
-                          </div>
-                          {(entry.linkedRobot || entry.note) && (
-                            <div className="blueprint-memory-card-sub">
-                              {entry.linkedRobot && (
-                                <span className="blueprint-link-tag" data-domain="robot">
-                                  {entry.area === "Q" ? `→ 机器人 ${entry.linkedRobot}` : `← 机器人 ${entry.linkedRobot}`}
-                                </span>
-                              )}
-                              {entry.note && <p className="blueprint-memory-note">{entry.note}</p>}
-                            </div>
-                          )}
-                        </button>
-                      </li>
-                    );
-                  })}
+                  {filteredPlcMemory.map(entry => <li key={entry.address}>
+                    <div className="blueprint-memory-card">
+                      <div className="blueprint-memory-card-top">
+                        <code>{entry.address}</code>
+                        <strong>{entry.label}</strong>
+                        <span className="blueprint-memory-group">{entry.component}</span>
+                      </div>
+                      {entry.note && <p className="blueprint-memory-note">{entry.note}</p>}
+                    </div>
+                  </li>)}
                 </ul>
               ) : (
                 <div className="blueprint-memory-empty">
@@ -954,43 +783,16 @@ export function Blueprint({
                 </div>
               )
             ) : filteredRobotIo.length ? (
-              <ul className="blueprint-memory-list" aria-label="机器人 DI/DO 点位列表">
-                {filteredRobotIo.map(entry => {
-                  const fillable = Boolean(entry.linkedPlc);
-                  return (
-                    <li key={entry.address}>
-                      <button
-                        type="button"
-                        className="blueprint-memory-card"
-                        data-domain="robot"
-                        data-fillable={fillable || undefined}
-                        onClick={() => {
-                          if (entry.linkedPlc) {
-                            setIoAddress(entry.linkedPlc);
-                            setIoPointsExpanded(true);
-                            setSideTab("operation");
-                          }
-                        }}
-                      >
-                        <div className="blueprint-memory-card-top">
-                          <code data-domain="robot">{entry.address}</code>
-                          <strong>{entry.name}</strong>
-                          <span className="blueprint-memory-group">{entry.area === "DI" ? "输入" : "输出"}</span>
-                        </div>
-                        {(entry.linkedPlc || entry.note) && (
-                          <div className="blueprint-memory-card-sub">
-                            {entry.linkedPlc && (
-                              <span className="blueprint-link-tag" data-domain="plc">
-                                {entry.area === "DI" ? `← PLC ${entry.linkedPlc}` : `→ PLC ${entry.linkedPlc}`}
-                              </span>
-                            )}
-                            {entry.note && <p className="blueprint-memory-note">{entry.note}</p>}
-                          </div>
-                        )}
-                      </button>
-                    </li>
-                  );
-                })}
+              <ul className="blueprint-memory-list" aria-label="机器人点位列表">
+                {filteredRobotIo.map(entry => <li key={entry.address}>
+                  <div className="blueprint-memory-card" data-domain="robot">
+                    <div className="blueprint-memory-card-top">
+                      <code data-domain="robot">{entry.address}</code>
+                      <strong>{entry.label}</strong>
+                      <span className="blueprint-memory-group">{entry.component}</span>
+                    </div>
+                  </div>
+                </li>)}
               </ul>
             ) : (
               <div className="blueprint-memory-empty">
@@ -1017,7 +819,7 @@ export function Blueprint({
                 </span>
               </div>
               {program.steps.length > 0 && <p className="blueprint-section-note">
-                模拟 PLC <code>{PLC_START_SIGNAL}</code> 从 0 变 1 后开始执行。
+                模拟机器人 <code>{PLC_START_SIGNAL}</code> 进入新的 1–6 状态后开始执行。
               </p>}
               {program.steps.length ? (
                 <ol className="blueprint-step-list">

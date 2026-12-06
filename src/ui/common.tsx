@@ -7,6 +7,7 @@ import {
   RotateCcw,
   Sun,
   Waypoints,
+  Workflow,
   Zap,
 } from "lucide-react";
 import { useEffect, useRef, useSyncExternalStore } from "react";
@@ -19,7 +20,7 @@ import { TabsList, TabsTrigger } from "@/components/ui/tabs";
 import robotArmIcon from "../assets/robot-arm.png";
 import { PLC_START_SIGNAL, PLC_STOP_SIGNAL } from "../sim/types";
 import { ROBOT_STATE_SIGNAL } from "../sim/workcellIo";
-import type { AbbLiveData, DeviceStatus, Result, WorkcellStatus, WorkpieceEnd } from "../sim/types";
+import type { AbbLiveData, Capture, DeviceStatus, WorkcellStatus, WorkpieceEnd } from "../sim/types";
 import type { Connection } from "../sim/useTelemetry";
 import { getEffectiveTheme, subscribeTheme, toggleTheme } from "./theme";
 
@@ -27,6 +28,7 @@ export const workspaceTabs = [
   { id: "monitor", label: "全景监控", icon: LayoutGrid },
   { id: "replay", label: "轨迹点云", icon: Waypoints },
   { id: "editor", label: "场景编辑", icon: Box },
+  { id: "blueprint", label: "作业蓝图", icon: Workflow },
   { id: "communication", label: "后端通信", icon: Network },
 ] as const;
 export type Workspace = (typeof workspaceTabs)[number]["id"] | "developer";
@@ -36,9 +38,9 @@ export type Mode = "following" | "paused" | "replay";
 export const developerTools = [
   { id: "operation", label: "真实作业" },
   { id: "camera", label: "USB 相机" },
-  { id: "samples", label: "测试样本" },
+  { id: "presets", label: "质检结果预设" },
+  { id: "photo", label: "照片质检" },
   { id: "comparison", label: "同图调参" },
-  { id: "files", label: "上传照片" },
   { id: "history", label: "质检历史" },
   { id: "speech", label: "语音回复" },
 ] as const;
@@ -85,13 +87,11 @@ export function ViewportTools({
   onTrace,
   onReset,
   traceLabel = "TCP 轨迹",
-  children,
 }: {
   trace: boolean;
   onTrace(): void;
   onReset(): void;
   traceLabel?: string;
-  children?: ReactNode;
 }) {
   return (
     <Panel
@@ -111,7 +111,6 @@ export function ViewportTools({
         </span>
         <span>复位视角</span>
       </Button>
-      {children}
     </Panel>
   );
 }
@@ -133,21 +132,21 @@ export function StatusBadge({
   );
 }
 
-export const RESULT_TEXT: Record<Result, string> = {
+export const RESULT_TEXT: Record<Capture["result"], string> = {
   ok: "OK / 合格",
   ng: "NG / 不合格",
-  review: "待复核",
+  located: "已定位",
 };
 
 export function ResultBadge({
   result,
   label,
 }: {
-  result: Result;
+  result: Capture["result"];
   label?: string;
 }) {
   return (
-    <StatusBadge tone={result}>{label ?? RESULT_TEXT[result]}</StatusBadge>
+    <StatusBadge tone={result === "located" ? "ok" : result}>{label ?? RESULT_TEXT[result]}</StatusBadge>
   );
 }
 
@@ -262,15 +261,16 @@ export function workpieceEndLabel(end: WorkpieceEnd) {
 export function liveOperationLabel(status: WorkcellStatus | null, abbLive?: AbbLiveData | null) {
   if (!status) return "等待工作站连接";
   if (status.ioDebugEnabled && status.blueprintRun?.state === "waiting") {
-    return status.blueprintRun.waitingFor ?? `等待模拟 PLC ${PLC_START_SIGNAL} 启动`;
+    return status.blueprintRun.waitingFor ?? `等待模拟 机器人 ${PLC_START_SIGNAL} 启动`;
   }
   if (status.ioDebugEnabled && status.blueprintRun?.state === "running") return "作业蓝图模拟运行中";
   if (status.ioDebugEnabled && status.blueprintRun?.state === "paused") return "作业蓝图已暂停";
   if (status.ioDebugEnabled) return "I/O 调试中，真实设备采集已暂停";
-  if (status.liveStopped) return `PLC ${PLC_STOP_SIGNAL}=1，作业已停止`;
+  if (status.liveStopped) return `PLC ${PLC_STOP_SIGNAL}=0，急停已触发`;
   if ((status.liveEnd?.status === "ok" || status.liveEnd?.status === "ng") && !status.liveRunning) {
     const value = status.liveEnd.status === "ok" ? 5 : 6;
-    return `${ROBOT_STATE_SIGNAL}=${value} · ${workpieceEndLabel(status.liveEnd)}，等待下一块进料`;
+    const signal = status.liveMode === "auto" ? `${ROBOT_STATE_SIGNAL} ${value}→1` : `${ROBOT_STATE_SIGNAL}=${value}`;
+    return `${signal} · ${workpieceEndLabel(status.liveEnd)}，等待下一块进料`;
   }
   if (status.liveMode === "manual" && status.plc === "online") {
     return status.liveRunning ? "手动作业进行中" : "手动模式，等待 PLC 工序信号";
@@ -283,8 +283,8 @@ export function liveOperationLabel(status: WorkcellStatus | null, abbLive?: AbbL
   }
   if (status.liveRunning) return "真实作业进行中";
   if (status.robotMode === "manual") return "机器人手动模式，正在同步实机动作";
-  if (status.robotMode === "auto" && status.plc === "online") {
-    return status.liveStartLatched ? "已收到启动信号，等待 PLC 进入运行状态" : `自动模式，等待 PLC ${PLC_START_SIGNAL} 启动`;
+  if (status.liveMode === "auto" && status.plc === "online") {
+    return `自动模式，等待 ${ROBOT_STATE_SIGNAL} 进入 1–6`;
   }
   if (status.abb === "online") {
     const mode = abbOpModeInfo(abbLive?.opMode);
@@ -329,8 +329,8 @@ export function Header({
                 ? workcell.liveMode === "manual" ? "手动作业中" : "真实作业中"
                 : workcell.liveMode === "manual" || workcell.robotMode === "manual"
                   ? "手动模式"
-                  : workcell.robotMode === "auto" && workcell.plc === "online"
-                    ? workcell.liveStartLatched ? "等待 PLC 运行" : `等待 ${PLC_START_SIGNAL} 启动`
+                  : workcell.liveMode === "auto" && workcell.plc === "online"
+                    ? "等待自动作业启动"
                     : workcell.abb === "online" ? `机器人 ${abbMode.label}` : "等待现场数据"
     : connectionLabels[connection];
 
@@ -377,8 +377,6 @@ export function Header({
           </span>
           <div className="brand-copy">
             <strong>
-              <span className="brand-prefix">慧眼涂芯</span>
-              <span className="brand-sep" aria-hidden="true">.</span>
               <span className="brand-product">
                 <span className="brand-code">PCBA</span> 数字孪生系统
               </span>

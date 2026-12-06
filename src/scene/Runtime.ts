@@ -9,17 +9,17 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
-import { clamp, frameFromHistory, lerp, PLC_UV_PLACEMENT_SIGNAL, PLC_STOP_SIGNAL, PROCESS, sampleIndexAt, smooth, STEPS, type AbbLiveData, type ConveyorDirections, type Cycle, type Frame, type IoPointStatus, type JointAngles, type LiveFrame, type MonitorJob, type PlcBits, type PlcRegisters, type SimulationFrame, type TracePoint, type Vec3, type WorkcellStatus } from "../sim/types";
+import { clamp, frameFromHistory, lerp, PLC_STOP_SIGNAL, PROCESS, sampleIndexAt, smooth, STEPS, type AbbLiveData, type ConveyorDirections, type Cycle, type Frame, type IoPointStatus, type JointAngles, type LiveFrame, type PlcBits, type PlcRegisters, type SimulationFrame, type TracePoint, type Vec3, type WorkcellStatus } from "../sim/types";
 import { INFEED_SPEED, infeedRuns, readInfeedSignals } from "../sim/conveyorFeedback";
 import { GantryFollower, type GantryPose } from "../sim/gantryFeedback";
-import { WORKCELL_BINDINGS, readBoundAction, readPlcSelectedMode } from "../sim/workcellIo";
+import { WORKCELL_BINDINGS, readBoundAction } from "../sim/workcellIo";
 import type { BlueprintLiveTelemetry, BlueprintProgram, BlueprintRunStatus } from "../blueprint/types";
 import { isRobotIoAddress } from "../blueprint/plcMemoryMap";
-import { ASSETS, DEFAULT_BUNDLE, DEFAULT_WORKBENCH_ID, FINISHED_BOX, WASTE_TRAY, getAssetFile, modelUrl, referencedModels, ROBOT_MODEL, sceneRobotJoints, usesRobotTool, type Asset, type AssetKind, type Instance, type SceneBundle } from "./document";
+import { ASSETS, DEFAULT_WORKBENCH_ID, FINISHED_BOX, WASTE_TRAY, getAssetFile, modelUrl, referencedModels, ROBOT_MODEL, sceneRobotJoints, usesRobotTool, type Asset, type AssetKind, type Instance, type SceneBundle } from "./document";
 import { BlueprintRunner, type ChoreographyScene } from "./BlueprintChoreography";
 import { Conveyor, Dispenser, Gantry, Robot, VisionCamera, type WristTool } from "./devices";
-import { canPlaceInWasteTray, WorkpieceMotion } from "./workpieceMotion";
-import { BoardTrayContents, finishedBoardSlots, inspectionFromIo, makeTrayVisual, nearBoardPlacement, wasteTrayPose, type WasteBoardPose, type InspectionDecision } from "./workpiecePlacement";
+import { canPlaceInWasteTray, infeedSensorPosition, WorkpieceMotion } from "./workpieceMotion";
+import { BoardTrayContents, finishedBoardSlots, inspectionFromIo, makeTrayVisual, nearBoardPlacement, recordedWasteLanding, wasteTrayPose, type BoardPose, type WasteBoardPose, type InspectionDecision } from "./workpiecePlacement";
 import { Board } from "./Board";
 import originalFingerprints from "./preview-originals.json";
 import type { MonitorEffects } from "./MonitorEffects";
@@ -45,14 +45,11 @@ const newWorkpiece = () => ({
   glue: 0,
 });
 
-function jawPosition(closed?: boolean | number, opened?: boolean | number) {
-  return Boolean(closed) === Boolean(opened) ? undefined : Boolean(closed);
-}
 const robotOpenRatio = .75;
 const manualPreviewCycle = "manual-io-preview";
 const previewPointAddresses = new Set([
   WORKCELL_BINDINGS["infeed-belt"], WORKCELL_BINDINGS["infeed-sensor"], WORKCELL_BINDINGS["robot-gripper"],
-  WORKCELL_BINDINGS["uv-belt"], WORKCELL_BINDINGS["uv-sensor"], WORKCELL_BINDINGS["gantry-gripper"],
+  WORKCELL_BINDINGS["uv-belt"], WORKCELL_BINDINGS["uv-sensor"], WORKCELL_BINDINGS["uv-placement"], WORKCELL_BINDINGS["gantry-gripper"],
 ].flatMap(binding => [...binding.output, ...binding.feedback, ...binding.manual]));
 
 function sceneGantryOpening(gantry: Gantry, open?: boolean) {
@@ -105,7 +102,6 @@ const workbenchView = monitorView(new Vector3(4.5, 5.9, 9.2), new Vector3(0, .78
 const verticalAxis = new Vector3(0, 1, 0);
 const schedule = PROCESS.timeline;
 const { workpiece } = PROCESS;
-const infeedDistance = Math.hypot(...workpiece.infeed.map((value, index) => value - workpiece.infrared[index]));
 const uvApproachDistance = workpiece.uvIn[0] - workpiece.uvDwell[0];
 const uvExitDistance = workpiece.uvDwell[0] - workpiece.gantryIn[0];
 const uvDeliveryYaw = Math.atan2(workpiece.uvIn[0] - PROCESS.robotBase.position[0],
@@ -344,7 +340,6 @@ export class Runtime {
   private readonly path = new Points(
     new BufferGeometry().setAttribute("position", new BufferAttribute(this.tracePositions, 3)),
     new PointsMaterial({
-      color: getEffectiveTheme() === "dark" ? "#fffa00" : "#161616",
       map: this.pointTexture, size: 4.8, sizeAttenuation: false,
       transparent: true, opacity: 0.96, depthWrite: false, alphaTest: 0.2, toneMapped: false,
     }),
@@ -409,7 +404,6 @@ export class Runtime {
   private lastTime = -1;
   private count = 0;
   private traceKey = "";
-  private monitorJobTraceAt = -1;
   private lastTraceSample = -1;
   private lastPoint = new Vector3(99, 99, 99);
   private visiblePath = true;
@@ -554,7 +548,7 @@ export class Runtime {
     const background = stage.getPropertyValue("--iot-scene-background").trim() || (isDark ? "#191919" : "#f4f4f2");
     const floor = stage.getPropertyValue("--iot-scene-floor").trim() || (isDark ? "#1f1f1d" : "#ecece8");
     const gridColor = stage.getPropertyValue("--iot-scene-grid").trim() || (isDark ? "#333330" : "#d2d2ce");
-    const traceColor = isDark ? "#fffa00" : "#161616";
+    const traceColor = stage.getPropertyValue("--ef-trajectory-gold").trim();
     this.scene.background = this.workcellView ? null : new Color(background);
     this.scene.fog?.color.set(background);
     this.floorColor = floor;
@@ -1231,6 +1225,7 @@ export class Runtime {
     } else if (this.fixture) this.fixture.visible = false;
     this.assembly.updateMatrixWorld(true);
     this.calibrateWorkpiece();
+    if (pcb && this.workcellView) this.positionBoardAtInfeed(pcb);
     this.clearLiveAbbTracking();
     for (const item of this.sceneObjects.values()) {
       this.restoreArticulation(item, this.editor ? undefined : this.gantryFollower.currentPose);
@@ -1250,6 +1245,21 @@ export class Runtime {
   private device(kind: AssetKind) {
     for (const item of this.sceneObjects.values()) if (item.asset.kind === kind && item.instance.driven) return item;
     return undefined;
+  }
+
+  private positionBoardAtInfeed(pcb: Drawn) {
+    const parent = pcb.group.parent;
+    const belt = this.device("belt")?.action;
+    const lift = (pcb.pcb?.footprint.y ?? PROCESS.workpieceSize[1] / 2) * pcb.instance.scale[1];
+    const position = this.workpieceMotion?.pickup ?? (parent && belt instanceof Conveyor
+      ? infeedSensorPosition(parent, belt, lift) : undefined);
+    if (position) pcb.group.position.copy(position);
+    else pcb.group.position.fromArray(this.compactLayout ? workpiece.infrared : PROCESS.legacyWorkpiece.infrared);
+    pcb.group.quaternion.fromArray(pcb.instance.rotation);
+    if (this.compactLayout) {
+      const yaw = this.workpieceMotion?.infeedYaw ?? boardYaw(pcb.group.position.toArray());
+      pcb.group.quaternion.copy(this.boardRotation.setFromAxisAngle(verticalAxis, yaw));
+    }
   }
 
   private calibrateWorkpiece() {
@@ -1327,6 +1337,8 @@ export class Runtime {
       }
       item.pcb?.coat(0, false);
     }
+    const pcb = this.device("pcb");
+    if (pcb && this.workcellView) this.positionBoardAtInfeed(pcb);
     this.editorPoseChanged();
   }
 
@@ -1536,7 +1548,7 @@ export class Runtime {
       this.invalidate();
     }
     const observedAt = abbLive.observedAtMs ?? 0;
-    if (traceWithoutFrame && this.visiblePath && !(this.framing === "monitor" && this.monitorWorkcell?.monitorJob) &&
+    if (traceWithoutFrame && this.visiblePath &&
         (moved || observedAt !== this.abbLiveLastObservedAt)) {
       const key = "abb-live/" + this.layoutGeneration;
       if (this.traceKey !== key) {
@@ -1554,30 +1566,6 @@ export class Runtime {
     }
     this.abbLiveLastObservedAt = observedAt;
     this.abbLiveActive = true;
-  }
-
-  private updateMonitorJobTrace(job: MonitorJob) {
-    const key = `monitor-job/${job.cycleId}/${this.layoutGeneration}`;
-    if (this.traceKey !== key) {
-      this.traceKey = key;
-      this.count = 0;
-      this.lastPoint.set(99, 99, 99);
-      this.monitorJobTraceAt = -1;
-      this.path.geometry.setDrawRange(0, 0);
-      this.invalidate();
-    }
-    const abb = this.handlers.readAbbLive?.();
-    const at = abb?.observedAtMs;
-    if (!job.running || !abb || abb.tcpValid === false || at == null ||
-        at < job.startedAtMs || at <= this.monitorJobTraceAt) return;
-    this.monitorJobTraceAt = at;
-    const previousCount = this.count;
-    this.appendPoint(this.position.fromArray(abb.tcpM), traceSpacingSquared);
-    if (this.count !== previousCount) {
-      this.path.geometry.setDrawRange(0, this.count);
-      this.path.geometry.getAttribute("position").needsUpdate = true;
-      if (this.visiblePath) this.invalidate();
-    }
   }
 
   private releaseGantryFeedback() {
@@ -1671,63 +1659,45 @@ export class Runtime {
     debug: boolean, productionActive: boolean, points: readonly IoPointStatus[] | undefined, plc: PlcBits | null,
     replay?: { stage?: string; elapsed: number }) {
     const reset = this.ioPoseDirty;
-    const mode = replay ? readPlcSelectedMode(plc) : this.monitorWorkcell?.liveMode;
-    const overrides = !debug && !this.history && mode === "manual" ? this.monitorWorkcell?.manualIoOverrides : undefined;
+    const mode = this.monitorWorkcell?.liveMode;
+    const overrides = debug ? Object.fromEntries((points ?? []).flatMap(point =>
+      typeof point.override === "boolean" ? [[point.address, point.override]] : [])) :
+      !this.history && mode === "manual" ? this.monitorWorkcell?.manualIoOverrides : undefined;
     const localBits = Object.entries(overrides ?? {}).filter(([, value]) => typeof value === "boolean");
     const realBoardEnding = this.processingLiveWorkpiece && this.liveCycleId !== manualPreviewCycle && !productionActive;
     const manualPreview = !productionActive && !realBoardEnding &&
       localBits.some(([address]) => previewPointAddresses.has(address));
-    if (localBits.length) plc = { ...plc, ...Object.fromEntries(localBits) } as PlcBits;
+    if (debug || localBits.length) plc = { ...plc, ...Object.fromEntries(localBits) } as PlcBits;
     const readSignal = (address: string) => isRobotIoAddress(address) ? abb?.io?.[address] : plc?.[address];
     const signals = new Map<string, boolean>();
     for (const point of points ?? []) {
-      if (!debug && point.address === "Q1.6" && point.action === "dispense-needle") continue;
+      if (point.address.startsWith("VD")) continue;
       const value = debug ? point.active : readSignal(point.address) ??
         (isRobotIoAddress(point.address) ? point.robotValue : point.plcValue);
       if (value != null) signals.set(point.action, Boolean(value));
     }
-    const robotPoint = points?.find(point => point.action === "robot-gripper");
     const infeed = readInfeedSignals(plc, points, debug, mode, overrides);
-    let slideFeedback: boolean | undefined;
     if (!debug) {
       for (const action of Object.keys(WORKCELL_BINDINGS) as (keyof typeof WORKCELL_BINDINGS)[]) {
-        const local = readBoundAction(action, undefined, undefined, mode, overrides);
-        const value = local ?? signals.get(action) ?? readBoundAction(action, plc, abb?.io, mode);
+        const value = readBoundAction(action, plc, abb?.io, mode, overrides);
         if (value !== undefined) signals.set(action, value);
+        else signals.delete(action);
       }
       signals.set("infeed-sensor", infeed.infeedArrived);
       signals.set("uv-sensor", infeed.uvArrived);
-      slideFeedback = jawPosition(plc?.["M4.1"], plc?.["M4.0"]);
-      const localSlide = readBoundAction("gantry-gripper", undefined, undefined, mode, overrides);
-      const localGlue = readBoundAction("glue-gripper", undefined, undefined, mode, overrides);
-      const glueFeedback = jawPosition(plc?.["M4.6"], plc?.["M4.5"]);
-      const slideClosed = jawPosition(overrides?.["M4.1"], overrides?.["M4.0"]) ?? localSlide ?? slideFeedback;
-      const glueClosed = jawPosition(overrides?.["M4.6"], overrides?.["M4.5"]) ?? localGlue ?? glueFeedback;
-      if (slideClosed !== undefined) signals.set("gantry-gripper", slideClosed);
-      if (glueClosed !== undefined) signals.set("glue-gripper", glueClosed);
-      if (abb?.goShuchu === 3 && !signals.has("dispense-needle")) signals.set("dispense-needle", true);
     }
     for (const action of this.ioActions.keys()) {
-      if (!signals.has(action)) this.setIoAction(action, undefined, debug);
+      if (!signals.has(action)) this.setIoAction(action, undefined);
     }
     for (const [action, active] of signals) {
-      if (reset || active !== this.ioActions.get(action)) this.setIoAction(action, active, debug);
+      if (reset || active !== this.ioActions.get(action)) this.setIoAction(action, active);
     }
     this.ioActions = signals;
     const robot = this.device("robot")?.action;
     const gantry = this.device("gantry")?.action;
     const glue = this.device("glue")?.action;
-    let closeCommand = signals.get("robot-gripper");
-    let robotFeedback: boolean | undefined;
-    if (!debug) {
-      robotFeedback = jawPosition(plc?.["I1.3"], plc?.["I1.4"]) ?? jawPosition(plc?.["M4.3"], plc?.["M4.2"]);
-      const request = jawPosition(plc?.["Q12.4"], plc?.["Q12.5"]);
-      if (robotPoint?.address === "Q12.4" || robotPoint?.address === "Q12.5") closeCommand = request;
-      closeCommand = jawPosition(overrides?.["I1.3"], overrides?.["I1.4"]) ??
-        jawPosition(overrides?.["M4.3"], overrides?.["M4.2"]) ??
-        jawPosition(overrides?.["Q12.4"], overrides?.["Q12.5"]) ?? robotFeedback ?? closeCommand ?? request;
-    }
-    const robotOpening = closeCommand === undefined ? abb?.opening : closeCommand ? PROCESS.robotClosedOpening : robotOpenRatio;
+    const closeCommand = signals.get("robot-gripper");
+    const robotOpening = closeCommand === undefined ? undefined : closeCommand ? PROCESS.robotClosedOpening : robotOpenRatio;
     if (robot instanceof Robot && robotOpening !== undefined && (reset || this.ioOpening !== robotOpening)) {
       robot.setOpening(robotOpening);
       this.editorPoseChanged();
@@ -1744,11 +1714,11 @@ export class Runtime {
     const elapsed = replay?.elapsed ?? clamp((time - this.ioTickAt) / 1000, 0, .05);
     this.ioTickAt = time;
     this.ioPoseDirty = false;
-    const infeedRunning = infeedRuns(infeed.requested, infeed.infeedArrived, infeed.uvArrived);
+    const infeedRunning = infeedRuns(infeed.requested, infeed.infeedArrived);
     const uvRunning = signals.get("uv-belt") === true && !infeed.uvArrived;
-    const uvDirection = uvReverse ? 1 : -1;
-    const stopped = this.monitorWorkcell?.liveStopped || Number(plc?.[PLC_STOP_SIGNAL]) === PROCESS.stopActiveLevel;
-    const halted = !manualPreview && (stopped || Number(plc?.["I0.0"]) === PROCESS.emergencyStopActiveLevel);
+    const uvTravel = elapsed * INFEED_SPEED * (uvReverse ? 1 : -1);
+    const stopped = this.monitorWorkcell?.liveStopped || plc?.[PLC_STOP_SIGNAL] != null && Number(plc[PLC_STOP_SIGNAL]) === PROCESS.stopActiveLevel;
+    const halted = stopped;
 
     if ((!productionActive && !manualPreview) || halted) {
       if (this.processingLiveWorkpiece || this.ioInfeedRunning || reset) {
@@ -1768,7 +1738,7 @@ export class Runtime {
       }
       if (!productionActive || stopped) this.processingLiveWorkpiece = false;
       if (!halted && infeedRunning) this.moveIoBelt("belt", elapsed * INFEED_SPEED);
-      if (!halted && uvRunning) this.moveIoBelt("uv", elapsed * INFEED_SPEED * uvDirection);
+      if (!halted && uvRunning) this.moveIoBelt("uv", uvTravel);
       return;
     }
     const pcb = this.device("pcb");
@@ -1780,8 +1750,7 @@ export class Runtime {
       this.processingLiveWorkpiece = true;
       this.liveCycleId = cycleId;
       this.livePart = newWorkpiece();
-      pcb.group.position.fromArray(pcb.instance.position);
-      pcb.group.quaternion.fromArray(pcb.instance.rotation);
+      this.positionBoardAtInfeed(pcb);
       const stage = replay?.stage ?? frame?.stage ?? this.monitorWorkcell?.liveStage;
       if (!manualPreview && infeed.uvArrived && (stage === "cure" || stage === "gantry")) {
         this.livePart.carrier = "uv";
@@ -1791,41 +1760,43 @@ export class Runtime {
       this.invalidate();
     }
     const part = this.livePart;
-    const robotState = manualPreview ? undefined : abb?.goShuchu;
-    if (this.history && (robotState === 5 || robotState === 6)) {
-      this.placeObservedBoard(pcb, robotState === 5 ? "ok" : "ng", cycleId);
-      return;
+    const uvPlaced = signals.get("uv-placement") === true;
+    if (uvPlaced && !part.uvPlaced && (part.carrier === "robot" || part.carrier === "belt")) {
+      const uvHandoff = this.workpieceMotion?.uvDwell ?? this.temp.fromArray(workpiece.uvDwell);
+      pcb.group.position.copy(uvHandoff);
+      part.carrier = "uv";
+      part.closed = part.atSensor = part.sensorConfirmed = false;
+      this.invalidate();
     }
+    part.uvPlaced = uvPlaced;
+    const robotState = manualPreview ? undefined : abb?.goShuchu;
     const onInfeed = part.carrier === "belt";
     const onUv = part.carrier === "uv";
-    const conveyor = onInfeed ? belt : uv;
-    const arrival = onInfeed ? signals.get("infeed-sensor") : onUv && signals.get("uv-sensor");
-    if (arrival && !part.sensorConfirmed) {
-      const target = onInfeed ? this.workpieceMotion?.pickup : this.workpieceMotion?.uvExit;
+    if (onInfeed && signals.get("infeed-sensor")) part.sensorConfirmed = true;
+    if (onUv && signals.get("uv-sensor") && !part.sensorConfirmed) {
+      const target = this.workpieceMotion?.uvExit;
       if (target) pcb.group.position.copy(target);
-      else if (conveyor instanceof Conveyor) conveyor.advanceWorkpiece(pcb.group, Infinity);
+      else if (uv instanceof Conveyor) uv.advanceWorkpiece(pcb.group, Infinity);
       part.atSensor = part.sensorConfirmed = true;
       this.invalidate();
     }
-    const running = Boolean(plc && !part.atSensor && (onInfeed ? infeedRunning : onUv && uvRunning));
-    if (belt instanceof Conveyor && (reset || this.ioInfeedRunning !== (onInfeed && running))) {
-      this.ioInfeedRunning = onInfeed && running;
+    if (belt instanceof Conveyor && (reset || this.ioInfeedRunning !== (onInfeed && infeedRunning))) {
+      this.ioInfeedRunning = onInfeed && infeedRunning;
       belt.setGuideOpening(this.ioInfeedRunning ? .85 : 0);
       this.invalidate();
     }
-    if (running && conveyor instanceof Conveyor) {
-      const moved = conveyor.advanceWorkpiece(pcb.group, elapsed * INFEED_SPEED);
+    if (plc && onUv && uvRunning && !part.atSensor && uv instanceof Conveyor) {
+      const moved = uv.advanceWorkpiece(pcb.group, elapsed * INFEED_SPEED);
       part.atSensor = moved.atSensor;
-      if (moved.travel) this.moveIoBelt(onInfeed ? "belt" : "uv", onInfeed ? moved.travel : Math.abs(moved.travel) * uvDirection);
     }
-    if (belt instanceof Conveyor) belt.setInfrared(Boolean(signals.get("infeed-sensor") || (onInfeed && part.atSensor)));
+    if (infeedRunning) this.moveIoBelt("belt", elapsed * INFEED_SPEED);
+    if (uvRunning) this.moveIoBelt("uv", uvTravel);
     if (uv instanceof Conveyor) uv.setInfrared(Boolean(signals.get("uv-sensor") || (onUv && part.atSensor)));
 
     const observed = plc ? inspectionFromIo(plc, points) : null;
     const inspectionDone = Boolean(plc?.[PROCESS.visionSignals.done]);
-    const uvPlaced = Boolean(plc?.[PLC_UV_PLACEMENT_SIGNAL] || (mode !== "manual" && plc?.["M11.1"]) || abb?.io?.DO10_5);
     let robotGrip: Vector3 | undefined;
-    if (robot instanceof Robot && abb) {
+    if (robot instanceof Robot && (abb || debug)) {
       robotGrip = (robot.workpieceGrip ?? robot.tcp).getWorldPosition(this.position);
       if (!robot.workpieceGrip) {
         const direction = robot.tcp.getWorldDirection(this.boardDirection);
@@ -1836,17 +1807,17 @@ export class Runtime {
     }
     const slideGrip = gantry instanceof Gantry && gantry.grip && plc ?
       parent.worldToLocal(gantry.grip.getWorldPosition(this.hudPosition)) : undefined;
-    const robotGrab = robotFeedback === true && !part.robotClampConfirmed;
-    const slideGrab = slideFeedback === true && !part.gantryClampConfirmed;
-    if (robotGrip) part.robotClampConfirmed = robotFeedback === true;
-    part.gantryClampConfirmed = slideFeedback === true;
-    if (onInfeed && robotState !== 5 && robotState !== 6 && robotGrip && robotOpening !== undefined && robotOpening <= .2 &&
+    const robotGrab = closeCommand === true && !part.robotClampConfirmed;
+    const slideClosed = signals.get("gantry-gripper") === true;
+    const slideGrab = slideClosed && !part.gantryClampConfirmed;
+    if (robotGrip) part.robotClampConfirmed = closeCommand === true;
+    part.gantryClampConfirmed = slideClosed;
+    if (onInfeed && robotState !== 5 && robotState !== 6 && robotGrip && closeCommand === true &&
         ((robotGrab && part.sensorConfirmed) || nearBoardPlacement(robotGrip, pcb.group.position) ||
-          (robotState === 2 && robotFeedback === true && (part.sensorConfirmed || robotGrab)))) {
+          (robotState === 2 && (part.sensorConfirmed || robotGrab)) || robotState === 3 || robotState === 4)) {
       part.carrier = "robot";
       part.closed = true;
       part.inspectionArmed = !inspectionDone;
-      part.uvPlaced = uvPlaced;
     } else if (onUv && part.atSensor && slideGrip && signals.get("gantry-gripper") === true &&
         ((slideGrab && part.sensorConfirmed) || nearBoardPlacement(slideGrip, pcb.group.position))) {
       part.carrier = "gantry";
@@ -1859,8 +1830,6 @@ export class Runtime {
         (inspection && nearBoardPlacement(robotGrip, inspection, .10, .10)));
       if (plc && !inspectionDone) part.inspectionArmed = true;
       if (!part.decision && part.cameraSeen && observed && part.inspectionArmed) part.decision = observed;
-      const uvConfirmed = uvPlaced && !part.uvPlaced;
-      part.uvPlaced = uvPlaced;
       if (signals.get("dispense-needle")) part.glue = clamp(part.glue + elapsed / (schedule.dispenseEnd - schedule.dispenseStart));
       pcb.pcb?.coat(part.glue, part.decision === "ng");
       if (robotOpening !== undefined && robotOpening <= .2) part.closed = true;
@@ -1870,12 +1839,10 @@ export class Runtime {
       }
       const opened = part.closed && robotOpening !== undefined && robotOpening >= .65;
       const waste = this.waste;
-      const uvHandoff = this.workpieceMotion?.uvDwell ?? this.temp.fromArray(workpiece.uvDwell);
-      if (uvConfirmed || (opened && part.decision === "ok" && nearBoardPlacement(robotGrip, uvHandoff, .085, .075))) {
-        pcb.group.position.copy(uvHandoff);
-        part.carrier = "uv";
-        part.atSensor = part.sensorConfirmed = false;
-        this.invalidate();
+      if (opened && replay && robotState === 6 && this.history?.end?.status === "ng") {
+        const tray = [...this.sceneObjects.values()].find(item => item.asset.filename === WASTE_TRAY.filename && item.group.visible);
+        const landing = tray && waste && pcb.pcb && recordedWasteLanding(pcb.group, pcb.pcb.footprint, tray.group, waste);
+        this.placeObservedBoard(pcb, "ng", cycleId, landing);
       } else if (opened && robotState === undefined && part.decision === "ng" && waste) {
         const parked = !this.history && !manualPreview && pcb.instance.visible && this.wasteTray?.place(`live:${cycleId}`, pcb.group);
         const release = parked || waste;
@@ -1895,7 +1862,7 @@ export class Runtime {
         pcb.group.position.copy(slideGrip);
         this.invalidate();
       }
-      if (part.closed && closed === false && robotState === undefined) {
+      if (part.closed && closed === false && (robotState === undefined || manualPreview)) {
         const finished = this.history || manualPreview || !pcb.instance.visible
           ? this.finishedBox?.slots[0]
           : this.finishedBox?.place(`live:${cycleId}`, pcb.group);
@@ -1909,18 +1876,21 @@ export class Runtime {
       }
     }
     if (glue instanceof Dispenser) {
-      const point = part.carrier === "robot" && signals.get("dispense-needle") ?
-        pcb.pcb?.resinPoint(part.glue, part.decision === "ng", this.temp) : null;
-      glue.setResinEndpoint(point ?? null);
+      const dispensing = part.carrier === "robot" && signals.get("dispense-needle");
+      if (replay) {
+        glue.setRecordedResinSurface(dispensing ? pcb.pcb?.shape ?? null : null);
+      } else {
+        glue.setResinEndpoint(dispensing ? pcb.pcb?.resinPoint(part.glue, part.decision === "ng", this.temp) ?? null : null);
+      }
     }
   }
 
-  private placeObservedBoard(pcb: Drawn, result: "ok" | "ng", cycleId: string) {
+  private placeObservedBoard(pcb: Drawn, result: "ok" | "ng", cycleId: string, landing?: BoardPose) {
     const tray = result === "ok" ? this.finishedBox : this.wasteTray;
     const carrier = result === "ok" ? "finished" : "waste";
     if (this.livePart.carrier === carrier) return;
     const parked = !this.history && pcb.instance.visible ? tray?.place(`live:${cycleId}`, pcb.group) : undefined;
-    const pose = parked ?? tray?.slots[0] ?? (result === "ng" ? this.waste : undefined);
+    const pose = landing ?? parked ?? tray?.slots[0] ?? (result === "ng" ? this.waste : undefined);
     if (!pose) return;
     pcb.group.position.copy(pose.position);
     pcb.group.quaternion.copy(pose.rotation);
@@ -1948,7 +1918,7 @@ export class Runtime {
     this.invalidate();
   }
 
-  private setIoAction(action: string, active: boolean | undefined, debug: boolean) {
+  private setIoAction(action: string, active: boolean | undefined) {
     switch (action) {
       case "infeed-sensor": {
         const belt = this.device("belt")?.action;
@@ -1980,16 +1950,11 @@ export class Runtime {
         if (dispenser instanceof Dispenser) dispenser.setHolderClosed(active === true);
         break;
       }
-      case "gantry-x":
-      case "gantry-y":
       case "gantry-gripper": {
         const item = this.device("gantry");
         const gantry = item?.action;
         if (gantry instanceof Gantry) {
-          if (action !== "gantry-gripper" && !debug) return;
-          if (action === "gantry-x") gantry.setX(active ? PROCESS.gantry.dropX : 0);
-          else if (action === "gantry-y") gantry.setY(active ? PROCESS.gantry.dropY : 0);
-          else if (active === undefined) gantry.setOpening(sceneGantryOpening(gantry, item?.instance.gantryGripperOpen));
+          if (active === undefined) gantry.setOpening(sceneGantryOpening(gantry, item?.instance.gantryGripperOpen));
           else gantry.setOpening(active ? .12 : .9, this.compactLayout ? .0323 : 0);
         }
         break;
@@ -2007,7 +1972,6 @@ export class Runtime {
     const belt = this.device("belt")?.action;
     const glue = this.device("glue")?.action;
     const camera = this.device("camera")?.action;
-    const infeedTravel = frame.plc.infeedTravel ?? infeedDistance * ramp(t, 0, schedule.infrared);
     const dispensing = t >= schedule.dispenseStart && t < schedule.dispenseEnd &&
       (frame.plc.dispensing ?? true);
     const motion = this.workpieceMotion;
@@ -2043,12 +2007,12 @@ export class Runtime {
       uv.setInfrared(decision === "ok" && t >= schedule.uvEnd && t < schedule.gantryGrasp);
     }
     if (belt instanceof Conveyor) {
-      belt.setTravel(motion ? motion.infeed.distanceTo(motion.pickup) * clamp(infeedTravel / infeedDistance) : infeedTravel);
-      belt.setGuideOpening(t < schedule.infrared ? .85 : 0);
-      belt.setInfrared(t >= schedule.infrared && t < schedule.robotGrasp);
+      belt.setTravel(0);
+      belt.setGuideOpening(0);
+      belt.setInfrared(t < schedule.robotGrasp);
     }
     if (pcb?.group.parent) {
-      this.applyWorkpiece(pcb, pcb.group.parent, frame, infeedTravel, decision, robot, gantry, motion);
+      this.applyWorkpiece(pcb, pcb.group.parent, frame, decision, robot, gantry, motion);
       pcb.pcb?.coat(frame.plc.glueProgress, gap);
     }
     if (glue instanceof Dispenser) {
@@ -2064,8 +2028,7 @@ export class Runtime {
     return result === "ok" || result === "ng" ? result : null;
   }
 
-  private applyWorkpiece(pcb: Drawn, parent: Object3D, frame: SimulationFrame, infeedTravel: number,
-    decision: InspectionDecision | null,
+  private applyWorkpiece(pcb: Drawn, parent: Object3D, frame: SimulationFrame, decision: InspectionDecision | null,
     robot: Action | undefined, gantry: Action | undefined, motion?: WorkpieceMotion) {
     const t = frame.elapsed;
     const points = this.compactLayout ? workpiece : PROCESS.legacyWorkpiece;
@@ -2103,14 +2066,8 @@ export class Runtime {
       parent.worldToLocal(gantry.grip.getWorldPosition(position));
       if (motion) this.boardRotation.setFromAxisAngle(verticalAxis, motion.beltYaw);
     } else if (t < schedule.robotGrasp || !robotReleased || !decision) {
-      const progress = clamp(infeedTravel / infeedDistance);
-      if (motion) {
-        position.lerpVectors(motion.infeed, motion.pickup, progress);
-        this.boardRotation.setFromAxisAngle(verticalAxis, motion.infeedYaw);
-      } else {
-        position.fromArray(points.infeed).lerp(this.temp.fromArray(points.infrared), progress);
-        if (this.compactLayout) this.boardRotation.setFromAxisAngle(verticalAxis, boardYaw(workpiece.infrared));
-      }
+      this.positionBoardAtInfeed(pcb);
+      return;
     } else {
       const travel = frame.plc.beltTravel;
       const approach = clamp(travel / uvApproachDistance);
@@ -2171,7 +2128,6 @@ export class Runtime {
       this.drawStageTrace(robot);
       return;
     }
-    if (this.framing === "monitor" && !this.history && this.monitorWorkcell?.monitorJob) return;
     const history = frame.source === "simulation" && this.history?.cycleId === frame.cycleId ? this.history : null;
     const key = frame.source + "/" + frame.cycleId + "/" + this.layoutGeneration + "/" + (history ? "history" : "stream");
     const switched = key !== this.traceKey;
@@ -2270,10 +2226,10 @@ export class Runtime {
     const liveStageChanged = live?.liveStage !== this.monitorWorkcell?.liveStage || live?.liveElapsed !== this.monitorWorkcell?.liveElapsed;
     this.monitorWorkcell = live;
     const debug = monitoring && Boolean(this.handlers.readBlueprint?.()?.ioDebugEnabled);
-    const monitorJob = monitor && !this.history && !debug ? live?.monitorJob : null;
     const debugChanged = monitoring && debug !== this.showingIoDebug;
     if (debugChanged) {
       this.showingIoDebug = debug;
+      this.gantryFollower.reset();
       this.finishedBox?.clear();
       this.wasteTray?.clear();
       this.restorePose(!debug);
@@ -2289,7 +2245,7 @@ export class Runtime {
       const preserveGantryFeedback = monitor && !this.history && this.last.source === "live";
       this.last = null;
       this.lastTime = -1;
-      if (!monitorJob && !trace) {
+      if (!trace) {
         this.traceKey = "";
         this.path.geometry.setDrawRange(0, 0);
       }
@@ -2308,19 +2264,17 @@ export class Runtime {
         .filter(([, value]) => typeof value === "number")) as PlcRegisters;
       gantryPose = this.gantryFollower.update({ ...registers, ...overrideRegisters }, time,
         Boolean(this.history) || this.reducedMotion.matches);
-      const limits = PROCESS.gantry.plcFeedback;
-      for (const [axis, position, run, plus, minus, direction] of [
-        ["x", limits.y, "V700.0", "V700.1", "V700.2", "V600.2"],
-        ["y", limits.z, "V800.0", "V800.1", "V800.2", "V600.3"],
-      ] as const) {
-        if (!overrides || typeof overrides[position.position] === "number") continue;
-        const forward = overrides[plus] === true || (overrides[run] === true && overrides[direction] !== true);
-        const reverse = overrides[minus] === true || (overrides[run] === true && overrides[direction] === true);
-        if (forward !== reverse) gantryPose = { ...gantryPose, [axis]: forward ? position.modelMax : position.modelMin };
-      }
-    } else if (!recorded) this.releaseGantryFeedback();
+    } else if (!recorded && !debug) this.releaseGantryFeedback();
     const points = monitoring ? this.handlers.readIo() : undefined;
-    if (monitoring && !this.applyMonitorBlueprint(time, points)) {
+    const blueprintApplied = monitoring && this.applyMonitorBlueprint(time, points);
+    if (monitoring && !blueprintApplied) {
+      if (debug) {
+        const simulatedRegisters = Object.fromEntries((points ?? []).flatMap(point =>
+          point.address.startsWith("VD") && typeof point.override === "number" ? [[point.address, point.override]] : []));
+        const released = points?.find(point => point.address === PLC_STOP_SIGNAL)?.override !== false;
+        if (released && Object.keys(simulatedRegisters).length) gantryPose = this.gantryFollower.update(simulatedRegisters, time);
+        else if (released) this.releaseGantryFeedback();
+      }
       const abb = debug ? null : real?.abb ?? this.handlers.readAbbLive?.() ?? null;
       if (!debug && (!real || !this.history)) this.applyLiveAbb(time, !real && !trace);
       else if (this.abbLiveActive) this.clearLiveAbbTracking();
@@ -2330,8 +2284,10 @@ export class Runtime {
       this.applyMonitorIo(time, debug ? null : real, abb, debug, productionActive, points,
         debug ? null : real?.plc.io ?? this.handlers.readPlcIo?.() ?? null,
         pinned ? { stage: pinned.stage, elapsed: 0 } : undefined);
-    } else if (this.abbLiveActive) this.clearLiveAbbTracking();
-    if (monitorJob) this.updateMonitorJobTrace(monitorJob);
+    } else {
+      if (blueprintApplied) this.gantryFollower.reset();
+      if (this.abbLiveActive) this.clearLiveAbbTracking();
+    }
     if (this.viewTransition) {
       const { start, duration } = this.viewTransition;
       this.applyViewTransition(this.reducedMotion.matches ? 1 : clamp((time - start) / duration));

@@ -112,11 +112,11 @@ test("live readings drive the published editor pose on all six axes in the monit
   }
 });
 
-test("PLC arrivals and jaw feedback move the board through the shared live scene before I0.3", () => {
+test("each live PCB waits at the infeed sensor before the robot and UV handoffs", () => {
   const parent = new Object3D();
   const group = new Object3D();
   parent.add(group);
-  const pcb = { group, instance: { position: [0, 0, 0], rotation: [0, 0, 0, 1], visible: true } };
+  const pcb = { group, instance: { position: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1], visible: true } };
   const robotRoot = new Object3D();
   robotRoot.name = "robot";
   const robot = new Robot(robotRoot, {});
@@ -128,18 +128,23 @@ test("PLC arrivals and jaw feedback move the board through the shared live scene
   const gantry = new Gantry(slide, { grip: grip.name });
   const belt = Object.assign(Object.create(Conveyor.prototype), {
     setDirection() {}, setInfrared() {}, setGuideOpening() {}, setTravel() {},
+    advanceWorkpiece() { assert.fail("The infeed belt must never advance the PCB"); },
+  });
+  const uv = Object.assign(Object.create(Conveyor.prototype), {
+    setDirection() {}, setInfrared() {}, setTravel() {},
     advanceWorkpiece(board, distance) {
-      board.position.x += distance;
-      return { atSensor: false, travel: distance };
+      board.position.x -= distance;
+      return { atSensor: false, travel: -distance };
     },
   });
   const devices = {
-    pcb, robot: { action: robot }, gantry: { action: gantry, instance: {} }, belt: { action: belt },
+    pcb, robot: { action: robot }, gantry: { action: gantry, instance: {} }, belt: { action: belt }, uv: { action: uv },
   };
-  const pickup = new Vector3(.3, .1, 0), uvDwell = new Vector3(.5, .1, 0), uvExit = new Vector3(.8, .1, 0);
+  const pickup = new Vector3(.3, .1, 0), uvDwell = new Vector3(.5, .1, 0), uvExit = new Vector3(-.8, .1, 0);
   const finished = new Vector3(.9, .16, 0);
+  let liveCycleId = "first-board";
   const runtime = Object.assign(Object.create(Runtime.prototype), {
-    handlers: { readWorkcell: () => ({ liveCycleId: "manual-board" }) },
+    handlers: { readWorkcell: () => ({ liveCycleId }) },
     device: kind => devices[kind], ioActions: new Map(), ioTickAt: 0,
     ioTravel: { belt: 0, uv: 0 },
     position: new Vector3(), boardDirection: new Vector3(), hudPosition: new Vector3(),
@@ -148,62 +153,71 @@ test("PLC arrivals and jaw feedback move the board through the shared live scene
     finishedBox: { place: () => ({ position: finished, rotation: new Quaternion() }) },
     invalidate() {}, editorPoseChanged() {},
   });
-  const abb = { joints: home, io: {} };
-  const plc = {
-    "M0.2": 0, "I1.3": 0, "I1.4": 1, "M4.1": 0, "M4.0": 1,
-    [processModel.stopSignal]: 1 - processModel.stopActiveLevel,
-    "I0.0": 1 - processModel.emergencyStopActiveLevel,
-  };
+  const abb = { joints: home, goShuchu: 2, io: { DO10_4: 1 } };
+  const plc = { "I0.0": 1, "I2.2": 0, "I1.7": 0, "I3.6": 0, "Q1.7": 0 };
   let time = 0;
   const sample = (changes, productionActive = true) => {
     Object.assign(plc, changes);
     runtime.applyMonitorIo(time += 50, null, abb, false, productionActive, [], plc);
   };
 
-  sample({ "Q8.6": 1 });
-  const advanced = group.position.x;
-  assert.ok(advanced > 0);
-  sample({ "Q8.6": 0 });
-  assert.equal(group.position.x, advanced);
-  sample({ "M4.7": 1 });
+  sample({ "Q8.6": 1, "I1.7": 1 });
+  assert.ok(runtime.ioTravel.belt > 0);
   assert.ok(group.position.equals(pickup));
-  sample({ "M4.7": 0, "I1.3": 1, "I1.4": 0 });
+  sample({ "Q8.6": 0, "I1.7": 0 });
+  assert.ok(group.position.equals(pickup));
+  sample({ "I2.2": 1 });
+  assert.ok(group.position.equals(pickup));
+  assert.equal(runtime.livePart.carrier, "belt");
+  abb.io.DO10_4 = 0;
+  sample({ "I2.2": 0 });
   assert.equal(runtime.livePart.carrier, "robot");
 
   robot.tcp.position.set(.12, .6, .2);
   sample({ "Q1.5": 1, "M10.4": 1, "M10.5": 1 });
   assert.ok(group.position.distanceTo(new Vector3(.12, .6, .2 + processModel.robotGripOffset)) < 1e-6);
-  abb.io.DO10_5 = 1;
-  sample({ "I1.3": 0, "I1.4": 1 });
+  sample({ "I3.6": 1 });
+  abb.io.DO10_4 = 1;
+  delete abb.goShuchu;
   assert.ok(group.position.equals(uvDwell));
-  sample({ "M4.4": 1 });
+  sample({ "I3.6": 0, "Q8.7": 1 });
+  assert.ok(group.position.x < uvDwell.x);
+  const uvTravel = runtime.ioTravel.uv;
+  assert.ok(uvTravel < 0);
+  sample({ "I1.7": 1 });
   assert.ok(group.position.equals(uvExit));
-  sample({ "M4.4": 0, "M4.1": 1, "M4.0": 0 });
+  assert.equal(runtime.ioTravel.uv, uvTravel);
+  sample({ "I1.7": 0, "Q1.7": 1, "Q8.7": 0 });
   assert.equal(runtime.livePart.carrier, "gantry");
   grip.position.set(.85, .25, 0);
   sample({});
   assert.ok(group.position.equals(grip.position));
-  sample({ "M4.1": 0, "M4.0": 1 });
+  sample({ "Q1.7": 0 });
   assert.ok(group.position.equals(finished));
-  sample({ [processModel.stopSignal]: processModel.stopActiveLevel, "Q8.6": 1 });
+  const beforeStop = runtime.ioTravel.belt;
+  sample({ "I0.0": 0, "Q8.6": 1 });
   assert.equal(runtime.processingLiveWorkpiece, false);
   assert.ok(group.position.equals(finished));
+  assert.equal(runtime.ioTravel.belt, beforeStop);
 
-  abb.io.DO10_5 = 0;
-  sample({ [processModel.stopSignal]: 1 - processModel.stopActiveLevel, "M4.7": 1 });
-  sample({ "M4.7": 0, "I1.3": 1, "I1.4": 0 });
+  liveCycleId = "second-board";
+  sample({ "I0.0": 1, "Q8.6": 0 });
+  assert.ok(group.position.equals(pickup));
+  liveCycleId = "joined-mid-cycle";
+  abb.goShuchu = 3;
+  delete abb.io.DO10_4;
+  sample({});
+  assert.equal(runtime.livePart.carrier, "belt");
+  abb.io.DO10_4 = 0;
+  sample({});
   assert.equal(runtime.livePart.carrier, "robot");
-  runtime.monitorWorkcell = { liveEnd: { cycleId: "manual-board", status: "ok" } };
-  abb.goShuchu = 5;
+  assert.ok(group.position.distanceTo(new Vector3(.12, .6, .2 + processModel.robotGripOffset)) < 1e-6);
+  abb.goShuchu = 2;
+  abb.io.DO10_4 = 1;
   sample({}, false);
-  assert.equal(runtime.processingLiveWorkpiece, false);
-  assert.ok(group.position.equals(finished));
-  sample({ "M4.4": 1, "M4.1": 1 }, false);
-  assert.ok(group.position.equals(finished));
-
-  runtime.monitorWorkcell = { liveMode: "manual", liveStopped: true, manualIoOverrides: { "M2.2": true } };
-  sample({ "M4.4": 0, "M4.1": 0, "Q8.6": 0, [processModel.stopSignal]: processModel.stopActiveLevel }, false);
-  assert.ok(group.position.x > 0 && group.position.x < pickup.x);
+  runtime.monitorWorkcell = { liveMode: "manual", manualIoOverrides: { "Q8.6": true } };
+  sample({ "I0.0": 1, "Q8.6": 0 }, false);
+  assert.ok(group.position.equals(pickup));
   runtime.monitorWorkcell.manualIoOverrides["I2.2"] = true;
   sample({}, false);
   assert.ok(group.position.equals(pickup));
@@ -212,6 +226,33 @@ test("PLC arrivals and jaw feedback move the board through the shared live scene
   assert.equal(runtime.processingLiveWorkpiece, false);
   robot.dispose();
   gantry.dispose();
+});
+
+test("the empty UV belt uses the selected direction while Q8.7 is active", () => {
+  let direction = "forward";
+  const uv = Object.assign(Object.create(Conveyor.prototype), {
+    setInfrared() {},
+    setDirection(reversed) { this.reversed = reversed; },
+    setTravel(distance) { this.travel = distance; },
+  });
+  const runtime = Object.assign(Object.create(Runtime.prototype), {
+    handlers: { readConveyorDirections: () => ({ uv: direction }) },
+    device: kind => kind === "uv" ? { action: uv } : undefined,
+    ioActions: new Map(), ioTravel: { belt: 0, uv: 0 }, ioTickAt: 0, invalidate() {}, editorPoseChanged() {},
+  });
+  const update = (time, arrived) => runtime.applyMonitorIo(time, null, null, false, false, [], { "Q8.7": 1, "I1.7": arrived });
+
+  update(50, 0);
+  assert.equal(uv.reversed, false);
+  assert.ok(uv.travel < 0);
+  const position = uv.travel;
+  update(100, 1);
+  assert.equal(uv.travel, position);
+
+  direction = "reverse";
+  update(150, 0);
+  assert.equal(uv.reversed, true);
+  assert.ok(uv.travel > position);
 });
 
 for (const path of ["../models/六轴机器人.glb", "../models/monitor/六轴机器人.glb"]) {
@@ -333,31 +374,4 @@ test("a replacement gripper keeps its authored mount and jaws", async () => {
   assert.ok(mount.quaternion.equals(authored));
   assert.ok(root.getObjectByName(bindings.left).visible && root.getObjectByName(bindings.right).visible);
   robot.dispose();
-});
-
-test("the empty UV belt uses the selected direction while Q8.7 is active", () => {
-  let direction = "forward";
-  const uv = Object.assign(Object.create(Conveyor.prototype), {
-    setInfrared() {},
-    setDirection(reversed) { this.reversed = reversed; },
-    setTravel(distance) { this.travel = distance; },
-  });
-  const runtime = Object.assign(Object.create(Runtime.prototype), {
-    handlers: { readConveyorDirections: () => ({ uv: direction }) },
-    device: kind => kind === "uv" ? { action: uv } : undefined,
-    ioActions: new Map(), ioTravel: { belt: 0, uv: 0 }, ioTickAt: 0, invalidate() {}, editorPoseChanged() {},
-  });
-  const update = (time, arrived) => runtime.applyMonitorIo(time, null, null, false, false, [], { "Q8.7": 1, "I1.7": arrived });
-
-  update(50, 0);
-  assert.equal(uv.reversed, false);
-  assert.ok(uv.travel < 0);
-  const position = uv.travel;
-  update(100, 1);
-  assert.equal(uv.travel, position);
-
-  direction = "reverse";
-  update(150, 0);
-  assert.equal(uv.reversed, true);
-  assert.ok(uv.travel > position);
 });

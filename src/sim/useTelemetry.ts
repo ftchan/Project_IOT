@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { LINE_API, PROCESS, type Frame, type QualityAnnouncement, type Snapshot, type WorkcellStatus } from "./types";
+import { LINE_API, PROCESS, type Frame, type OperationAnnouncement, type QualityAnnouncement, type Snapshot, type WorkcellStatus } from "./types";
 
 export type Connection = "connecting" | "online" | "offline";
 
@@ -15,6 +15,7 @@ function createTelemetryFeed() {
   let currentFrame: Frame | null = null;
   let workcell: WorkcellStatus | null = null;
   let qualityAnnouncements: QualityAnnouncement[] = [];
+  let operationAnnouncements: OperationAnnouncement[] = [];
   let liveCaptureId: string | null = null;
   let workcellKey: string | undefined;
   let lastNotifyAt = 0;
@@ -65,7 +66,9 @@ function createTelemetryFeed() {
     getWorkcell: () => workcell,
     getAbbLive: () => snapshot?.abbLive ?? null,
     getQualityAnnouncements: () => qualityAnnouncements,
+    getOperationAnnouncements: () => operationAnnouncements,
     getLiveCaptureId: () => liveCaptureId,
+    getSimulationCaptureId: () => snapshot?.simulationCaptureId ?? null,
     getPlcIO: () => snapshot?.plcIO ?? null,
     getPlcRegisters: () => snapshot?.plcRegisters ?? null,
     samples,
@@ -86,6 +89,10 @@ function createTelemetryFeed() {
       const announcementChanged = events.length !== qualityAnnouncements.length || events.some((event, index) =>
         event.id !== qualityAnnouncements[index]?.id || event.text !== qualityAnnouncements[index].text);
       if (announcementChanged) qualityAnnouncements = events;
+      const operationEvents = message.operationAnnouncements ?? [];
+      const operationAnnouncementChanged = operationEvents.length !== operationAnnouncements.length ||
+        operationEvents.at(-1)?.id !== operationAnnouncements.at(-1)?.id;
+      if (operationAnnouncementChanged) operationAnnouncements = operationEvents;
       const triggerChanged = liveCaptureId !== (message.liveCaptureId ?? null);
       liveCaptureId = message.liveCaptureId ?? null;
       const workcellChanged = updateWorkcell(message.workcell);
@@ -104,7 +111,8 @@ function createTelemetryFeed() {
         prevAbb?.program !== nextAbb?.program ||
         prevAbb?.line !== nextAbb?.line ||
         prevAbb?.programRevision !== nextAbb?.programRevision;
-      if (!prevSnapshot || connectionChanged || workcellChanged || cycleChanged || framePresenceChanged || operationChanged || abbImportantChanged || announcementChanged || triggerChanged) {
+      if (!prevSnapshot || connectionChanged || workcellChanged || cycleChanged || framePresenceChanged ||
+          operationChanged || abbImportantChanged || announcementChanged || operationAnnouncementChanged || triggerChanged) {
         notifyNow();
       } else {
         scheduleNotify();
@@ -122,7 +130,7 @@ function createTelemetryFeed() {
         liveCaptureId = null;
         if (snapshot) {
           clearFrames();
-          snapshot = { ...snapshot, operation: "idle", frame: null, liveCaptureId: null,
+          snapshot = { ...snapshot, operation: "idle", frame: null, liveCaptureId: null, simulationCaptureId: null,
             plcIO: null, plcRegisters: null, abbTcp: null, robotIO: null, abbLive: null, workcell: workcell ?? undefined };
         }
       }

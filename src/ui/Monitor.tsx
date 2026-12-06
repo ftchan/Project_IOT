@@ -1,14 +1,15 @@
 import { Check, ChevronDown, ChevronRight, PanelRight, Pause, Play, Repeat, Square, Workflow } from "lucide-react";
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
   type KeyboardEvent,
-  type PointerEvent,
   type ReactNode,
 } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useRightRailWidth } from "./useRightRailWidth";
 import { defaultBlueprintProgram } from "../blueprint/compiler";
 import {
   lookupRobotIo,
@@ -31,11 +32,12 @@ import {
   type Frame,
   type PlcBits,
   type PlcRegisters,
-  type Statistics,
+  type QualityAnnouncement,
   type WorkcellStatus,
 } from "../sim/types";
 import { rapidPosition, RAPID_FIRST_LINE, RAPID_PREVIEW } from "../sim/rapid";
-import { PLC_MODE_SELECTOR, ROBOT_STATE_SIGNAL, readPlcSelectedMode, robotStateLabel } from "../sim/workcellIo";
+import { tokenizeRapid } from "../sim/rapidSyntax";
+import { ROBOT_STATE_SIGNAL, robotStateLabel, workcellPointByAddress } from "../sim/workcellIo";
 import {
   abbCtrlStateInfo,
   abbOpModeInfo,
@@ -48,6 +50,7 @@ import {
   type Mode,
 } from "./common";
 import { InspectionPanel, type InspectionSelection } from "./InspectionPanel";
+import { HmiMonitor } from "./HmiMonitor";
 import { MonitorAssistant } from "./MonitorAssistant";
 import { MonitorIoDebug } from "./MonitorIoDebug";
 import type { SpeechCommandHandler } from "./useLocalSpeech";
@@ -57,7 +60,7 @@ const monitorTabs = [
   { id: "production", label: "产品监控" },
   { id: "inspection", label: "视觉质检" },
   { id: "program", label: "程序监控" },
-  { id: "statistics", label: "生产数据" },
+  { id: "hmi", label: "HMI 监控" },
 ] as const;
 const ioDebugTab = { id: "io-debug", label: "I/O 调试" } as const;
 export type MonitorTab = (typeof monitorTabs)[number]["id"] | typeof ioDebugTab.id;
@@ -80,11 +83,11 @@ interface Props {
   setTab(value: MonitorTab): void;
   registerRail(element: HTMLElement | null): void;
   inspectionSelection: InspectionSelection;
+  simulatedInspection?: QualityAnnouncement;
   setInspectionSelection(selection: InspectionSelection): void;
   playbackCycle?: Cycle;
   showCapture(seq: 1 | 2, cycleId?: string): void;
   trace: boolean;
-  statistics?: Statistics;
   workcell: WorkcellStatus | null;
   blueprintTelemetry: BlueprintLiveTelemetry | null;
   onTrace(): void;
@@ -213,7 +216,7 @@ function BlueprintBar({
                 type="button"
                 className="bp-bar-play"
                 disabled={busy || !workcell || (Boolean(blueprint) && !hasSteps)}
-                title={blueprint && !hasSteps ? `请先在蓝图中将动作连接到 PLC ${PLC_START_SIGNAL} 启动积木` : undefined}
+                title={blueprint && !hasSteps ? `请先在蓝图中将动作连接到 机器人 ${PLC_START_SIGNAL} 启动积木` : undefined}
                 onClick={() => void trigger(isWaiting ? "pulse" : isPaused ? "resume" : "start")}
               >
                 <Play size={13} aria-hidden="true" />
@@ -387,20 +390,15 @@ function ioPriority(groups: readonly (readonly [string, readonly string[]])[]) {
 }
 
 const ROBOT_PRIORITY = ioPriority([
-  ["启动、停止与运行状态", [ROBOT_STATE_SIGNAL, "DI10_10", "DI10_11", "DI10_9", "DI10_7", "DI10_8", "DO10_10", "DO10_11", "DO10_12"]],
-  ["喷胶与夹爪", ["DO10_3", "DO10_4", "DI10_4", "DI10_5"]],
-  ["进料、质检与 UV 交接", ["DI10_6", "DI10_14", "DI10_15", "DO10_5"]],
+  ["机器人作业", [ROBOT_STATE_SIGNAL, "DO10_4", "DO10_3"]],
 ]);
 
 const PLC_PRIORITY = ioPriority([
-  ["启动、停止与急停", [
-    PLC_MODE_SELECTOR, "I0.2", "I0.3", "I0.0", "M0.2", "M0.3", "M0.0", "M0.1", "Q8.2", "Q8.3", "Q8.1", "Q12.7", "I3.3", "I3.4", "I3.5",
-  ]],
-  ["普通传送带", ["Q8.6", "I2.2", "M4.7", "Q12.6"]],
-  ["抓取与点胶", ["I1.3", "I1.4", "M4.3", "M4.2", "Q12.4", "Q12.5", "Q1.6"]],
-  ["相机与视觉判定", ["Q1.5", "M10.7", "M10.4", "M10.5", "M10.6", "M10.0", "M10.1", "Q2.0", "Q2.1"]],
-  ["UV 与上带交接", ["I3.6", "Q8.4", "Q8.7", "I1.7", "M4.4"]],
-  ["龙门滑台与夹爪", ["VD702", "VD706", "VD802", "VD806", "I2.0", "I2.1", "M4.1", "M4.0", "Q1.7", "M12.2"]],
+  ["急停", ["I0.0"]],
+  ["普通传送带", ["Q8.6", "I2.2"]],
+  ["UV 输送与固化", ["I3.6", "Q8.7", "I1.7", "Q8.4"]],
+  ["相机与视觉判定", ["Q1.5", "M10.7", "M10.0", "M10.4", "M10.5", "M10.6"]],
+  ["龙门滑台与夹爪", ["VD702", "VD706", "VD802", "VD806", "Q1.7"]],
 ]);
 
 function normalizeAbbSignals(abbLive: AbbLiveData | null): AbbSignal[] {
@@ -423,7 +421,7 @@ function normalizeAbbSignals(abbLive: AbbLiveData | null): AbbSignal[] {
       value: Number(value),
     });
   }
-  return [...signals.values()];
+  return [...signals.values()].filter(signal => ROBOT_PRIORITY.points.has(signal.name));
 }
 
 function AbbSignalsSection({ abbLive, workcell }: { abbLive: AbbLiveData | null; workcell: WorkcellStatus | null }) {
@@ -439,10 +437,9 @@ function AbbSignalsSection({ abbLive, workcell }: { abbLive: AbbLiveData | null;
     return {
       ...sig,
       high,
-      label: meta?.name && meta.name.toLowerCase() !== sig.name.toLowerCase() ? meta.name : "",
+      label: workcellPointByAddress.get(sig.name)?.label ?? "",
       group: ROBOT_PRIORITY.points.get(sig.name)?.group ?? OTHER_IO,
       originalGroup: meta?.group ?? sig.category ?? "",
-      linkedPlc: meta?.linkedPlc,
     };
   });
 
@@ -463,8 +460,7 @@ function AbbSignalsSection({ abbLive, workcell }: { abbLive: AbbLiveData | null;
           sig.name.toLowerCase().includes(needle) ||
           sig.label.toLowerCase().includes(needle) ||
           sig.group.toLowerCase().includes(needle) ||
-          sig.originalGroup.toLowerCase().includes(needle) ||
-          (sig.linkedPlc?.toLowerCase().includes(needle) ?? false)
+          sig.originalGroup.toLowerCase().includes(needle)
         );
       }
       return true;
@@ -579,10 +575,9 @@ function AbbSignalsSection({ abbLive, workcell }: { abbLive: AbbLiveData | null;
                               <span className="io-record-kind ef-field" lang="en">{sig.type}</span>
                               <div className="io-record-main">
                                 <code className="io-record-code" title={sig.name}>{sig.name}</code>
-                                {(sig.label || sig.linkedPlc) && (
+                                {sig.label && (
                                   <span className="io-record-desc">
                                     {sig.label}
-                                    {sig.linkedPlc ? `${sig.label ? " │ " : ""}PLC ${sig.linkedPlc}` : ""}
                                   </span>
                                 )}
                               </div>
@@ -654,6 +649,7 @@ function normalizePlcPoints(
     ...Object.entries(plcRegisters ?? {}).flatMap(([address, value]) =>
       value === undefined ? [] : [{ address, value, bit: false }]),
   ]
+    .filter(point => PLC_PRIORITY.points.has(point.address))
     .map(point => {
       const { address } = point;
       const entry = plcEntryByAddress.get(address);
@@ -662,7 +658,7 @@ function normalizePlcPoints(
       return {
         ...point,
         area,
-        name: entry?.name ?? `${area} 区未命名点位`,
+        name: workcellPointByAddress.get(address)?.label ?? entry?.name ?? `${area} 区未命名点位`,
         group: PLC_PRIORITY.points.get(address)?.group ?? OTHER_IO,
         originalGroup: entry?.group ?? "",
         high,
@@ -698,13 +694,7 @@ function PlcLiveSection({ plcIO, plcRegisters, workcell }: {
   const vHigh = allPoints.filter(p => p.area === "V" && p.high).length;
   const totalHigh = iHigh + qHigh + mHigh + vHigh;
 
-  const plcMode = readPlcSelectedMode(plcIO);
-  const modeSelector = plcIO?.[PLC_MODE_SELECTOR];
-  const isRunning = Boolean(plcIO?.["M0.2"]);
-  const isStopped = Boolean(plcIO?.["M0.3"]);
   const emergencyInput = plcIO?.["I0.0"];
-  const yHomed = Boolean(plcIO?.["V710.1"]);
-  const zHomed = Boolean(plcIO?.["V810.1"]);
 
   const needle = query.trim().toLowerCase();
   const visiblePoints = allPoints
@@ -758,32 +748,11 @@ function PlcLiveSection({ plcIO, plcRegisters, workcell }: {
         ) : (
           <>
             <dl className="status-matrix">
-              <div className="status-matrix-cell" data-tone={plcMode === "auto" ? "active" : plcMode === "manual" ? "warn" : "standby"}>
-                <dt>运行模式</dt>
-                <dd>
-                  <strong>{plcMode === "auto" ? "自动模式" : plcMode === "manual" ? "手动模式" : "未知"}</strong>
-                  <span className="ef-field">{PLC_MODE_SELECTOR}={modeSelector == null ? "—" : Number(modeSelector)}</span>
-                </dd>
-              </div>
-              <div className="status-matrix-cell" data-tone={isRunning ? "active" : "standby"}>
-                <dt>设备运行</dt>
-                <dd>
-                  <strong>{isRunning ? "运行中" : isStopped ? "停止指示亮" : "待机"}</strong>
-                  <span className="ef-field">M0.2={plcIO?.["M0.2"] === undefined ? "—" : Number(isRunning)}</span>
-                </dd>
-              </div>
               <div className="status-matrix-cell" data-tone="standby">
                 <dt>急停输入</dt>
                 <dd>
-                  <strong>{emergencyInput === undefined ? "未上报" : emergencyInput ? "高电平" : "低电平"}</strong>
+                  <strong>{emergencyInput === undefined ? "未上报" : emergencyInput ? "正常" : "急停启动"}</strong>
                   <span className="ef-field">I0.0={emergencyInput === undefined ? "—" : Number(emergencyInput)}</span>
-                </dd>
-              </div>
-              <div className="status-matrix-cell" data-tone={yHomed && zHomed ? "active" : "standby"}>
-                <dt>龙门回零</dt>
-                <dd>
-                  <strong>{yHomed && zHomed ? "双轴已回零" : yHomed || zHomed ? "单轴回零" : "待回零"}</strong>
-                  <span className="ef-field">Y{yHomed ? 1 : 0} │ Z{zHomed ? 1 : 0}</span>
                 </dd>
               </div>
               {gantryAxes.map(axis => {
@@ -908,7 +877,6 @@ function ProductPanel({
   const [subTab, setSubTab] = useState<ProductSubTab>("overview");
   const subTabRefs = useRef<Partial<Record<ProductSubTab, HTMLButtonElement | null>>>({});
   const debugActive = Boolean(workcell?.ioDebugEnabled);
-  const job = mode === "following" && !debugActive ? workcell?.monitorJob : null;
   const plcDrivenBlueprint = !debugActive && blueprintTelemetry?.mode === "plc";
   const activeBlueprint = debugActive
     ? (blueprintTelemetry?.mode === "debug" ? blueprintTelemetry : null)
@@ -917,15 +885,12 @@ function ProductPanel({
   const liveEnd = mode === "following" && !debugActive && !frame ? workcell?.liveEnd : null;
   const stopped = mode === "following" && !debugActive && !frame && workcell?.liveStopped;
   const activeStageIndex = frame?.stageIndex ?? activeBlueprint?.stageIndex ?? STEPS.findIndex(step => step.id === liveStage);
-  const elapsedDisplay = job ? job.duration ?? Math.max(0, (Date.now() - job.startedAtMs) / 1000) :
-    frame?.elapsed ?? activeBlueprint?.elapsed ?? liveEnd?.elapsed ?? (liveStage ? workcell?.liveElapsed ?? null : null);
+  const elapsedDisplay = frame?.elapsed ?? activeBlueprint?.elapsed ?? liveEnd?.elapsed ?? (liveStage ? workcell?.liveElapsed ?? null : null);
   const jointAngles = frame?.abb.joints ?? abbLive?.joints ?? activeBlueprint?.joints;
   const blueprintProgress = activeBlueprint && activeBlueprint.totalDuration > 0
     ? clamp(activeBlueprint.elapsed / activeBlueprint.totalDuration) * 100
     : 0;
-  const statusSubtitle = job
-    ? job.running ? workcell?.abb === "online" ? "正在记录 TCP 轨迹" : "作业已开始，等待机器人数据" : "本次 TCP 轨迹记录已结束"
-    : activeBlueprint
+  const statusSubtitle = activeBlueprint
     ? activeBlueprint.mode === "plc" && activeBlueprint.waitingFor
       ? `${activeBlueprint.stepIndex + 1}/${activeBlueprint.stepCount} │ ${activeBlueprint.waitingFor}`
       : activeBlueprint.mode === "plc" && activeBlueprint.triggeredBy
@@ -936,9 +901,8 @@ function ProductPanel({
   const abbOnline = Boolean(abbLive) && workcell?.abb === "online";
   const plcOnline = Boolean(plcIO) && workcell?.plc === "online";
   const abbOp = abbOnline ? abbOpModeInfo(abbLive?.opMode) : null;
-  const plcMode = readPlcSelectedMode(plcIO);
   const abbTone = !abbOnline ? "standby" : abbOp?.tone === "warn" ? "warn" : abbLive?.running ? "active" : "ready";
-  const plcTone = !plcOnline ? "standby" : plcMode === "manual" ? "warn" : plcIO?.["M0.2"] ? "active" : "ready";
+  const plcTone = !plcOnline ? "standby" : workcell?.liveStopped ? "warn" : workcell?.liveRunning ? "active" : "ready";
 
   const robotSignals = normalizeAbbSignals(abbLive);
   const robotHighList = robotSignals.filter(sig => Boolean(sig.value));
@@ -968,8 +932,7 @@ function ProductPanel({
           <div className="production-summary-main">
             <span className="production-summary-label">当前工序</span>
             <h2>
-              {job ? job.running ? STEPS[activeStageIndex]?.label ?? "作业进行中" : "作业已结束" :
-                stopped ? "作业强制结束" : liveEnd ? workpieceEndLabel(liveEnd) :
+              {stopped ? "作业强制结束" : liveEnd ? workpieceEndLabel(liveEnd) :
                 STEPS[activeStageIndex]?.label ?? frame?.stage ?? activeBlueprint?.stepLabel ??
                 (abbLive ? abbLive.running ? "机器人实机运行" : "机器人实机待机" : "等待数据")}
             </h2>
@@ -1003,7 +966,7 @@ function ProductPanel({
             <span className="production-device-name">PLC</span>
             <span className="ef-state-pill" data-tone={plcTone}>
               {plcOnline
-                ? `${plcMode === "auto" ? "自动" : plcMode === "manual" ? "手动" : "在线"} │ ${plcIO?.["M0.2"] ? "运行中" : plcIO?.["M0.3"] ? "已停止" : "待机"}`
+                ? workcell?.liveStopped ? "急停" : workcell?.liveRunning ? "运行中" : "在线"
                 : "未连接"}
             </span>
           </div>
@@ -1185,7 +1148,6 @@ function ProductPanel({
               <SectionHead
                 id="gantry-axes-heading"
                 title="龙门滑台"
-                meta={`Y${plcIO?.["V710.1"] ? "已回零" : "待回零"} │ Z${plcIO?.["V810.1"] ? "已回零" : "待回零"}`}
               />
               <dl className="status-matrix">
                 {gantryAxes.map(axis => {
@@ -1264,31 +1226,10 @@ function ProductPanel({
   );
 }
 
-const rapidTokens =
-  /(?<comment>!.*$)|(?<string>"(?:""|[^"])*")|\b(?:(?<instruction>MODULE|ENDMODULE|PROC|ENDPROC|FUNC|ENDFUNC|TRAP|ENDTRAP|MoveJ|MoveL|MoveC|MoveAbsJ|WaitDI|WaitDO|WaitTime|WaitUntil|SetDO|SetGO|SetAO|Set|Reset|PulseDO|IF|THEN|ELSEIF|ELSE|ENDIF|WHILE|DO|ENDWHILE|FOR|FROM|TO|STEP|ENDFOR|TEST|CASE|DEFAULT|ENDTEST|RETURN|EXIT|Stop|TPWrite|VAR|CONST|PERS|LOCAL|TASK)|(?<value>[vz]?\d+(?:\.\d+)?|fine|TRUE|FALSE))\b/gi;
-
 function highlightRapid(line: string) {
-  const content: ReactNode[] = [];
-  let offset = 0;
-  for (const match of line.matchAll(rapidTokens)) {
-    const token = match[0];
-    content.push(line.slice(offset, match.index));
-    const cls = match.groups?.comment
-      ? "rapid-comment"
-      : match.groups?.string
-        ? "rapid-string"
-        : match.groups?.instruction
-          ? "rapid-instruction"
-          : "rapid-value";
-    content.push(
-      <span key={match.index} className={cls}>
-        {token}
-      </span>,
-    );
-    offset = match.index + token.length;
-  }
-  content.push(line.slice(offset));
-  return content;
+  return tokenizeRapid(line).map(({ start, kind, text }) => kind
+    ? <span key={start} className={`rapid-${kind}`}>{text}</span>
+    : text);
 }
 
 const highlightedRapidPreview = RAPID_PREVIEW.map(highlightRapid);
@@ -1302,6 +1243,7 @@ function ProgramPanel({ frame, abbLive }: { frame: Frame | null; abbLive: AbbLiv
   const activeAbb = frame?.source === "live" ? frame.abb : abbLive;
   const position = frame ? rapidPosition(frame) : abbLive ? { line: abbLive.line, statement: abbLive.statement } : undefined;
   const line = position?.line;
+  const highlightedSource = useMemo(() => source?.lines.map(rawLine => highlightRapid(rawLine || " ")), [source]);
 
   useEffect(() => {
     if (simulated || (!revision && !activeAbb?.module && !activeAbb?.program)) {
@@ -1391,9 +1333,9 @@ function ProgramPanel({ frame, abbLive }: { frame: Frame | null; abbLive: AbbLiv
         </ol>
       )}
 
-      {!simulated && source && source.lines.length > 0 && (
+      {!simulated && highlightedSource && highlightedSource.length > 0 && (
         <ol className="program-lines program-lines-live" aria-label="RAPID 实时程序">
-          {source.lines.map((rawLine, index) => {
+          {highlightedSource.map((code, index) => {
             const lineNumber = index + 1;
             const current = lineNumber === line;
             return (
@@ -1403,7 +1345,7 @@ function ProgramPanel({ frame, abbLive }: { frame: Frame | null; abbLive: AbbLiv
                 aria-current={current ? "true" : undefined}
               >
                 <span className="program-line-no">{current ? "▶ " : ""}{lineNumber}</span>
-                <code>{highlightRapid(rawLine || " ")}</code>
+                <code>{code}</code>
               </li>
             );
           })}
@@ -1424,39 +1366,6 @@ function ProgramPanel({ frame, abbLive }: { frame: Frame | null; abbLive: AbbLiv
           <p>连接机器人控制器后，将在此载入当前运行的 RAPID 模块源码并实时高亮当前执行行。</p>
         </div>
       )}
-    </section>
-  );
-}
-
-function StatisticsPanel({
-  statistics,
-}: Pick<Props, "statistics">) {
-  if (!statistics) return <p className="monitor-panel-caption">等待生产数据</p>;
-  const rows = [
-    ["累计工件", statistics.total.toLocaleString("zh-CN")],
-    ["合格", statistics.ok.toLocaleString("zh-CN")],
-    ["不合格", statistics.ng.toLocaleString("zh-CN")],
-    ["待复核", statistics.review.toLocaleString("zh-CN")],
-    [
-      "合格率",
-      statistics.yield === null ? "—" : statistics.yield.toFixed(1) + "%",
-    ],
-    ["生产节拍", seconds(statistics.takt)],
-  ];
-  return (
-    <section
-      className="production-statistics"
-      aria-labelledby="statistics-heading"
-    >
-      <SectionHead id="statistics-heading" title="生产统计" meta="实时累计" />
-      <dl>
-        {rows.map(([label, value]) => (
-          <div key={label}>
-            <dt>{label}</dt>
-            <dd>{value}</dd>
-          </div>
-        ))}
-      </dl>
     </section>
   );
 }
@@ -1484,9 +1393,9 @@ function MonitorCard({ props }: { props: Props }) {
           if (tab) props.setTab(tab.id);
         }}
       >
-        <div className="monitor-tab-header">
+        <div className="panel-tab-header">
           <TabsList
-            className="monitor-tabs"
+            className="panel-tabs monitor-tabs"
             data-io-debug={debugEnabled}
             aria-label="监控面板"
           >
@@ -1510,18 +1419,22 @@ function MonitorCard({ props }: { props: Props }) {
               onSelect={props.setInspectionSelection}
               frame={props.frame}
               playbackCycle={props.playbackCycle}
+              simulation={debugEnabled}
+              simulatedInspection={props.simulatedInspection}
               onReplay={props.onReplay}
             />
           </TabsContent>
           <TabsContent value="program" className="monitor-panel">
             <ProgramPanel frame={props.frame} abbLive={props.abbLive} />
           </TabsContent>
-          <TabsContent value="statistics" className="monitor-panel">
-            <StatisticsPanel statistics={props.statistics} />
+          <TabsContent value="hmi" className="monitor-panel">
+            <HmiMonitor io={props.plcIO} registers={props.plcRegisters} workcell={props.workcell} frame={props.frame} />
           </TabsContent>
           {debugEnabled && <TabsContent value={ioDebugTab.id} className="monitor-panel monitor-io">
             <MonitorIoDebug
-              points={props.workcell?.ioPoints ?? []}
+              points={props.workcell?.blueprintIoPoints ?? []}
+              io={props.blueprintTelemetry?.io}
+              onOpenBlueprint={props.onOpenBlueprint}
               blueprintRunning={props.workcell?.blueprintRun?.state === "running" || props.workcell?.blueprintRun?.state === "paused"}
               blueprintWaiting={props.workcell?.blueprintRun?.state === "waiting"}
             />
@@ -1550,107 +1463,10 @@ function monitorWidthBounds() {
   };
 }
 
-function readMonitorWidth() {
-  try {
-    const width = Number(window.localStorage.getItem(monitorWidthKey));
-    return Number.isInteger(width) &&
-      width >= minMonitorWidth &&
-      width <= maxMonitorWidth
-      ? width
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function rememberMonitorWidth(width: number) {
-  try {
-    window.localStorage.setItem(monitorWidthKey, String(width));
-  } catch {
-    // Resizing still works when browser storage is unavailable.
-  }
-}
-
 function MonitorRail({ props, open }: { props: Props; open: boolean }) {
-  const [bounds, setBounds] = useState(monitorWidthBounds);
-  const [preferredWidth, setPreferredWidth] = useState(readMonitorWidth);
-  const drag = useRef<{
-    pointer: number;
-    x: number;
-    startWidth: number;
-    preferredWidth?: number;
-    width: number;
-  } | null>(null);
-  const width = clamp(
-    preferredWidth ?? bounds.initial,
-    minMonitorWidth,
-    bounds.max,
-  );
-
-  useEffect(() => {
-    const resize = () => setBounds(monitorWidthBounds());
-    window.addEventListener("resize", resize);
-    return () => window.removeEventListener("resize", resize);
-  }, []);
-
-  function startDrag(event: PointerEvent<HTMLDivElement>) {
-    if (!event.isPrimary || event.button !== 0) return;
-    drag.current = {
-      pointer: event.pointerId,
-      x: event.clientX,
-      startWidth: width,
-      preferredWidth,
-      width,
-    };
-    event.currentTarget.setPointerCapture(event.pointerId);
-  }
-
-  function moveDrag(event: PointerEvent<HTMLDivElement>) {
-    const current = drag.current;
-    if (!current || current.pointer !== event.pointerId) return;
-    const next = clamp(
-      Math.round(current.startWidth + current.x - event.clientX),
-      minMonitorWidth,
-      bounds.max,
-    );
-    if (next === current.width) return;
-    current.width = next;
-    setPreferredWidth(next);
-  }
-
-  function endDrag(event: PointerEvent<HTMLDivElement>) {
-    const current = drag.current;
-    if (!current || current.pointer !== event.pointerId) return;
-    if (current.width === current.startWidth)
-      setPreferredWidth(current.preferredWidth);
-    else rememberMonitorWidth(current.width);
-    drag.current = null;
-  }
-
-  function resizeWithKeyboard(event: KeyboardEvent<HTMLDivElement>) {
-    let next: number;
-    switch (event.key) {
-      case "ArrowLeft":
-        next = width + 16;
-        break;
-      case "ArrowRight":
-        next = width - 16;
-        break;
-      case "Home":
-        next = minMonitorWidth;
-        break;
-      case "End":
-        next = bounds.max;
-        break;
-      default:
-        return;
-    }
-    event.preventDefault();
-    next = clamp(next, minMonitorWidth, bounds.max);
-    if (next === width) return;
-    setPreferredWidth(next);
-    rememberMonitorWidth(next);
-  }
+  const { width, handleProps } = useRightRailWidth({
+    min: minMonitorWidth, max: maxMonitorWidth, storageKey: monitorWidthKey, viewportBounds: monitorWidthBounds,
+  });
 
   return (
     <aside
@@ -1662,20 +1478,10 @@ function MonitorRail({ props, open }: { props: Props; open: boolean }) {
       style={{ "--monitor-width": `${width}px` } as CSSProperties}
     >
       <div
-        className="monitor-resize"
-        role="separator"
-        tabIndex={0}
-        aria-orientation="vertical"
+        {...handleProps}
+        className="right-rail-resize monitor-resize"
         aria-label="调整监控面板宽度"
         aria-controls="monitor-card"
-        aria-valuemin={minMonitorWidth}
-        aria-valuemax={bounds.max}
-        aria-valuenow={width}
-        aria-valuetext={`${width} 像素`}
-        onPointerDown={startDrag}
-        onPointerMove={moveDrag}
-        onLostPointerCapture={endDrag}
-        onKeyDown={resizeWithKeyboard}
       />
       <MonitorCard props={props} />
     </aside>
@@ -1684,40 +1490,10 @@ function MonitorRail({ props, open }: { props: Props; open: boolean }) {
 
 export function Monitor(props: Props) {
   const { panelOpen, setPanelOpen } = props;
-  const [jobPending, setJobPending] = useState(false);
-  const [jobError, setJobError] = useState("");
-  const jobRequest = useRef(false);
-  const job = props.workcell?.monitorJob;
-  const recording = job?.running === true;
   useEffect(() => {
     setPanelOpen(true);
   }, [props.tab, setPanelOpen]);
   const panelLabel = panelOpen ? "收起面板" : "展开面板";
-
-  async function toggleJob() {
-    if (jobRequest.current || !props.workcell) return;
-    jobRequest.current = true;
-    setJobPending(true);
-    setJobError("");
-    try {
-      const response = await fetch(LINE_API + "/monitor-job", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(recording ? { action: "stop", cycleId: job.cycleId } : { action: "start" }),
-        signal: AbortSignal.timeout(5000),
-      });
-      if (!response.ok) {
-        const error = await response.json().catch(() => null);
-        throw new Error(typeof error?.detail === "string" ? error.detail : "作业指令未完成，请重试。");
-      }
-      if (!recording && props.mode !== "following") props.onResume();
-    } catch (error) {
-      setJobError(error instanceof Error ? error.message : "作业指令未完成，请重试。");
-    } finally {
-      jobRequest.current = false;
-      setJobPending(false);
-    }
-  }
 
   return (
     <div className="monitor-controls" inert={waitingForEntry(props.entry)}>
@@ -1735,16 +1511,7 @@ export function Monitor(props: Props) {
         trace={props.trace}
         onTrace={props.onTrace}
         onReset={props.onReset}
-      >
-        <Button tone="plain" aria-label={recording ? "停止作业" : "开始作业"} aria-pressed={recording}
-          title={props.workcell?.ioDebugEnabled ? "退出仿真 I/O 调试后可记录实机轨迹" : undefined}
-          disabled={jobPending || !props.workcell || props.workcell.ioDebugEnabled}
-          onClick={() => void toggleJob()}>
-          <span className="viewport-tool-icon" aria-hidden="true">{recording ? <Square /> : <Play />}</span>
-          <span>{recording ? "停止" : "开始"}</span>
-        </Button>
-        {jobError && <p className="viewport-tool-error" role="alert">{jobError}</p>}
-      </ViewportTools>
+      />
       <MonitorRail props={props} open={panelOpen} />
     </div>
   );
@@ -1766,6 +1533,7 @@ export function MonitorVoice({
     <MonitorAssistant
       active
       frame={frame}
+      workcell={null}
       onEvidence={showCapture}
       onCommand={onCommand}
     />

@@ -1,4 +1,4 @@
-"""Authenticated, read-only access to the Siemens S7-200 SMART Web API."""
+"""Authenticated access to the Siemens S7-200 SMART Web API."""
 
 from __future__ import annotations
 
@@ -6,10 +6,12 @@ from dataclasses import dataclass, field
 from hashlib import sha256, sha512
 from http.client import HTTPException, HTTPSConnection
 import json
+import math
 import os
 from pathlib import Path
 import re
 import ssl
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 
@@ -17,6 +19,9 @@ _MAX_READ_ITEMS = 32
 _MAX_RESPONSE_BYTES = 64 * 1024
 _COOKIE = re.compile(r"(?:Session-Id=)?[A-Za-z0-9+/=_-]+")
 _WIDTHS = {"B": 1, "W": 2, "D": 4}
+HMI_SPEED_ADDRESSES = frozenset(json.loads(
+    (Path(__file__).resolve().parents[1] / "shared/hmi-speed-settings.json").read_text(encoding="utf-8")
+))
 
 
 class WebPlcError(RuntimeError):
@@ -61,13 +66,24 @@ class WebPlcCredentials:
         username = os.environ.get("IOT_PLC_WEB_USERNAME", "")
         password = os.environ.get("IOT_PLC_WEB_PASSWORD", "")
         fingerprint = os.environ.get("IOT_PLC_WEB_CERT_SHA256", "")
-        if not username and not password:
-            try:
-                saved = json.loads(path.read_text(encoding="utf-8"))
-            except FileNotFoundError as error:
-                raise ValueError("请先配置 WebPLC 的账号和密码。") from error
-            except (OSError, ValueError) as error:
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            saved = None
+        except (OSError, ValueError) as error:
+            if not username or not password:
                 raise ValueError("无法读取 WebPLC 凭据配置。") from error
+            saved = None
+        if isinstance(saved, dict):
+            hosts = saved.get("hosts")
+            device = hosts.get(host.lower()) if isinstance(hosts, dict) else None
+            if device is None and saved.get("host") == host and "passwordDigest" in saved:
+                device = saved
+            if isinstance(device, dict):
+                return cls._validated(device.get("username"), device.get("passwordDigest"), device.get("certificateSha256", ""))
+        if not username and not password:
+            if saved is None:
+                raise ValueError("请先配置 WebPLC 的账号和密码。")
             if not isinstance(saved, dict) or saved.get("host") != host:
                 raise ValueError("保存的 WebPLC 凭据与当前 PLC 地址不匹配。")
             username = saved.get("username")
@@ -77,14 +93,52 @@ class WebPlcCredentials:
                 raise ValueError("WebPLC 凭据格式无效。")
             password = _unprotect_password(protected)
 
-        if not isinstance(username, str) or not username.strip() or not password:
+        return cls.from_password(username, password, fingerprint)
+
+    @classmethod
+    def from_password(cls, username: str, password: str, fingerprint: str) -> WebPlcCredentials:
+        if not isinstance(password, str) or not 1 <= len(password) <= 512:
             raise ValueError("请同时配置 WebPLC 的账号和密码。")
+        return cls._validated(username, sha512(password.encode("utf-8")).hexdigest(), fingerprint)
+
+    @classmethod
+    def _validated(cls, username: str, digest: str, fingerprint: str) -> WebPlcCredentials:
+        if not isinstance(username, str) or not 1 <= len(username.strip()) <= 128:
+            raise ValueError("请输入有效的 WebPLC 账号。")
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{128}", digest):
+            raise ValueError("WebPLC 凭据格式无效。")
         if not isinstance(fingerprint, str):
             raise ValueError("WebPLC 的 SHA-256 证书指纹无效。")
         fingerprint = fingerprint.strip().replace(":", "").lower()
         if fingerprint and not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
             raise ValueError("WebPLC 的 SHA-256 证书指纹须为 64 位十六进制数。")
-        return cls(username.strip(), sha512(password.encode("utf-8")).hexdigest(), fingerprint)
+        return cls(username.strip(), digest, fingerprint)
+
+    def with_certificate(self, fingerprint: str) -> WebPlcCredentials:
+        return self._validated(self.username, self.password_digest, fingerprint)
+
+    def save(self, host: str, path: Path):
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            saved = {}
+        if not isinstance(saved, dict) or not isinstance(saved.get("hosts", {}), dict):
+            raise ValueError("WebPLC 凭据文件格式无效。")
+        if saved.get("host") == host and "passwordDigest" in saved:
+            for key in ("host", "username", "passwordDigest", "certificateSha256"):
+                saved.pop(key, None)
+        saved.setdefault("hosts", {})[host.lower()] = {
+            "username": self.username, "passwordDigest": self.password_digest, "certificateSha256": self.certificate_sha256,
+        }
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+            staging = Path(handle.name)
+            try:
+                json.dump(saved, handle, ensure_ascii=False, indent=2)
+                handle.close()
+                os.replace(staging, path)
+            finally:
+                staging.unlink(missing_ok=True)
 
 
 class _PlcHttpsConnection(HTTPSConnection):
@@ -169,19 +223,27 @@ class WebPlcClient:
         return values
 
     def write_vision_bits(self, values: dict[str, int]):
-        if not self._cookie or not self.write_allowed:
-            raise WebPlcError("WebPLC 会话未授予写入权限。")
         if not values or any(address not in {"M10.4", "M10.5", "M10.6"} or value not in (0, 1)
                              for address, value in values.items()):
             raise ValueError("只能写入视觉握手的 M10.4–M10.6 位。")
-        params = [{"var": address, "mode": "unsigned", "value": value} for address, value in values.items()]
+        self._write(values, "unsigned")
+
+    def write_hmi_speed(self, address: str, value: float):
+        if address not in HMI_SPEED_ADDRESSES or not math.isfinite(value) or value <= 0:
+            raise ValueError("HMI 只接受已核实的正数手动速度参数。")
+        self._write({address: value}, "float")
+
+    def _write(self, values: dict[str, int | float], mode: str):
+        if not self._cookie or not self.write_allowed:
+            raise WebPlcError("WebPLC 会话未授予写入权限。")
+        params = [{"var": address, "mode": mode, "value": value} for address, value in values.items()]
         result = self._rpc("write", params)
         data = result.get("data")
         if not isinstance(data, list) or len(data) != len(values):
             raise WebPlcError("WebPLC 返回的写入项数量不匹配。")
         for address, item in zip(values, data, strict=True):
             if not isinstance(item, dict) or item.get("var") != address or item.get("code") != 0:
-                raise WebPlcError(f"WebPLC 无法写入视觉结果位 {address}。")
+                raise WebPlcError(f"WebPLC 无法写入 {address}。")
 
     def close(self):
         try:

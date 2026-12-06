@@ -17,6 +17,18 @@ export async function getCycles(signal?: AbortSignal): Promise<CycleSummary[]> {
   return (await response.json()).cycles;
 }
 
+export async function getCycleRecords(search: string, cursor: string | null, signal: AbortSignal): Promise<{
+  cycleIds: string[];
+  nextCursor: string | null;
+}> {
+  const params = new URLSearchParams();
+  if (search) params.set("search", search);
+  if (cursor) params.set("cursor", cursor);
+  const response = await fetch(LINE_API + "/cycle-records?" + params, { signal, cache: "no-store" });
+  if (!response.ok) throw new Error("无法读取往期作业");
+  return response.json();
+}
+
 export async function deleteCycle(id: string): Promise<void> {
   const response = await fetch(LINE_API + "/cycles/" + encodeURIComponent(id), { method: "DELETE" });
   if (response.ok) return;
@@ -24,10 +36,10 @@ export async function deleteCycle(id: string): Promise<void> {
   throw new Error(typeof error?.detail === "string" ? error.detail : "无法删除往期作业。");
 }
 
-export async function getStageTrace(id: string, stage: string, signal: AbortSignal): Promise<TracePoint[]> {
-  const query = new URLSearchParams({ stage });
-  const response = await fetch(LINE_API + "/trace/" + encodeURIComponent(id) + "?" + query, { signal, cache: "no-store" });
-  if (!response.ok) throw new Error("无法读取工序轨迹");
+export async function getTracePoints(id: string, signal: AbortSignal, stage?: string): Promise<TracePoint[]> {
+  const query = stage ? "?" + new URLSearchParams({ stage }) : "";
+  const response = await fetch(LINE_API + "/trace/" + encodeURIComponent(id) + query, { signal, cache: "no-store" });
+  if (!response.ok) throw new Error("无法读取轨迹点");
   return (await response.json()).tracePoints;
 }
 

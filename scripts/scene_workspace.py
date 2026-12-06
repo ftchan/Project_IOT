@@ -60,7 +60,7 @@ def git(*args, capture=False):
 
 
 def publish_workspace(store, operation_db, vision_db, *, stage=False):
-    trace_history = SharedTraceHistory(scene_path=SHARED_SCENE)
+    trace_history = SharedTraceHistory()
     archive = OperationArchive(operation_db)
     if stage:
         if git("ls-files", "--unmerged", "--", *SHARED_PATHS, capture=True):

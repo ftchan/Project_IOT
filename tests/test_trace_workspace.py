@@ -112,6 +112,19 @@ class TraceWorkspaceTest(TestCase):
         routes = {route.name: route.endpoint for route in history_router(divergent, None, divergent_sync).routes}
         self.assertEqual([row["cycleId"] for row in routes["cycles"](limit=10)["cycles"]], [self.cycle_id])
 
+    def test_upgrading_a_scene_dependent_release_keeps_new_local_jobs_visible(self):
+        self.record(self.source)
+        export_history(self.source.path, self.source_vision, self.shared)
+        SharedTraceHistory(self.shared).sync(self.receiver)
+        with self.receiver.database() as db:
+            db.execute("UPDATE shared_trace_release SET digest=?", ("c" * 64,))
+        self.record(self.receiver, "local-live-job")
+
+        SharedTraceHistory(self.shared).sync(self.receiver)
+        self.assertEqual(read_cycle(self.receiver, "local-live-job")["end"]["status"], "ok")
+        with self.receiver.database() as db:
+            self.assertTrue(db.execute("SELECT digest FROM shared_trace_release").fetchone()[0].startswith("index:"))
+
     def test_delete_survives_repeated_reads_and_a_pull_on_another_machine(self):
         self.record(self.source)
         self.record_vision()

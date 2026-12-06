@@ -366,9 +366,9 @@ export function addInspectionTurn(event: QualityAnnouncement, sentAt: number) {
   const preset = event.imageUrl.match(/\/simulation-evidence\/(ok|ng)\/image$/)?.[1];
   const turn: AssistantTurn = {
     id: event.turnId, conversationId: ensureActiveConversationId(), sentAt, text: event.cycleId,
-    source: "inspection", reply: { title: "拍照质检", text: event.text }, inspection: event,
-    inspectionRef: { id: event.id, source: event.source, analysisSource: event.analysisSource,
-      preset: preset === "ok" || preset === "ng" ? preset : undefined },
+    source: "inspection", reply: { title: "拍照质检", text: event.text }, inspection: event.imageUrl ? event : undefined,
+    inspectionRef: event.imageUrl ? { id: event.id, source: event.source, analysisSource: event.analysisSource,
+      preset: preset === "ok" || preset === "ng" ? preset : undefined } : undefined,
   };
   saveTurn(turn);
   setTurn(turn);

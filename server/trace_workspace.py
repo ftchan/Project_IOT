@@ -200,9 +200,8 @@ def insert_operation_rows(db, cycle_id, rows):
 
 
 class SharedTraceHistory:
-    def __init__(self, directory=SHARED_TRACES, *, scene_path=None):
+    def __init__(self, directory=SHARED_TRACES):
         self.directory = Path(directory)
-        self.scene_path = Path(scene_path) if scene_path is not None else None
         self.checked = {}
         self.checked_release = None
         self.lock = Lock()
@@ -286,8 +285,7 @@ class SharedTraceHistory:
             db.execute("DELETE FROM trace_excluded_cycles WHERE cycle_id=?", (cycle_id,))
 
     def apply_release(self, archive, content, active_cycles):
-        layout = self.scene_path.read_bytes() if self.scene_path is not None else b""
-        release_digest = digest(content + b"\0" + layout)
+        release_digest = "index:" + digest(content)
         if self.checked_release == release_digest:
             return
         index = read_index(content)
@@ -296,13 +294,16 @@ class SharedTraceHistory:
             return
         with archive.database() as db:
             db.execute("BEGIN IMMEDIATE")
-            if not db.execute("SELECT 1 FROM shared_trace_release WHERE digest=?", (release_digest,)).fetchone():
+            previous = db.execute("SELECT digest FROM shared_trace_release").fetchone()
+            if not previous or previous[0] != release_digest:
                 records = [self.load_cycle(self.directory / filename(key), checksum) for key, checksum in published.items()]
-                local = trace_cycle_ids(db)
-                with vision_database() as vision:
-                    local.update(row[0] for row in vision.execute(f"SELECT DISTINCT workpiece FROM ({VISION_ROWS})"))
-                for key in local - set(published) - deleted - active_cycles:
-                    db.execute("INSERT OR IGNORE INTO trace_excluded_cycles VALUES (?,0)", (key,))
+                # A legacy digest also included the scene. Preserve local-only jobs while switching to index digests.
+                if not previous or previous[0].startswith("index:"):
+                    local = trace_cycle_ids(db)
+                    with vision_database() as vision:
+                        local.update(row[0] for row in vision.execute(f"SELECT DISTINCT workpiece FROM ({VISION_ROWS})"))
+                    for key in local - set(published) - deleted - active_cycles:
+                        db.execute("INSERT OR IGNORE INTO trace_excluded_cycles VALUES (?,0)", (key,))
                 for key in deleted:
                     delete_history_rows(db, key)
                 for record in records:

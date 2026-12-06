@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import UUID, uuid4
 
 import cv2
@@ -15,17 +15,22 @@ import numpy as np
 from fastapi import BackgroundTasks, HTTPException
 from starlette.requests import Request
 
-from server.cycle_history import RoutingFeedback, cycle_list, history_router, read_cycle, record_feedback
+from server.cycle_history import RoutingFeedback, cycle_list, cycle_record_page, history_router, read_cycle, record_feedback
 from server.operation import (
     AbbObservation, BlueprintRunRequest, BlueprintSaveRequest, PlcObservation, Workcell, PROCESS,
-    start_signal, stop_active_level, stop_signal,
+    stop_active_level, stop_signal,
 )
 from server.operation_archive import OperationArchive
 from server.operation_queries import StageEdge
-from server.plc_collector import PlcCollectorManager
+from server.plc_collector import PlcCollectorManager, WebPlcSampler
 from server.speech_reply_config import AISettings, Configuration
-from server.vision import MAX_EDGE, SAMPLES, image_from_bytes, locate, recipe, resized
-from server.vision_api import announce_simulated_capture, camera_capture, database, evidence, list_sessions, simulation_evidence
+from server.vision import COATED_CAPACITOR_REFERENCE, MAX_EDGE, SAMPLES, image_from_bytes, locate, recipe, resized
+from server.vision_api import (
+    ManualVerdict, PresetSettings, analyze, announce_simulated_capture, camera_capture, database, decide_manual_inspection,
+    evidence, list_sessions, manual_inspection_image, plc_handoff, preset_photo_evidence, read_manual_inspection,
+    read_presets, read_session, report_preset_without_camera, set_presets, simulation_evidence, stage_manual_inspection,
+    submit_simulation_photo, upload_preset_photo,
+)
 
 
 def in_range_fixture():
@@ -56,19 +61,25 @@ class QualityTraceTests(unittest.TestCase):
         self.addCleanup(self.archive.close)
         self.cell = Workcell(root / "settings.json", self.archive)
 
-    def plc(self, board, stage, elapsed):
+    def plc(self, board, stage, elapsed, *, robot_inspecting=True):
         if self.cell.plc is None:
-            self.abb(1)
-            self.cell.observe("plc", PlcObservation(io={start_signal: 0}, running=False))
-        self.cell.observe("plc", PlcObservation(io={"Q0.0": 1, start_signal: 1}, running=True,
-                                                cycleId=board, stage=stage, elapsed=elapsed))
+            self.abb(1, 1)
+        sample = PlcObservation(io={"I0.0": 1}, running=True,
+                                cycleId=board, stage=stage, elapsed=elapsed)
+        self.cell.observe("plc", sample)
+        if not self.cell.status()["liveRunning"]:
+            self.abb(1, 0)
+            self.abb(1, 1)
+            self.cell.observe("plc", sample)
+
+        if stage == "inspect" and robot_inspecting:
+            self.abb(22, 4)
 
     def abb(self, line, state=None):
         self.cell.observe("abb", AbbObservation(running=True, joints=[line] * 6, tcpM=[0, 1, 0],
                                                 line=line, program="PCB", opMode="AUTO", goShuchu=state))
 
-    def snap(self, image, binding=None, request_id=None, during_upload=None, trigger_id=None, announce=False,
-             collector=None, local=True):
+    def camera_request(self, image=b"", during_upload=None, collector=None, local=True):
         async def receive():
             if during_upload:
                 during_upload()
@@ -78,9 +89,15 @@ class QualityTraceTests(unittest.TestCase):
                  "app": SimpleNamespace(state=SimpleNamespace(workcell=self.cell, plc_collector=collector)),
                  "headers": [(b"host", b"localhost"),
                              (b"content-type", b"image/png" if image.startswith(b"\x89PNG") else b"image/jpeg")]}
+        return Request(scope, receive)
+
+    def snap(self, image, binding=None, request_id=None, during_upload=None, trigger_id=None, announce=False,
+             collector=None, local=True):
+        request = self.camera_request(image, during_upload, collector, local)
+
         async def capture():
             background = BackgroundTasks()
-            saved = await camera_capture(Request(scope, receive), background, binding, request_id, trigger_id)
+            saved = await camera_capture(request, background, binding, request_id, trigger_id)
             if announce:
                 await background()
             return saved
@@ -88,8 +105,14 @@ class QualityTraceTests(unittest.TestCase):
 
     def test_only_local_bound_camera_results_enter_the_live_plc_handoff(self):
         self.plc("camera-board", "infeed", 3)
+        sample = self.cell.plc[0]
+        self.cell.observe("plc", sample.model_copy(update={"io": {"Q1.5": 1, "M10.7": 0}}))
         self.abb(20, 4)
         collector = PlcCollectorManager(self.cell, self.cell.path.with_name("plc.json"))
+        self.assertIsNone(self.cell.capture_context()["triggerId"])
+        self.snap(self.good, collector=collector)
+        self.assertIsNone(collector.vision_write_status())
+        self.cell.observe("plc", sample.model_copy(update={"io": {"Q1.5": 0, "M10.7": 1}}))
         trigger = UUID(self.cell.capture_context()["triggerId"])
         self.snap(self.good, collector=collector, local=False)
         self.assertIsNone(collector.vision_write_status())
@@ -97,43 +120,109 @@ class QualityTraceTests(unittest.TestCase):
         self.assertEqual(collector.vision_write_status(), {
             "inspectionId": shot["id"], "state": "read-only", "verdict": "ok",
         })
+        self.snap(self.good, trigger_id=trigger, collector=collector)
+        snapshot = self.cell.snapshot()
+        self.assertEqual(snapshot["qualityAnnouncements"], [])
+        self.assertFalse(any(event["id"] == shot["id"] for event in snapshot["operationAnnouncements"]))
+
+    def test_unreadable_photo_publishes_ng_and_writes_the_plc_ng_handshake(self):
+        self.plc("camera-board", "inspect", 3)
+        sample = self.cell.plc[0].model_copy(update={"io": {"I0.0": 1, "M10.7": 1}})
+        self.cell.observe("plc", sample)
+        collector = PlcCollectorManager(self.cell, self.cell.path.with_name("plc.json"))
+        collector.config = collector.config.model_copy(update={"enabled": True, "accessMode": "read-write"})
+        blank = cv2.imencode(".png", np.zeros((500, 500, 3), np.uint8))[1].tobytes()
+        with patch("server.quality_announcement._suggestions", return_value={}):
+            shot = self.snap(blank, collector=collector, announce=True)
+        self.assertEqual(shot["captures"][0]["status"], "ng")
+        event, = self.cell.snapshot()["qualityAnnouncements"]
+        self.assertEqual(event["result"], "ng")
+        self.assertIn("质检不合格。现场图像检测显示，PCB 定位不可靠。", event["text"])
+        self.assertEqual(collector.vision_write_status()["state"], "queued")
+        client = Mock(write_allowed=True)
+        sampler = WebPlcSampler(client)
+        deadline = collector._service_vision(sampler, sample, collector.config)
+        self.assertIsNotNone(deadline)
+        client.write_vision_bits.assert_called_once_with({"M10.5": 0, "M10.6": 1})
+        self.assertEqual(collector.vision_write_status()["state"], "waiting-done")
+        with patch("server.plc_collector.time.monotonic", return_value=deadline):
+            collector._service_vision(sampler, sample, collector.config)
+        client.write_vision_bits.assert_called_with({"M10.4": 1})
+        self.assertEqual(collector.vision_write_status()["state"], "sent")
+
+    def test_manual_verdict_cannot_be_sent_remotely_or_reused_for_another_visit(self):
+        self.plc("manual-board", "infeed", 3)
+        robot = self.cell.abb[0].model_copy(update={"opMode": "MANR", "goShuchu": 4})
+        self.cell.observe("abb", robot)
+        collector = PlcCollectorManager(self.cell, self.cell.path.with_name("plc.json"))
+        plc = self.cell.plc[0].model_copy(update={"io": {"I0.0": 1, "M10.7": 1}})
+        self.cell.observe("plc", plc)
+        trigger = UUID(self.cell.capture_context()["triggerId"])
+        request = self.camera_request(self.good, collector=collector)
+        asyncio.run(stage_manual_inspection(request, trigger))
+        background = BackgroundTasks()
+        verdict = ManualVerdict(verdict="ng")
+        with self.assertRaises(HTTPException) as remote:
+            decide_manual_inspection(self.camera_request(local=False), background, trigger, verdict)
+        self.assertEqual(remote.exception.status_code, 403)
+        self.cell.observe("abb", robot.model_copy(update={"goShuchu": 3}))
+        self.cell.observe("abb", robot)
+        next_trigger = UUID(self.cell.capture_context()["triggerId"])
+        self.assertNotEqual(trigger, next_trigger)
+        with self.assertRaises(HTTPException) as expired:
+            decide_manual_inspection(request, background, trigger, verdict)
+        self.assertEqual(expired.exception.status_code, 409)
+        self.assertIsNone(collector.vision_write_status())
+        request = self.camera_request(self.good, collector=collector)
+        asyncio.run(upload_preset_photo(self.camera_request(self.bad), "ng"))
+        set_presets(request, PresetSettings(enabled=True))
+        ready = read_manual_inspection(request, next_trigger)
+        self.assertIsNone(ready["imageUrl"])
+        self.assertIn("ng", ready["presetImages"])
+        shot = decide_manual_inspection(request, background, next_trigger, verdict)
+        self.assertEqual(shot["captures"][0]["status"], "ng")
+        self.assertEqual(evidence(shot["id"], 2, "image").body, self.bad)
+        self.assertEqual(collector.vision_write_status()["verdict"], "ng")
 
     def test_bound_and_standalone_photos_only_send_matching_trace(self):
         self.plc("A", "dispense", 1)
         self.abb(21)
         sample = self.cell.plc[0]
         def light(on, output=False):
-            io = {start_signal: 1, "M10.7": int(on), "Q1.5": int(output)}
+            io = {"I0.0": 1, "M10.7": int(on), "Q1.5": int(output)}
             self.cell.observe("plc", sample.model_copy(update={"io": io, "stage": "inspect"}))
 
         config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="test"))
         with patch("server.quality_announcement.read_config", return_value=config), patch(
             "server.quality_announcement.request_completion",
-            return_value=('{"qualityAdvice":"检查胶路","robotFinding":"拍照前已记录点胶轨迹","robotAdvice":"核对相机位走位"}', "stop"),
+            return_value=('{"qualityAdvice":"复核0.35mm胶宽","robotFinding":"拍照前已记录点胶轨迹","robotAdvice":"核对相机位走位"}', "stop"),
         ) as completion:
             light(True)
             self.assertIsNone(self.cell.snapshot()["liveCaptureId"])
             self.abb(22, 4)
-            self.assertIsNone(self.cell.snapshot()["liveCaptureId"])
-            light(True, True)
             first = self.cell.snapshot()["liveCaptureId"]
-            light(True, False)
+            self.assertIsNotNone(first)
+            light(False)
+            light(True, True)
             self.assertEqual(self.cell.snapshot()["liveCaptureId"], first)
             auto = self.snap(self.good, trigger_id=UUID(first), announce=True)
             self.assertEqual(self.snap(self.bad, trigger_id=UUID(first), announce=True)["id"], auto["id"])
+            self.assertFalse(self.cell.snapshot()["qualityAnnouncements"][-1]["speechInOperationFeed"])
             payload = json.loads(completion.call_args.args[2])
             self.assertEqual(payload["inspection"]["status"], "ok")
             self.assertEqual(payload["trajectory"]["points"][0]["line"], 21)
             self.assertEqual(completion.call_count, 1)
 
             light(False)
-            self.cell.observe("abb", self.cell.abb[0].model_copy(update={"opMode": "MANR"}))
+            self.cell.observe("abb", self.cell.abb[0].model_copy(update={"opMode": "MANR", "goShuchu": 0}))
             self.assertEqual(self.cell.capture_context()["mode"], "standalone")
             self.snap(self.bad, announce=True)
             payload = json.loads(completion.call_args.args[2])
             self.assertEqual(set(payload), {"inspection"})
         automatic, manual = self.cell.snapshot()["qualityAnnouncements"]
+        self.assertIn("现场图像检测显示，胶路覆盖率", automatic["text"])
         self.assertIn("拍照前已记录点胶轨迹", automatic["text"])
+        self.assertIn("复核0.35 毫米胶宽", automatic["text"])
         self.assertNotIn("机器人", manual["text"])
         self.assertNotIn("走位", manual["text"])
         self.assertTrue(manual["imageUrl"].endswith("/2/image"))
@@ -141,7 +230,9 @@ class QualityTraceTests(unittest.TestCase):
         self.assertEqual(manual["analysisSource"], "deepseek")
 
     def test_manual_plc_capture_uses_the_shared_announcement_and_archives_the_stop(self):
-        levels = {"M0.0": 1, "M0.2": 0, "Q8.6": 0, "I1.3": 0, "Q1.5": 0, stop_signal: 1 - stop_active_level}
+        asyncio.run(upload_preset_photo(self.camera_request(self.good), "ok"))
+        set_presets(self.camera_request(), PresetSettings(enabled=True))
+        levels = {"Q8.6": 0, "I2.2": 0, "Q1.5": 0, stop_signal: 1 - stop_active_level}
 
         def plc(**changes):
             levels.update(changes)
@@ -149,26 +240,68 @@ class QualityTraceTests(unittest.TestCase):
             self.assertTrue(accepted)
             return run
 
-        self.abb(1)
+        self.cell.observe("abb", AbbObservation(running=True, joints=[0] * 6, tcpM=[0, 1, 0], line=1, opMode="MANR", goShuchu=1))
         plc()
         run = plc(**{"Q8.6": 1})
-        plc(**{"Q8.6": 0, "I1.3": 1})
-        self.abb(37)
+        plc(**{"Q8.6": 0, "I2.2": 1})
+        self.abb(37, 3)
         self.assertEqual(plc(**{"Q1.5": 1}), run)
-        self.abb(38, 4)
+        self.cell.observe("abb", AbbObservation(running=True, joints=[0] * 6, tcpM=[0, 1, 0], line=38, opMode="MANR", goShuchu=4))
+        plc(**{"M10.7": 1})
         context = self.cell.capture_context()
         self.assertEqual(context["mode"], "bound")
-        self.assertIsNotNone(context["triggerId"])
+        self.assertTrue(context["manualReview"])
+        trigger = UUID(context["triggerId"])
         workpiece = context["cycleId"]
         plc(**{"Q1.5": 0})
 
-        with patch("server.quality_announcement.read_config", return_value=Configuration()):
-            shot = self.snap(self.bad, trigger_id=UUID(context["triggerId"]), announce=True)
+        collector = PlcCollectorManager(self.cell, self.cell.path.with_name("plc.json"))
+        collector.config = collector.config.model_copy(update={"enabled": True, "accessMode": "read-write"})
+        request = self.camera_request(self.bad, collector=collector)
+        background = BackgroundTasks()
+        with patch("server.vision_api.analyze", wraps=analyze) as analyze_photo:
+            with self.assertRaises(HTTPException) as automatic:
+                self.snap(self.bad, trigger_id=trigger, collector=collector)
+            self.assertEqual(automatic.exception.status_code, 409)
+            pending = asyncio.run(stage_manual_inspection(request, trigger))
+            self.assertEqual(read_manual_inspection(request, trigger), pending)
+            self.assertEqual(manual_inspection_image(request, trigger).body, self.bad)
+            self.assertTrue(plc_handoff(request)["awaitingOperator"])
+            self.assertIsNone(collector.vision_write_status())
+            self.assertEqual(list_sessions(workpiece)["sessions"], [])
+            self.assertEqual(self.cell.snapshot()["qualityAnnouncements"], [])
+            shot = decide_manual_inspection(request, background, trigger, ManualVerdict(verdict="ok"))
+            self.assertEqual(decide_manual_inspection(request, background, trigger, ManualVerdict(verdict="ok")), shot)
+            with self.assertRaises(HTTPException) as conflict:
+                decide_manual_inspection(request, background, trigger, ManualVerdict(verdict="ng"))
+            self.assertEqual(conflict.exception.status_code, 409)
+            analyze_photo.assert_not_called()
+        self.assertEqual(read_manual_inspection(request, trigger), {"decided": True, "imageUrl": None})
+        self.assertFalse(plc_handoff(request)["awaitingOperator"])
+        self.assertEqual(collector.vision_write_status()["verdict"], "ok")
+        client = Mock(write_allowed=True)
+        sampler = WebPlcSampler(client)
+        deadline = collector._service_vision(sampler, self.cell.plc[0], collector.config)
+        client.write_vision_bits.assert_called_once_with({"M10.5": 1, "M10.6": 0})
+        with patch("server.plc_collector.time.monotonic", return_value=deadline):
+            collector._service_vision(sampler, self.cell.plc[0], collector.config)
+        client.write_vision_bits.assert_called_with({"M10.4": 1})
+        asyncio.run(background())
         self.assertEqual(shot["workpiece"], workpiece)
+        self.assertEqual(shot["captures"][0]["judgmentSource"], "operator")
+        self.assertEqual(evidence(shot["id"], 2, "image").body, self.good)
+        self.assertEqual(shot["captures"][0]["evidenceSource"], "preset")
+        self.assertTrue(shot["captures"][0]["located"])
+        self.assertEqual(shot["captures"][0]["presetAnalysis"]["status"], "ok")
+        self.assertIsNotNone(shot["captures"][0]["glue"])
         event, = self.cell.snapshot()["qualityAnnouncements"]
         self.assertEqual((event["cycleId"], event["source"]), (workpiece, "live"))
-        self.assertIn("质检", event["text"])
+        self.assertIn("人工质检完成，判定合格。预设图像检测显示，胶路覆盖率", event["text"])
+        self.assertFalse(event["speechInOperationFeed"])
         self.assertTrue(event["imageUrl"])
+        self.assertTrue(event["annotationUrl"].endswith("/2/overlay?combined=true"))
+        self.assertEqual(event["bindingSource"], "plc")
+        self.assertGreater(event["completedAtMs"], 0)
 
         routes = {route.path.rsplit("/", 1)[-1]: route.endpoint
                   for route in history_router(self.archive, self.cell).routes if "POST" in route.methods}
@@ -190,6 +323,163 @@ class QualityTraceTests(unittest.TestCase):
         self.assertEqual(json.loads(stopped["payload"])["io"][stop_signal], stop_active_level)
         self.assertGreaterEqual(stopped["elapsed"], context["elapsed"])
 
+    def test_presets_save_auto_and_simulated_photos_and_keep_historical_bytes(self):
+        request = self.camera_request()
+        empty = {"ok": None, "ng": None}
+        self.assertEqual(read_presets(request)["photos"], empty)
+        settings = set_presets(request, PresetSettings(enabled=True))
+        self.assertTrue(settings["enabled"])
+        self.assertEqual(settings["photos"], empty)
+
+        settings = asyncio.run(upload_preset_photo(self.camera_request(self.good), "ng"))
+        self.assertTrue(settings["reference"]["glueLocated"])
+        sample = settings["photos"]["ng"]
+        self.assertTrue(sample["glueLocated"])
+        self.assertEqual(sample["status"], "ok")
+        coverage = next(check for check in sample["checks"] if check["key"] == "coverage")
+        self.assertEqual(coverage["state"], "pass")
+        self.assertGreaterEqual(coverage["value"], coverage["minimum"])
+        self.assertEqual(len(settings["reference"]["regions"]), 2)
+        self.assertEqual(read_presets(request)["photos"]["ng"], sample)
+
+        self.plc("preset-board", "inspect", 3)
+        plc = self.cell.plc[0].model_copy(update={"io": {"I0.0": 1, "M10.7": 1}})
+        self.cell.observe("plc", plc)
+        ordinary = self.snap(self.good)
+        self.assertEqual(evidence(ordinary["id"], 2, "image").body, self.good)
+        self.assertNotIn("evidenceSource", ordinary["captures"][0])
+
+        ok_photo = COATED_CAPACITOR_REFERENCE.read_bytes()
+        asyncio.run(upload_preset_photo(self.camera_request(ok_photo), "ok"))
+        collector = PlcCollectorManager(self.cell, self.cell.path.with_name("plc.json"))
+        trigger = UUID(self.cell.capture_context()["triggerId"])
+        background = BackgroundTasks()
+        missing = report_preset_without_camera(self.camera_request(collector=collector), background, trigger)["inspection"]
+        self.assertTrue(missing["captures"][0]["sampleOnly"])
+        self.assertEqual(evidence(missing["id"], 2, "image").body, self.good)
+        self.assertIsNone(collector.vision_write_status())
+        asyncio.run(background())
+        self.assertTrue(self.cell.snapshot()["qualityAnnouncements"][-1]["sampleOnly"])
+        automatic = self.snap(self.good, trigger_id=trigger, announce=True, collector=collector)
+        capture, = automatic["captures"]
+        self.assertEqual((capture["status"], capture["evidenceSource"]), ("ng", "preset"))
+        self.assertEqual(capture["presetAnalysis"]["status"], "ok")
+        self.assertNotIn("liveAnalysis", capture)
+        self.assertEqual(collector.vision_write_status()["verdict"], "ng")
+        self.assertEqual(evidence(automatic["id"], 2, "image").body, self.good)
+        live_event = self.cell.snapshot()["qualityAnnouncements"][-1]
+        self.assertIn("预设判定为不合格。预设图像检测合格。胶路覆盖率", live_event["text"])
+
+        announce_simulated_capture(self.cell, {"board": "simulated-board", "decision": "ng", "capturedMs": 1700000000000})
+        archived, = list_sessions("simulated-board")["sessions"]
+        self.assertEqual((archived["source"], archived["result"]), ("simulation", "ng"))
+        self.assertEqual(read_session(archived["id"])["captures"][0]["presetAnalysis"]["status"], "ok")
+        self.assertEqual(evidence(archived["id"], 2, "image").body, self.good)
+        event = self.cell.snapshot()["qualityAnnouncements"][-1]
+        self.assertEqual(event["id"], archived["id"])
+        self.assertIn("蓝图设定为不合格。样图检测合格。胶路覆盖率", event["text"])
+        self.assertIn("胶宽中位值", event["text"])
+
+        asyncio.run(upload_preset_photo(self.camera_request(self.bad), "ng"))
+        settings = set_presets(request, PresetSettings(enabled=False))
+        self.assertFalse(settings["enabled"])
+        self.assertEqual(preset_photo_evidence(request, "ok", "image").body, ok_photo)
+        self.assertEqual(preset_photo_evidence(request, "ng", "image").body, self.bad)
+        for index, (verdict, expected_photo) in enumerate((("ng", self.bad), ("ok", ok_photo))):
+            board = f"simulated-after-disable-{verdict}"
+            announce_simulated_capture(self.cell, {"board": board, "decision": verdict, "capturedMs": 1700000001000 + index})
+            saved, = list_sessions(board)["sessions"]
+            self.assertEqual((saved["source"], saved["result"]), ("simulation", verdict))
+            self.assertEqual(evidence(saved["id"], 2, "image").body, expected_photo)
+            snapshot = self.cell.snapshot()
+            event = snapshot["qualityAnnouncements"][-1]
+            self.assertEqual((event["id"], event["evidenceSource"]), (saved["id"], "preset"))
+            capture = read_session(saved["id"])["captures"][0]
+            simulated = "合格" if verdict == "ok" else "不合格"
+            detected = "合格" if capture["presetAnalysis"]["status"] == "ok" else "不合格"
+            intro = (f"仿真质检{simulated}。图像检测显示，" if simulated == detected else
+                     f"蓝图设定为{simulated}。样图检测{detected}。")
+            self.assertTrue(event["text"].startswith(intro))
+            self.assertTrue(event["text"][len(intro):])
+            self.assertEqual(event["analysisSource"], "local")
+            self.assertFalse(event["speechInOperationFeed"])
+            self.assertFalse(any(item["id"] == saved["id"] for item in snapshot["operationAnnouncements"]))
+        self.assertEqual(preset_photo_evidence(request, "reference", "image").body, ok_photo)
+        self.assertEqual(evidence(automatic["id"], 2, "image").body, self.good)
+        self.assertEqual(evidence(archived["id"], 2, "image").body, self.good)
+        self.assertEqual(self.snap(self.good, trigger_id=trigger)["id"], automatic["id"])
+        ordinary = self.snap(self.good)
+        self.assertEqual(evidence(ordinary["id"], 2, "image").body, self.good)
+        self.assertEqual(ordinary["captures"][0]["bindingSource"], "plc")
+        self.assertNotIn("evidenceSource", ordinary["captures"][0])
+        self.assertEqual(set_presets(request, PresetSettings(enabled=True))["photos"], settings["photos"])
+
+    def test_live_automatic_presets_alternate_once_per_camera_trigger(self):
+        request = self.camera_request()
+        collector = PlcCollectorManager(self.cell, self.cell.path.with_name("plc.json"))
+
+        def open_visit(board):
+            self.plc(board, "inspect", 3)
+            plc = self.cell.plc[0].model_copy(update={"io": {"I0.0": 1, "M10.7": 1}})
+            self.cell.observe("plc", plc)
+            return UUID(self.cell.capture_context()["triggerId"])
+
+        def finish_visit(verdict):
+            self.abb(42, 6 if verdict == "ng" else 5)
+            self.abb(43, 1)
+
+        set_presets(request, PresetSettings(enabled=True))
+        asyncio.run(upload_preset_photo(self.camera_request(self.good), "ok"))
+        trigger = open_visit("missing-preset")
+        fallback = self.snap(self.good, trigger_id=trigger, collector=collector)
+        self.assertEqual(fallback["captures"][0]["status"], "ok")
+        self.assertNotIn("evidenceSource", fallback["captures"][0])
+        finish_visit("ok")
+        asyncio.run(upload_preset_photo(self.camera_request(self.bad), "ng"))
+
+        for index, (verdict, live_photo, preset_photo) in enumerate((
+            ("ng", self.good, self.bad), ("ok", self.bad, self.good), ("ng", self.good, self.bad),
+        )):
+            with self.subTest(index=index, verdict=verdict):
+                trigger = open_visit(f"preset-cycle-{index}")
+                if index == 0:
+                    previous_write = collector.vision_write_status()
+                    self.snap(self.good, collector=collector)
+                    self.assertEqual(collector.vision_write_status(), previous_write)
+                    with self.assertRaises(HTTPException) as empty:
+                        self.snap(b"", trigger_id=trigger, collector=collector)
+                    self.assertEqual(empty.exception.status_code, 422)
+                    self.assertEqual(collector.vision_write_status(), previous_write)
+                    with self.assertRaises(HTTPException) as remote:
+                        self.snap(self.good, trigger_id=trigger, collector=collector, local=False)
+                    self.assertEqual(remote.exception.status_code, 403)
+                with patch("server.vision_api.analyze", side_effect=AssertionError("不分析现场照片")):
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        first, retry = pool.map(
+                            lambda _: self.snap(live_photo, trigger_id=trigger, collector=collector), range(2),
+                        )
+                self.assertEqual(first["id"], retry["id"])
+                capture, = first["captures"]
+                self.assertEqual((capture["status"], capture["judgmentSource"]), (verdict, "automatic-preset"))
+                self.assertEqual(capture["presetAnalysis"]["status"], verdict)
+                self.assertTrue(capture["checks"])
+                self.assertEqual(evidence(first["id"], 2, "image").body, preset_photo)
+                self.assertEqual(collector.vision_write_status()["verdict"], verdict)
+                self.assertEqual(plc_handoff(self.camera_request(collector=collector))["verdict"], verdict)
+                finish_visit(verdict)
+
+        set_presets(request, PresetSettings(enabled=False))
+        trigger = open_visit("disabled-preset")
+        real = self.snap(self.good, trigger_id=trigger, collector=collector)
+        self.assertEqual(real["captures"][0]["status"], "ok")
+        self.assertNotIn("evidenceSource", real["captures"][0])
+        finish_visit("ok")
+
+        set_presets(request, PresetSettings(enabled=True))
+        trigger = open_visit("re-enabled-preset")
+        reenabled = self.snap(self.good, trigger_id=trigger, collector=collector)
+        self.assertEqual(reenabled["captures"][0]["status"], "ng")
+
     def test_robot_placement_is_archived_even_without_an_inspection_photo(self):
         for state, result, destination in [(5, "ok", "finished"), (6, "ng", "reject")]:
             with self.subTest(state=state):
@@ -197,11 +487,13 @@ class QualityTraceTests(unittest.TestCase):
                 self.plc(board, "infeed", 0)
                 self.abb(41, 4)
                 self.cell.observe("plc", PlcObservation(
-                    io={start_signal: 0, PROCESS["uvPlacementSignal"]: 1},
+                    io={"I0.0": 1, "I3.6": 1},
                     running=True, cycleId=board, stage="inspect", elapsed=7,
                 ))
                 self.assertIsNone(self.cell.status()["liveEnd"])
                 self.abb(42, state)
+                self.assertIsNone(self.cell.status()["liveEnd"])
+                self.abb(43, 1)
                 cycle = read_cycle(self.archive, board)
                 self.assertEqual((cycle["result"], cycle["destination"]), (result, destination))
                 self.assertEqual(cycle["end"]["status"], result)
@@ -221,27 +513,82 @@ class QualityTraceTests(unittest.TestCase):
             self.cell.pulse_simulated_start()
             clock.return_value = 100.8
             first = self.cell.take_simulated_inspections()
-            clock.return_value = 102.8
+            clock.return_value = 103.28
             second = self.cell.take_simulated_inspections()
-            clock.return_value = 104.1
+            clock.return_value = 104.9
             self.assertEqual(self.cell.take_simulated_inspections(), [])
         self.assertEqual([job["decision"] for job in first + second], ["ng", "ok"])
         with patch("server.quality_announcement.read_config", return_value=Configuration()):
-            for job in first + second:
-                announce_simulated_capture(self.cell, job)
+            for job, data in zip(first + second, (self.bad, self.good)):
+                self.cell.request_simulation_photo(job)
+                capture_id = UUID(self.cell.snapshot()["simulationCaptureId"])
+                background = BackgroundTasks()
+                uploaded = asyncio.run(submit_simulation_photo(self.camera_request(data), background, capture_id))
+                self.assertTrue(uploaded["accepted"])
+                asyncio.run(background())
         events = self.cell.snapshot()["qualityAnnouncements"]
         self.assertEqual([event["result"] for event in events], ["ng", "ok"])
         self.assertEqual(simulation_evidence("ng", "image").body, SAMPLES[2].read_bytes())
         for event in events:
             self.assertTrue(event["annotationUrl"].endswith("/overlay?combined=true"))
             self.assertEqual(len(event["checks"]), 10)
+            self.assertFalse(event["speechInOperationFeed"])
+            self.assertFalse(any(item["id"] == event["id"] for item in self.cell.snapshot()["operationAnnouncements"]))
             self.assertNotEqual(simulation_evidence(event["result"], "overlay", combined=True).body,
                                 simulation_evidence(event["result"], "image").body)
+        self.assertEqual(evidence(events[0]["id"], 2, "image").body, self.bad)
+        self.assertEqual(evidence(events[1]["id"], 2, "image").body, self.good)
         full = image_from_bytes(simulation_evidence("ng", "overlay", combined=True).body)
         detail = image_from_bytes(simulation_evidence("ng", "overlay", combined=True, detail=True).body)
         self.assertLess(detail.shape[0] * detail.shape[1], full.shape[0] * full.shape[1] / 3)
         self.assertIn("22像素", events[0]["text"])
         self.assertIn("质检合格", events[1]["text"])
+
+    def test_simulation_camera_timeout_reports_missing_photo_instead_of_a_sample(self):
+        self.cell.set_io_debug(True)
+        job = {"board": "simulation-without-image", "decision": "ok", "capturedMs": 1700000000000}
+        with patch("server.operation.time.monotonic", return_value=100) as clock:
+            self.cell.request_simulation_photo(job)
+            capture_id = self.cell.snapshot()["simulationCaptureId"]
+            self.assertIsNotNone(capture_id)
+            self.assertFalse(self.cell.expire_simulation_photos())
+            clock.return_value = 109
+            expired, = self.cell.expire_simulation_photos()
+            self.assertIsNone(self.cell.take_simulation_photo(capture_id))
+        announce_simulated_capture(self.cell, expired)
+        event, = self.cell.snapshot()["qualityAnnouncements"]
+        self.assertEqual(event["imageUrl"], "")
+        self.assertIn("未取得可用的实拍照片", event["text"])
+
+    def test_blueprint_waits_at_inspection_for_the_simulated_camera_request(self):
+        self.cell.set_io_debug(True)
+        self.cell.save_blueprint(BlueprintSaveRequest(blueprint={"steps": [
+            {"id": "inspect", "kind": "abb_inspect_camera", "label": "拍照", "duration": 1},
+            {"id": "route", "kind": "abb_route_after_inspection", "label": "质检分流", "duration": 4},
+        ]}))
+        with patch("server.operation.time.monotonic", return_value=100) as clock:
+            self.cell.set_io_override("M10.7", False)
+            self.cell.control_blueprint_run(BlueprintRunRequest(action="start"))
+            self.cell.pulse_simulated_start()
+            clock.return_value = 102
+            self.assertEqual(self.cell.take_simulated_inspections(), [])
+            run = self.cell.status()["blueprintRun"]
+            self.assertEqual(run["waitingFor"], "等待模拟 M10.7 拍照请求")
+            self.assertAlmostEqual(run["elapsed"], PROCESS["blueprintCaptureProgress"])
+            self.cell.set_io_override("M10.7", True)
+            clock.return_value += .05
+            self.assertEqual([job["decision"] for job in self.cell.take_simulated_inspections()], ["ok"])
+            self.assertEqual(self.cell.take_simulated_inspections(), [])
+            self.cell.set_io_override("M10.0", False)
+            self.cell.set_io_override("I3.6", False)
+            clock.return_value += 2
+            self.assertEqual(self.cell.status()["blueprintRun"]["waitingFor"], "等待模拟 M10.0 视觉检测完成")
+            self.cell.set_io_override("M10.0", True)
+            clock.return_value += 2.5
+            self.assertEqual(self.cell.status()["blueprintRun"]["waitingFor"], "等待模拟 I3.6=1")
+            self.cell.set_io_override("I3.6", True)
+            clock.return_value += 2
+            self.assertEqual(self.cell.status()["blueprintRun"]["state"], "completed")
 
     def feedback(self, session, destination, phase):
         return RoutingFeedback(eventId=uuid4().hex, cycleId=session["workpiece"], inspectionId=session["id"],
@@ -251,8 +598,8 @@ class QualityTraceTests(unittest.TestCase):
     def test_external_events_require_the_current_started_automatic_run(self):
         routes = {route.path.rsplit("/", 1)[-1]: route.endpoint
                   for route in history_router(self.archive, self.cell).routes if "POST" in route.methods}
-        self.abb(1)
-        idle_plc = PlcObservation(io={start_signal: 0}, running=False)
+        self.abb(1, 0)
+        idle_plc = PlcObservation(io={"I0.0": 1}, running=False)
         self.cell.observe("plc", idle_plc)
         edge = StageEdge(cycleId="A", stage="inspect", phase="start", elapsedSeconds=1)
         with self.assertRaises(HTTPException) as awaiting_start:
@@ -267,9 +614,10 @@ class QualityTraceTests(unittest.TestCase):
         routes["stage-events"](edge, first_run)
         routes["routing"](receipt, first_run)
 
-        self.cell.observe("abb", self.cell.abb[0].model_copy(update={"opMode": "MANR"}))
-        self.assertIsNone(self.cell.live_access()["productionRun"])
+        self.cell.observe("abb", self.cell.abb[0].model_copy(update={"opMode": "MANR", "goShuchu": 0}))
+        self.assertEqual(self.cell.live_access()["productionRun"], first_run)
         self.assertEqual(self.cell.snapshot()["abbLive"]["opMode"], "MANR")
+        self.cell.observe("plc", PlcObservation(io={"I0.0": 0}, running=False))
         end = edge.model_copy(update={"phase": "end", "elapsedSeconds": 2})
         arrival = self.feedback(shot, "reject", "completed")
         for key, event in (("stage-events", end), ("routing", arrival)):
@@ -277,7 +625,7 @@ class QualityTraceTests(unittest.TestCase):
                 routes[key](event, first_run)
             self.assertEqual(manual.exception.status_code, 412)
 
-        self.abb(2)
+        self.abb(2, 0)
         self.cell.observe("plc", idle_plc)
         self.plc("A", "inspect", 2)
         self.assertNotEqual(self.cell.live_access()["productionRun"], first_run)
@@ -294,7 +642,7 @@ class QualityTraceTests(unittest.TestCase):
             self.plc(board, "dispense", 2)
             self.abb(11)
             self.plc(board, "inspect", 6)
-            self.abb(23)
+            self.abb(23, 4)
             session = self.snap(photo, self.cell.capture_context()["token"])
             self.assertEqual(session["workpiece"], board)
             self.assertEqual(session["captures"][0]["status"], verdict)
@@ -308,6 +656,8 @@ class QualityTraceTests(unittest.TestCase):
                 self.plc(board, "gantry", 19)
                 self.abb(41)
             record_feedback(self.archive, self.feedback(session, destination, "completed"))
+            self.abb(42, 5 if verdict == "ok" else 6)
+            self.abb(43, 1)
         reopened = OperationArchive(self.archive.path)
         self.assertEqual({row["cycleId"] for row in cycle_list(reopened, 100)}, {"板-A", "板-B"})
         for board, verdict, destination in [("板-A", "ok", "finished"), ("板-B", "ng", "reject")]:
@@ -335,8 +685,13 @@ class QualityTraceTests(unittest.TestCase):
         self.assertEqual(results[0]["id"], results[1]["id"])
         with self.assertRaises(HTTPException):
             self.snap(self.good, token, key)
+        def rollover():
+            self.abb(5, 6)
+            self.abb(6, 1)
+            self.plc("B", "inspect", 3)
+
         with self.assertRaises(HTTPException):
-            self.snap(self.bad, token, uuid4(), during_upload=lambda: self.plc("B", "inspect", 3))
+            self.snap(self.bad, token, uuid4(), during_upload=rollover)
         self.assertEqual(self.snap(self.bad, token, key)["workpiece"], "A")
         self.assertEqual(list_sessions("B")["sessions"], [])
         with patch("server.operation.time.monotonic", return_value=self.cell.plc[1] + 3):
@@ -364,15 +719,51 @@ class QualityTraceTests(unittest.TestCase):
         record_feedback(self.archive, self.feedback(shot, "finished", "completed"))
         self.assertTrue(read_cycle(self.archive, "A")["routingConflict"])
 
-    def test_legacy_review_and_incomplete_telemetry_stay_inconclusive(self):
-        self.plc("old", "inspect", 5)
+    def test_cycle_record_pages_merge_sources_and_search_older_job_numbers(self):
+        with self.archive.database() as db:
+            db.executemany("INSERT INTO operation_cycle_rollup VALUES (?,0,?)", [
+                (f"JOB-{index:03}", 1_000 + index) for index in range(120)
+            ] + [("旧板_产品:1", 300), ("旧板_产品:2", 300), ("旧板X产品", 300), ("EXCLUDED", 9_000)])
+            db.execute("INSERT INTO trace_excluded_cycles VALUES ('EXCLUDED',1)")
+            db.execute("INSERT INTO stage_edges VALUES ('STAGE-ONLY','inspect',1,'start',0,2000)")
+        with database() as db:
+            stamp = "1970-01-01T00:00:03.000+00:00"
+            for photo, board, binding in [("photo1", "JOB-000", "plc"), ("photo2", "PHOTO-ONLY", "manual"),
+                                          ("photo3", "CONTROLLER-FREE", "standalone"), ("photo4", "EXCLUDED", "manual")]:
+                db.execute("INSERT INTO sessions VALUES (?,?,?,?,?,0)", (photo, board, "camera", stamp, "{}"))
+                db.execute("INSERT INTO captures VALUES (?,?,?,?,?,?)", (photo, 2, stamp,
+                           json.dumps({"status": "ok", "bindingSource": binding}), b"old", b"old"))
+
+        cursor = None
+        ids = []
+        while True:
+            page = cycle_record_page(self.archive, 25, cursor=cursor)
+            ids.extend(page["cycleIds"])
+            cursor = page["nextCursor"]
+            if cursor is None:
+                break
+        self.assertEqual(ids, ["JOB-000", "PHOTO-ONLY", "STAGE-ONLY"] +
+                         [f"JOB-{index:03}" for index in range(119, 0, -1)] + ["旧板X产品", "旧板_产品:1", "旧板_产品:2"])
+        self.assertEqual(cycle_record_page(self.archive, 5, "  job-001  ")["cycleIds"], ["JOB-001"])
+        first = cycle_record_page(self.archive, 1, "旧板_产品")
+        self.assertEqual(first["cycleIds"], ["旧板_产品:1"])
+        self.assertEqual(cycle_record_page(self.archive, 1, "旧板_产品", first["nextCursor"]),
+                         {"cycleIds": ["旧板_产品:2"], "nextCursor": None})
+        with self.assertRaises(HTTPException) as invalid:
+            cycle_record_page(self.archive, 25, cursor="invalid")
+        self.assertEqual(invalid.exception.status_code, 422)
+
+    def test_legacy_review_counts_as_ng_with_incomplete_telemetry(self):
+        self.plc("old", "inspect", 5, robot_inspecting=False)
         with database() as db:
             stamp = "2025-01-01T00:00:00.000+00:00"
             db.execute("INSERT INTO sessions VALUES (?,?,?,?,?,0)", ("old-photo", "old", "files", stamp, json.dumps({"revision": 1})))
             db.execute("INSERT INTO captures VALUES (?,?,?,?,?,?)",
                        ("old-photo", 2, stamp, '{"status":"review","reason":"历史待复核"}', b"old", b"old"))
         saved = read_cycle(self.archive, "old")
-        self.assertEqual(saved["result"], "review")
+        self.assertEqual(saved["result"], "ng")
+        self.assertEqual(list_sessions("old")["sessions"][0]["result"], "ng")
+        self.assertEqual(saved["captures"][0]["reason"], "历史待复核")
         self.assertIsNone(saved["captures"][0]["at"])
         self.assertIsNone(saved["destination"])
         self.assertEqual(saved["frames"], [])

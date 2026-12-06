@@ -7,10 +7,12 @@ import { AnimatedCircularProgressBar } from "@/components/ui/animated-circular-p
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
-import { clamp, fmtTime, STEPS, type Frame, type QualityAnnouncement, type WorkpieceEnd } from "../sim/types";
+import { clamp, fmtTime, STEPS, type Frame, type OperationAnnouncement, type QualityAnnouncement, type WorkcellStatus } from "../sim/types";
+import { robotStateLabel } from "../sim/workcellIo";
 import { Button, formatBeijingDateTime } from "./common";
 import { AssistantVoicePicker } from "./AssistantVoicePicker";
 import { InspectionEvidenceCard } from "./InspectionEvidence";
+import { PhotoViewerDialog, type OpenPhotoPreview, type PhotoPreviewSelection } from "../vision/PhotoPreview";
 import { addAssistantTurn, addInspectionTurn, deleteConversation, finishAssistantTurn, getAssistantHistory, previewAssistantTurn,
   refreshAssistantConversations, restoreAssistantHistory, selectConversation, startNewConversation,
   subscribeAssistantHistory, type AssistantConversation, type AssistantReply as Reply, type AssistantTurn } from "./assistantHistory";
@@ -24,6 +26,7 @@ const readbackKey = "iot.speech.readback";
 const autoSpeakKey = "iot.speech.auto-speak-answers";
 const qualitySpeechKey = "iot.quality.speech";
 const noQualityAnnouncements: QualityAnnouncement[] = [];
+const noOperationAnnouncements: OperationAnnouncement[] = [];
 const tokenNumber = new Intl.NumberFormat("zh-CN");
 const contextPercent = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 2 });
 const minVisibleContextArc = 4;
@@ -92,7 +95,7 @@ function analyzeWorkpiece(frame: Frame | null): Reply {
     title: "当前正在" + (STEPS[frame.stageIndex]?.label ?? frame.stage),
     text: frame.cycleId + " · 等待红胶复检",
   };
-  const label = { ng: "胶路检查不合格", ok: "胶路检查通过", review: "需要复核" }[result.result];
+  const label = { ng: "胶路检查不合格", ok: "胶路检查通过", located: "已定位" }[result.result];
   const gap = result.measurements.gapMm;
   return {
     title: frame.cycleId + " " + label,
@@ -302,13 +305,14 @@ function AssistantContextUsage({ usage, configuredLimit }: { usage?: TokenUsage 
   );
 }
 
-export function MonitorAssistant({ active, visible = true, frame, qualityAnnouncements = noQualityAnnouncements,
-  workpieceEnd, onEvidence, onCommand, answerQuestion }: {
+export function MonitorAssistant({ active, visible = true, frame, workcell = null, qualityAnnouncements = noQualityAnnouncements,
+  operationAnnouncements = noOperationAnnouncements, onEvidence, onCommand, answerQuestion }: {
   active: boolean;
   visible?: boolean;
   frame: Frame | null;
+  workcell?: WorkcellStatus | null;
   qualityAnnouncements?: QualityAnnouncement[];
-  workpieceEnd?: WorkpieceEnd | null;
+  operationAnnouncements?: OperationAnnouncement[];
   onEvidence(shot: 1 | 2, id?: string): void;
   onCommand: SpeechCommandHandler;
   answerQuestion?(question: string): Reply;
@@ -325,8 +329,12 @@ export function MonitorAssistant({ active, visible = true, frame, qualityAnnounc
   const [floatNote, setFloatNote] = useState<{ user?: string; reply?: string } | null>(null);
   const [floatHovered, setFloatHovered] = useState(false);
   const [qualityBubble, setQualityBubble] = useState<{ id: string; problem?: string; played?: boolean }>();
+  const [inspectionPhoto, setInspectionPhoto] = useState<PhotoPreviewSelection>();
+  const openInspectionPhoto: OpenPhotoPreview = (photo, trigger) => setInspectionPhoto({ ...photo, trigger });
   const lastQualityCapture = useRef<string>(undefined);
-  const lastWorkpieceAnnouncement = useRef<string>(undefined);
+  const operationSpeechStarted = useRef(false);
+  const seenOperationAnnouncements = useRef(new Map<string, number>());
+  const previousQualitySpeech = useRef(new Set<string>());
   const qualityBubbleElement = useRef<HTMLElement>(null);
   const seenQualityTurns = useRef(new Set<string>());
   const [localOnly, setLocalOnly] = useState(false);
@@ -358,6 +366,9 @@ export function MonitorAssistant({ active, visible = true, frame, qualityAnnounc
   const autoSpeakEnabled = useRef(autoSpeak);
   const lastNonZeroVolume = useRef(1.8);
   const [replyPlayback, setReplyPlayback] = useState(defaultPlayback);
+  const [replyReplayPending, setReplyReplayPending] = useState(false);
+  const [replyReplayProblem, setReplyReplayProblem] = useState("");
+  const replyReplayRequest = useRef<AbortController | null>(null);
   const latestAI = turns.reduce<Reply["ai"]>((latest, turn) => turn.reply?.ai ?? latest, undefined);
   const usage = latestAI ? latestAI.usage ?? null : undefined;
   const [contextWindow, setContextWindow] = useState<number>();
@@ -374,8 +385,9 @@ export function MonitorAssistant({ active, visible = true, frame, qualityAnnounc
   const historyRequest = useRef<Promise<void> | null>(null);
   const requests = useRef(new Map<string, AbortController>());
   const qualityPlaybackQueue = useRef(Promise.resolve());
-  const waitingQualitySpeech = useRef(new Map<string, string>());
-  const queuedQualitySpeech = useRef(new Set<string>());
+  const operationSpeech = useRef(new AbortController());
+  const waitingQualitySpeech = useRef(new Map<string, { text: string; operationSignal?: AbortSignal }>());
+  const queuedQualitySpeech = useRef(new Map<string, AbortSignal | undefined>());
   const drawerOpen = active && open;
   const drawerOpenRef = useRef(drawerOpen);
   useEffect(() => { drawerOpenRef.current = drawerOpen; }, [drawerOpen]);
@@ -410,54 +422,143 @@ export function MonitorAssistant({ active, visible = true, frame, qualityAnnounc
     active || hasOpened,
     localSpeech.resumeListening,
   );
-  function playQuality(text: string, fromClick = false, id?: string) {
+
+  async function replayReply(reply: Reply) {
+    if (replyReplayRequest.current) return;
+    const request = new AbortController();
+    replyReplayRequest.current = request;
+    setReplyReplayPending(true);
+    setReplyReplayProblem("");
+    playback.prepareOutput();
+    try {
+      const settings = await loadPlaybackSettings(AbortSignal.any([request.signal, AbortSignal.timeout(3000)]));
+      if (request.signal.aborted) return;
+      replyPlaybackRef.current = settings;
+      setReplyPlayback(settings);
+      const speech = reply.speech;
+      const text = speech?.text ?? [reply.title, reply.text].filter(Boolean).join("。");
+      if (settings.engine === "system") playback.enqueueSystem(text, settings.speed);
+      else void playback.play(text, speech?.voice);
+    } catch (error) {
+      if (!request.signal.aborted) setReplyReplayProblem(error instanceof Error && error.name !== "TimeoutError"
+        ? error.message : "无法读取语音播报设置，请重试。");
+    } finally {
+      replyReplayRequest.current = null;
+      setReplyReplayPending(false);
+    }
+  }
+
+  function playQuality(text: string, fromClick = false, id?: string, operationSignal?: AbortSignal) {
+    if (operationSignal?.aborted) return;
     if (id && queuedQualitySpeech.current.has(id)) return;
     if (fromClick && id) waitingQualitySpeech.current.delete(id);
     if (fromClick) playback.prepareOutput();
-    if (id) queuedQualitySpeech.current.add(id);
+    if (id) queuedQualitySpeech.current.set(id, operationSignal);
     qualityPlaybackQueue.current = qualityPlaybackQueue.current.then(async () => {
-      const settings = await loadPlaybackSettings(AbortSignal.timeout(3000)).catch(() => replyPlaybackRef.current);
+      if (operationSignal?.aborted) return;
+      const timeout = AbortSignal.timeout(3000);
+      const signal = operationSignal ? AbortSignal.any([operationSignal, timeout]) : timeout;
+      const settings = await loadPlaybackSettings(signal).catch(() => replyPlaybackRef.current);
+      if (operationSignal?.aborted) return;
       replyPlaybackRef.current = settings;
       setReplyPlayback(settings);
       const updateBubble = (problem?: string, played = false) => {
         if (id) setQualityBubble(current => current?.id === id ? { id, problem, played } : current);
       };
       if (id && !fromClick && (document.hidden || navigator.userActivation?.hasBeenActive === false)) {
-        waitingQualitySpeech.current.set(id, text);
+        waitingQualitySpeech.current.set(id, { text, operationSignal });
         queuedQualitySpeech.current.delete(id);
         if (!document.hidden) updateBubble("与页面交互后将自动播报，也可点击重播。");
         return;
       }
-      if (id) {
-        try {
-          const queued = (localStorage.getItem(qualitySpeechKey) ?? "").split(",").filter(Boolean);
-          if (!fromClick && queued.includes(id)) {
-            queuedQualitySpeech.current.delete(id);
-            updateBubble(undefined, true);
-            return;
-          }
-          localStorage.setItem(qualitySpeechKey, [...queued.filter(item => item !== id).slice(-23), id].join(","));
-        } catch { /* Playback still works without shared storage. */ }
-      }
       updateBubble();
       playback.enqueueInspection(text, settings, (played, problem) => {
-        if (id) queuedQualitySpeech.current.delete(id);
+        if (id) {
+          queuedQualitySpeech.current.delete(id);
+          if (played) {
+            try {
+              const announced = (localStorage.getItem(qualitySpeechKey) ?? "").split(",").filter(Boolean);
+              localStorage.setItem(qualitySpeechKey, [...announced.filter(item => item !== id).slice(-95), id].join(","));
+            } catch { /* Playback still works without shared storage. */ }
+          }
+        }
         updateBubble(played ? undefined : problem ?? "播报已中断，可点击重播。", played);
-      });
+      }, () => {
+        if (fromClick || !id) return true;
+        try { return !(localStorage.getItem(qualitySpeechKey) ?? "").split(",").includes(id); }
+        catch { return true; }
+      }, Boolean(operationSignal));
+    }).finally(() => {
+      if (id && operationSignal?.aborted) queuedQualitySpeech.current.delete(id);
     });
   }
   const enqueueQuality = useEffectEvent(playQuality);
+  const discardOldOperationSpeech = useEffectEvent(() => {
+    const previous = operationSpeech.current;
+    let backlogged = Array.from(queuedQualitySpeech.current.values()).includes(previous.signal);
+    previous.abort();
+    operationSpeech.current = new AbortController();
+    for (const [id, waiting] of waitingQualitySpeech.current) {
+      if (waiting.operationSignal !== previous.signal) continue;
+      waitingQualitySpeech.current.delete(id);
+      backlogged = true;
+    }
+    playback.discardOperationSpeech();
+    return backlogged;
+  });
   const saveQuality = useEffectEvent(async (event: QualityAnnouncement, time: number) => {
     if (!event.text) return;
     if (!getAssistantHistory().activeConversationId) await restoreAssistantHistory();
     addInspectionTurn(event, time);
   });
   useEffect(() => {
-    if (!active || !visible) return;
+    if (!active || !visible || !workcell) return;
+    const cutoff = Date.now() - 60000;
+    const seen = seenOperationAnnouncements.current;
+    for (const [id, observedAtMs] of seen) {
+      if (observedAtMs <= cutoff) seen.delete(id);
+    }
+    if (!operationSpeechStarted.current) {
+      operationSpeechStarted.current = true;
+      if (workcell.liveRunning && !workcell.ioDebugEnabled) {
+        for (const event of operationAnnouncements) seen.set(event.id, event.observedAtMs);
+        for (const event of qualityAnnouncements) {
+          if (!event.speechInOperationFeed) previousQualitySpeech.current.add(event.id);
+        }
+        const state = workcell.robotWorkState;
+        const stage = state != null && state >= 2 && state <= 6
+          ? robotStateLabel(state)
+          : STEPS.find(step => step.id === workcell.liveStage)?.label;
+        if (stage) enqueueQuality(`${stage}。`, false, crypto.randomUUID(), operationSpeech.current.signal);
+        return;
+      }
+    }
+    const fresh: OperationAnnouncement[] = [];
+    let latestStage = -1;
+    let stageCount = 0;
+    for (const event of operationAnnouncements) {
+      if (event.observedAtMs <= cutoff || seen.has(event.id)) continue;
+      seen.set(event.id, event.observedAtMs);
+      if (event.kind === "stage") {
+        latestStage = fresh.length;
+        stageCount++;
+      }
+      fresh.push(event);
+    }
+    const backlogged = latestStage >= 0 && discardOldOperationSpeech();
+    const start = backlogged || stageCount > 1 ? latestStage : 0;
+    for (const event of fresh.slice(start)) {
+      enqueueQuality(event.text, false, event.id, operationSpeech.current.signal);
+    }
+  }, [active, visible, workcell, operationAnnouncements, qualityAnnouncements]);
+  const operationTelemetryReady = workcell !== null;
+  useEffect(() => {
+    if (!active || !visible || !operationTelemetryReady) return;
+    const completedAt = (event: QualityAnnouncement) => event.completedAtMs ?? Date.parse(event.capturedAt);
     const recent = qualityAnnouncements.filter(event => {
-      const time = Date.parse(event.capturedAt);
+      const time = completedAt(event);
       return Number.isFinite(time) && Date.now() - time < 60000;
-    }).sort((first, next) => first.capturedAt.localeCompare(next.capturedAt));
+    }).sort((first, next) => completedAt(first) - completedAt(next));
     const latest = recent.at(-1);
     if (latest && latest.id !== lastQualityCapture.current) {
       lastQualityCapture.current = latest.id;
@@ -473,26 +574,20 @@ export function MonitorAssistant({ active, visible = true, frame, qualityAnnounc
         sessionStorage.setItem(key, [...saved.slice(-23), event.id].join(","));
       } catch { /* The in-memory ids still prevent repeats during this session. */ }
       void saveQuality(event, Date.parse(event.capturedAt));
-      enqueueQuality(event.text, false, event.id);
+      if (!event.speechInOperationFeed && !previousQualitySpeech.current.delete(event.id)) {
+        enqueueQuality(event.text, false, event.id);
+      }
     }
-  }, [active, visible, qualityAnnouncements]);
+  }, [active, visible, operationTelemetryReady, qualityAnnouncements]);
+  const qualityReportReady = qualityAnnouncements.some(event => event.id === qualityBubble?.id && Boolean(event.text));
   useEffect(() => {
-    if (!active || !visible || !workpieceEnd || Date.now() - workpieceEnd.observedAtMs >= 60000) return;
-    const id = `workpiece-${workpieceEnd.status}-${workpieceEnd.observedAtMs}-${workpieceEnd.cycleId}`;
-    if (lastWorkpieceAnnouncement.current === id) return;
-    lastWorkpieceAnnouncement.current = id;
-    const completion = workpieceEnd.status === "ok" ? "合格电路板已放到成品托盘，作业完成。" :
-      workpieceEnd.status === "ng" ? "不合格电路板已放到废料托盘，作业完成。" : "作业已强制结束。";
-    enqueueQuality(completion, false, id);
-  }, [active, visible, workpieceEnd]);
-  useEffect(() => {
-    if (!qualityBubble?.played) return;
+    if (!qualityBubble?.played || !qualityReportReady || inspectionPhoto) return;
     const timer = window.setTimeout(() => {
       if (qualityBubbleElement.current?.matches(":hover, :focus-within")) return;
       setQualityBubble(current => current === qualityBubble ? undefined : current);
     }, 4000);
     return () => window.clearTimeout(timer);
-  }, [qualityBubble]);
+  }, [qualityBubble, qualityReportReady, inspectionPhoto]);
   useEffect(() => {
     if (!active) return;
     let timer: number;
@@ -500,9 +595,9 @@ export function MonitorAssistant({ active, visible = true, frame, qualityAnnounc
       if (document.hidden || !waitingQualitySpeech.current.size) return;
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        for (const [id, text] of waitingQualitySpeech.current) {
+        for (const [id, { text, operationSignal }] of waitingQualitySpeech.current) {
           waitingQualitySpeech.current.delete(id);
-          enqueueQuality(text, false, id);
+          enqueueQuality(text, false, id, operationSignal);
         }
       }, 0);
     }
@@ -527,7 +622,7 @@ export function MonitorAssistant({ active, visible = true, frame, qualityAnnounc
     if (!active || replyPlayback.engine !== "backend" || !playback.voice?.id) return;
     playback.warmWakeReply(input.wakeReply || "我在，请说", playback.voice.id);
   }, [active, replyPlayback.engine, playback.voice?.id, input.wakeReply]);
-  const playbackMessage = playback.message || (replyPlayback.engine === "backend" && playback.catalogProblem);
+  const playbackMessage = replyReplayProblem || playback.message || (replyPlayback.engine === "backend" && playback.catalogProblem);
   const speaking = Boolean(playback.status);
   const awakened = input.status === "listening" || input.status === "finalizing" || playback.wakeSpeaking;
   const listening = input.status !== "stopped" && input.status !== "error";
@@ -639,7 +734,10 @@ export function MonitorAssistant({ active, visible = true, frame, qualityAnnounc
     loadPlaybackSettings(controller.signal).then(settings => {
       if (!controller.signal.aborted) setReplyPlayback(settings);
     }).catch(() => {});
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      replyReplayRequest.current?.abort();
+    };
   }, [drawerOpen]);
   useEffect(() => {
     const update = () => setWidthBounds({
@@ -921,7 +1019,7 @@ export function MonitorAssistant({ active, visible = true, frame, qualityAnnounc
     return () => window.clearTimeout(timer);
   }, [showFloat, awakened, speaking, floatHovered, floatPending, input.partial, activeFloatTurn?.reply, floatNote?.reply]);
 
-  const canPlay = !speaking && input.status !== "starting";
+  const canPlay = !speaking && !replyReplayPending && input.status !== "starting";
   const volumePercent = Math.round(playback.volume * 100);
   if (playback.volume > 0) lastNonZeroVolume.current = playback.volume;
   const VolumeIcon = volumePercent === 0 ? VolumeX : volumePercent < 120 ? Volume1 : Volume2;
@@ -969,7 +1067,8 @@ export function MonitorAssistant({ active, visible = true, frame, qualityAnnounc
                 </div>
               </div>
               <div className="assistant-float-reply quality-bubble-body">
-                <InspectionEvidenceCard key={qualityEvent.id} evidence={qualityEvent} analysis={qualityEvent.text} />
+                <InspectionEvidenceCard key={qualityEvent.id} evidence={qualityEvent} analysis={qualityEvent.text}
+                  onPreview={openInspectionPhoto} />
                 {qualityBubble?.problem && <p className="quality-photo-caption assistant-error" role="status">{qualityBubble.problem}</p>}
               </div>
             </aside>
@@ -1304,7 +1403,8 @@ export function MonitorAssistant({ active, visible = true, frame, qualityAnnounc
                           initial={animateTurn ? { opacity: 0, y: 4 } : false}
                           animate={{ opacity: 1, y: 0 }}
                           transition={{ duration: 0.22, ease: bubbleEase }}>
-                          {turn.inspection ? <InspectionEvidenceCard evidence={turn.inspection} analysis={turn.reply.text} /> : <>
+                          {turn.inspection ? <InspectionEvidenceCard evidence={turn.inspection} analysis={turn.reply.text}
+                            onPreview={openInspectionPhoto} /> : <>
                             {turn.reply.title && <h3>{formatReplyTimes(turn.reply.title)}</h3>}
                             {turn.source === "inspection" && <small>{turn.text}</small>}
                             {turn.reply.text && <p>{formatReplyTimes(turn.reply.text)}</p>}
@@ -1330,22 +1430,12 @@ export function MonitorAssistant({ active, visible = true, frame, qualityAnnounc
                                 查看质检证据
                               </Button>}
                               {(turn.reply.title || turn.reply.speech) && <Button
-                                disabled={!canPlay || (turn.source !== "inspection" &&
-                                  !turn.reply.speech?.audio && turn.reply.speech?.systemRate === undefined && !playback.voice)}
+                                disabled={!canPlay}
                                 icon={<Volume2 size={15} />}
                                 onClick={() => {
-                                  if (turn.source === "inspection" && turn.reply) {
-                                    playQuality(turn.reply.text, true);
-                                    return;
-                                  }
-                                  const speech = turn.reply?.speech;
-                                  if (speech?.systemRate !== undefined) {
-                                    playback.enqueueSystem(speech.text, speech.systemRate);
-                                    return;
-                                  }
-                                  playback.prepareOutput();
-                                  if (speech?.audio) void playback.playAudio(speech.audio);
-                                  else void playback.play(speech?.text ?? [turn.reply?.title, turn.reply?.text].filter(Boolean).join("。"), speech?.voice);
+                                  if (!turn.reply) return;
+                                  if (turn.source === "inspection") playQuality(turn.reply.text, true);
+                                  else void replayReply(turn.reply);
                                 }}>播报回复</Button>}
                             </div>
                           )}
@@ -1437,6 +1527,7 @@ export function MonitorAssistant({ active, visible = true, frame, qualityAnnounc
           )}
         </div>
       </DialogContent>
+      <PhotoViewerDialog selection={inspectionPhoto} onClose={() => setInspectionPhoto(undefined)} />
     </Dialog>
   );
 }

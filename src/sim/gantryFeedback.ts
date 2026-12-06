@@ -20,17 +20,31 @@ function finiteReading(raw: number | undefined) {
   return Number.isFinite(raw) ? raw : undefined;
 }
 
-function followAxis(current: number | undefined, calibration: AxisCalibration,
-  positionMm: number | undefined, speedMmS: number | undefined, seconds: number, immediate: boolean) {
-  if (positionMm === undefined) return current;
+function modelPosition(calibration: AxisCalibration, positionMm: number) {
   const span = calibration.modelMax - calibration.modelMin;
   const fraction = calibration.reference === "right-end"
     ? 1 - Math.abs(positionMm) / GANTRY_PLC.travelMm
     : 0.5 - positionMm / GANTRY_PLC.travelMm;
-  const target = calibration.modelMin + span * clamp(fraction);
+  return calibration.modelMin + span * clamp(fraction);
+}
+
+export function gantryModelPosition(axis: GantryAxis, positionMm: number) {
+  return modelPosition(GANTRY_PLC[axis], positionMm);
+}
+
+export function gantryPositionMm(axis: GantryAxis, position: number) {
+  const calibration = GANTRY_PLC[axis];
+  const fraction = clamp((position - calibration.modelMin) / (calibration.modelMax - calibration.modelMin));
+  return (calibration.reference === "right-end" ? 1 - fraction : 0.5 - fraction) * GANTRY_PLC.travelMm;
+}
+
+function followAxis(current: number | undefined, calibration: AxisCalibration,
+  positionMm: number | undefined, speedMmS: number | undefined, seconds: number, immediate: boolean) {
+  if (positionMm === undefined) return current;
+  const target = modelPosition(calibration, positionMm);
   if (immediate || current === undefined || !speedMmS) return target;
   // Move toward the measured position at the corresponding model speed and stop at the sample.
-  const travel = Math.abs(speedMmS * span) * seconds / GANTRY_PLC.travelMm;
+  const travel = Math.abs(speedMmS) * (calibration.modelMax - calibration.modelMin) * seconds / GANTRY_PLC.travelMm;
   return current + clamp(target - current, -travel, travel);
 }
 

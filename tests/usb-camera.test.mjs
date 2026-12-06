@@ -32,7 +32,10 @@ function cameraStream(deviceId) {
   return { track, getTracks: () => [track], getVideoTracks: () => [track] };
 }
 
-async function withCamera(media, run) {
+async function withCamera(media, run, fetch = async url => {
+  assert.equal(url, "/api/v1/vision/camera/devices");
+  return Response.json({ native: false, devices: [] });
+}) {
   const dom = new JSDOM("<div id='root'></div>", { url: "http://127.0.0.1:5173/" });
   dom.window.HTMLMediaElement.prototype.play = async () => {};
   Object.defineProperty(dom.window.navigator, "mediaDevices", { value: new EventTarget() });
@@ -42,10 +45,7 @@ async function withCamera(media, run) {
     document: dom.window.document,
     navigator: dom.window.navigator,
     IS_REACT_ACT_ENVIRONMENT: true,
-    fetch: async url => {
-      assert.equal(url, "/api/v1/vision/camera/devices");
-      return Response.json({ native: false, devices: [] });
-    },
+    fetch,
   };
   const originals = new Map();
   for (const [key, value] of Object.entries(environment)) {
@@ -123,4 +123,46 @@ test("a denied permission request explains why preview is unavailable and allows
     await detect();
     assert.equal(requests, 2);
   });
+});
+
+test("a macOS capture failure falls back to browser permission and opens the USB device", async () => {
+  const usbCamera = cameraStream("inspection");
+  const hostedCalls = [];
+  let labelsVisible = false;
+  await withCamera({
+    enumerateDevices: async () => labelsVisible ? [videoInput("inspection", "5MP USB Camera")] : [videoInput("", "")],
+    async getUserMedia(options) {
+      if (options.video === true) {
+        labelsVisible = true;
+        return cameraStream("default");
+      }
+      assert.deepEqual(options.video.deviceId, { exact: "inspection" });
+      return usbCamera;
+    },
+  }, async ({ current, detect }) => {
+    assert.match(current().problem, /允许相机访问/);
+    await detect();
+    assert.equal(current().stream, usbCamera);
+    assert.equal(current().canCapture, true);
+    assert.deepEqual(hostedCalls, ["devices", "open"]);
+  }, async url => {
+    if (url.endsWith("/devices")) {
+      hostedCalls.push("devices");
+      return Response.json({ native: true, devices: [{ deviceId: "host-camera", label: "5MP USB Camera" }] });
+    }
+    assert.ok(url.endsWith("/open"));
+    hostedCalls.push("open");
+    return Response.json({ detail: "本机 USB 相机未及时输出图像" }, { status: 503 });
+  });
+});
+
+test("an authorized USB device reconnects without starting macOS capture", async () => {
+  const stream = cameraStream("inspection");
+  await withCamera({
+    enumerateDevices: async () => [videoInput("inspection", "5MP USB Camera")],
+    getUserMedia: async () => stream,
+  }, async ({ current }) => {
+    assert.equal(current().stream, stream);
+    assert.equal(current().canCapture, true);
+  }, async () => assert.fail("The browser already has access to the USB camera"));
 });

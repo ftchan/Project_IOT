@@ -106,6 +106,8 @@ class AbbLiveIntegrationTests(unittest.TestCase):
             self.assertEqual(observed.goShuchu, 6)
             self.assertEqual(next(signal.value for signal in observed.signals if signal.type == "GO"), 6)
             self.assertNotIn("go_shuchu", observed.io)
+            group[0] = 7
+            self.assertEqual(poll_abb_once(client, url, task="", cache=cache).goShuchu, 7)
             group[0] = 6.5
             self.assertIsNone(poll_abb_once(client, url, task="", cache=cache).goShuchu)
 

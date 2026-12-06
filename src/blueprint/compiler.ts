@@ -1,8 +1,9 @@
 import type * as Blockly from "blockly";
 import { PLC_PLAN_INPUT, WORK_PLAN_OUTPUT, type Operation } from "../scene/document";
-import { CONVEYOR_ARRIVAL, CONVEYOR_INTERLOCK } from "../sim/conveyorFeedback";
+import { CONVEYOR_ARRIVAL } from "../sim/conveyorFeedback";
 import { PROCESS, STEPS } from "../sim/types";
-import { describePlcAddress, describeRobotIoAddress, REAL_WORK_PLAN } from "./plcMemoryMap";
+import { describePlcAddress, describeRobotIoAddress, PLC_INPUT_OPTIONS, PLC_OUTPUT_OPTIONS,
+  PLC_PLAN_INPUT_OPTIONS, PLC_Q_ONLY_OPTIONS, REAL_WORK_PLAN, ROBOT_DO_OPTIONS } from "./plcMemoryMap";
 import type { BlueprintProgram, BlueprintStep } from "./types";
 
 const MAX_EXPANDED_STEPS = 200;
@@ -13,7 +14,7 @@ const UV = PROCESS.blueprintUv;
 function conveyorArrivalInput(block: Blockly.Block, conveyor: keyof typeof CONVEYOR_ARRIVAL) {
   const arrival = CONVEYOR_ARRIVAL[conveyor];
   const input = fieldString(block, "IN", arrival);
-  return input === CONVEYOR_INTERLOCK[conveyor] ? arrival : input;
+  return input === (conveyor === "infeed" ? "M4.7" : "M4.4") ? arrival : input;
 }
 
 export function updateConveyorBlocks(workspace: Blockly.Workspace) {
@@ -22,6 +23,46 @@ export function updateConveyorBlocks(workspace: Blockly.Workspace) {
       : block.type === "step_uv_convey_to_infrared" ? "uv" : undefined;
     if (conveyor) block.setFieldValue(conveyorArrivalInput(block, conveyor), "IN");
   }
+}
+
+type SerializedBlock = {
+  type: string;
+  fields?: Record<string, unknown>;
+  inputs?: Record<string, { block?: SerializedBlock }>;
+  next?: { block?: SerializedBlock };
+};
+
+export function migrateBlueprintWorkspace(state: Record<string, unknown>): Record<string, unknown> {
+  const copy = structuredClone(state);
+  const root = copy.blocks as { blocks?: SerializedBlock[] } | undefined;
+  if (!Array.isArray(root?.blocks)) return copy;
+  const legacyInputs: Record<string, string> = { "M4.7": "I2.2", "M4.4": "I1.7", "I1.3": "DO10_4" };
+  const validFields: Record<string, Record<string, [string, string][]>> = {
+    plc_wait_input: { ADDR: PLC_INPUT_OPTIONS },
+    plc_set_output: { ADDR: PLC_OUTPUT_OPTIONS },
+    robot_set_do: { ADDR: ROBOT_DO_OPTIONS },
+    plc_bind_stage: { IN: PLC_PLAN_INPUT_OPTIONS, OUT: PLC_Q_ONLY_OPTIONS },
+  };
+
+  function migrate(block: SerializedBlock): SerializedBlock | undefined {
+    const next = block.next?.block ? migrate(block.next.block) : undefined;
+    if (block.type === "robot_wait_di") return next;
+    if (block.next) block.next = next ? { block: next } : undefined;
+    for (const [field, options] of Object.entries(validFields[block.type] ?? {})) {
+      const value = block.fields?.[field];
+      if (typeof value !== "string") continue;
+      const address = block.type === "plc_wait_input" || field === "IN" ? legacyInputs[value] ?? value : value;
+      if (!options.some(([, point]) => point === address)) return next;
+      block.fields![field] = address;
+    }
+    for (const input of Object.values(block.inputs ?? {})) {
+      if (input.block) input.block = migrate(input.block);
+    }
+    return block;
+  }
+
+  root.blocks = root.blocks.flatMap(block => migrate(block) ?? []);
+  return copy;
 }
 
 function fieldString(block: Blockly.Block, name: string, fallback = "") {
@@ -128,7 +169,7 @@ export function compileWorkspace(
           pushStep({
             blockId,
             kind: "infeed_to_infrared",
-            label: "普通传送带进料至黄色红外停位",
+            label: "普通传送带红外位确认到料",
             stage: "infeed",
             duration: 3.2,
             inputAddress,
@@ -140,7 +181,7 @@ export function compileWorkspace(
         case "step_abb_pick_and_dispense": {
           const duration = fieldNumber(block, "SECONDS", 5.5, 2, 20);
           const outputAddress = fieldString(block, "OUT", "DO10_3");
-          recordBinding("dispense", "I1.3", outputAddress);
+          recordBinding("dispense", "DO10_4", outputAddress);
           pushStep({
             blockId,
             kind: "abb_pick_and_dispense",
@@ -170,7 +211,6 @@ export function compileWorkspace(
         }
         case "step_abb_place_to_uv":
         case "step_abb_route_after_inspection": {
-          const inputAddress = fieldString(block, "IN", "I3.6");
           const mode = fieldString(block, "RESULT", "ok");
           pushStep({
             blockId,
@@ -178,7 +218,6 @@ export function compileWorkspace(
             label: UV.routeLabel,
             stage: "inspect",
             duration: mode === "ng" ? UV.rejectDuration : UV.routeDuration,
-            inputAddress,
             feedbackAddresses: FEEDBACK.abb_route_after_inspection,
             inspectionMode: mode === "ng" || mode === "io" ? mode : "ok",
           });
@@ -268,6 +307,12 @@ export function compileWorkspace(
           pushStep({ blockId, kind: "set_uv_sensor", label: `UV 传送带物料${active ? "到达" : "未到达"}`, stage: "cure", duration: 0.5, active, inputAddress: CONVEYOR_ARRIVAL.uv });
           break;
         }
+        case "io_uv_placement": {
+          const active = fieldOn(block);
+          pushStep({ blockId, kind: "set_uv_placement", label: active ? "PCB 已放到 UV 灯下" : "UV 放料信号解除",
+            stage: "cure", duration: .5, active, inputAddress: PROCESS.uvPlacementSignal });
+          break;
+        }
         case "io_robot_move": {
           const target = fieldString(block, "POSE", "park");
           pushStep({ blockId, kind: "abb_move_to", label: `机器人移至${abbPoseLabel(target)}`, stage: "dispense", duration: 1.5, target });
@@ -324,19 +369,6 @@ export function compileWorkspace(
             kind: "plc_set_output",
             label: `输出 PLC ${describePlcAddress(address)} = ${active ? "1" : "0"}`,
             duration: 0.5,
-            active,
-            address,
-          });
-          break;
-        }
-        case "robot_wait_di": {
-          const address = fieldString(block, "ADDR", "DI10_6");
-          const active = fieldOn(block);
-          pushStep({
-            blockId,
-            kind: "robot_wait_di",
-            label: `等待机器人 ${describeRobotIoAddress(address)} = ${active ? "1" : "0"}`,
-            duration: 0.7,
             active,
             address,
           });
@@ -410,9 +442,9 @@ export function createDefaultWorkspaceState(): Record<string, unknown> {
   const sequence = [
     { type: "step_automatic_ready", id: READY.blockId },
     ...throughInspection.map(step => ({ ...step, id: step.id + "-ng" })),
-    { type: "step_abb_route_after_inspection", id: "step-uv-place-ng", fields: { RESULT: "ng", IN: "I3.6" } },
+    { type: "step_abb_route_after_inspection", id: "step-uv-place-ng", fields: { RESULT: "ng" } },
     ...throughInspection,
-    { type: "step_abb_route_after_inspection", id: "step-uv-place", fields: { RESULT: "ok", IN: "I3.6" } },
+    { type: "step_abb_route_after_inspection", id: "step-uv-place", fields: { RESULT: "ok" } },
     { type: "step_uv_convey_and_cure", id: "step-uv-cure", fields: { SECONDS: 3.5, OUT: "Q8.4" } },
     { type: "step_uv_convey_to_infrared", id: "step-uv-sensor", fields: { OUT: "Q8.7", IN: CONVEYOR_ARRIVAL.uv } },
     { type: "step_gantry_pick_pcb", id: "step-gantry-pick", fields: { OUT: "Q1.7" } },

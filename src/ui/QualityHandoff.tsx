@@ -4,19 +4,20 @@ import { visionHostPoints } from "../sim/workcellIo";
 
 const bits = [
   ...visionHostPoints.map(point => ({ address: point.address, label: point.label, direction: "本机 → PLC" })),
-  ...[["M10.0", "PLC 视觉检测完成"], ["M10.1", "PLC 视觉结果 OK"],
-    ["I3.6", "机器人 UV 上带交接"], ["Q8.4", "UV 光源输出"]]
+  ...[["M10.0", "PLC 视觉检测完成"], ["M10.7", "视觉拍照请求"], ["I3.6", "PCB 已放到 UV 灯下"]]
     .map(([address, label]) => ({ address, label, direction: "PLC → 本机" })),
 ];
 const transmissionLabel = {
-  queued: "等待写入 PLC", sent: "PLC 已接受写入", failed: "PLC 写入失败",
+  queued: "等待写入 PLC", "waiting-done": "结果位已写入，等待置位 M10.4",
+  sent: "PLC 已接受写入", failed: "PLC 写入失败",
   expired: "工件或连接已切换，写入已结束", "read-only": "PLC 只读模式",
 };
 
 interface Handoff {
   cycleId: string | null;
   inspectionId: string | null;
-  verdict: "ok" | "ng" | "review" | null;
+  awaitingOperator: boolean;
+  verdict: "ok" | "ng" | null;
   expected: Record<string, number> | null;
   readback: Record<string, number | boolean | null>;
   transmission?: { inspectionId: string; state: keyof typeof transmissionLabel; error?: string } | null;
@@ -46,7 +47,9 @@ export function QualityHandoff() {
   }, []);
   return <Panel className="operation-panel" aria-label="PLC 质量交接核对">
     <h2>PLC 质量交接核对</h2>
-    <p>{error ? "读取失败，正在重试" : data?.cycleId ? "当前工件 " + data.cycleId + (data.inspectionId ? " · " + data.inspectionId : " · 等待本次拍照") : "等待 PLC 工件进入质检工序"}
+    <p>{error ? "读取失败，正在重试" : data?.cycleId ? "当前工件 " + data.cycleId + (
+      data.inspectionId ? " · " + data.inspectionId : data.awaitingOperator ? " · 等待人工判定" : " · 等待本次拍照"
+    ) : "等待 PLC 工件进入质检工序"}
       {data?.verdict && <> · <ResultBadge result={data.verdict} /></>}</p>
     {data?.transmission && <p role="status">
       {data.transmission.inspectionId} · {transmissionLabel[data.transmission.state]}
@@ -60,6 +63,6 @@ export function QualityHandoff() {
           <td>{observed == null ? "未上报" : Number(observed)}{expected != null && observed != null && expected !== Number(observed) && " · 不一致"}</td></tr>;
       })}</tbody>
     </table>
-    <small>质检数据对应当前 PCB。成品或废料结局以机器人 go_shuchu=5/6 为准。</small>
+    <small>机器人上报 go_shuchu=5 或 6 时，复位 M10.4、M10.5、M10.6。</small>
   </Panel>;
 }

@@ -13,7 +13,7 @@ from .local_access import require_local
 from .operation import PROCESS
 from .operation_assistant import Fact
 from .speech_reply_config import SpeechSpeed
-from .vision import combined_overlay
+from .vision import combined_overlay, inspection_status
 from .vision_api import capture_evidence, simulated_capture, simulated_combined_overlay
 
 DEFAULT_CONVERSATION_ID = UUID("00000000-0000-0000-0000-000000000000")
@@ -80,9 +80,7 @@ class InspectionReference(HistoryModel):
 
 
 def _inspection_snapshot(reference):
-    if reference.source == "simulation":
-        if reference.preset is None:
-            raise HTTPException(422, "缺少仿真质检照片类型。")
+    if reference.source == "simulation" and reference.preset:
         capture = simulated_capture(reference.preset)
         data, original = capture.result, capture.image
         annotated = simulated_combined_overlay(reference.preset, False)
@@ -93,8 +91,10 @@ def _inspection_snapshot(reference):
         pose = data.get("pose")
         annotated = combined_overlay(original, capture["overlay"], pose)
         detail = combined_overlay(original, capture["overlay"], pose, detail=True) if pose else None
-    metadata = {key: data[key] for key in ("checks", "located", "pose", "reason", "glue", "findings") if data.get(key) is not None}
-    metadata.update(source=reference.source, result=data["status"], analysisSource=reference.analysisSource)
+    metadata = {key: data[key] for key in (
+                "checks", "located", "pose", "reason", "glue", "findings", "judgmentSource", "evidenceSource", "sampleOnly")
+                if data.get(key) is not None}
+    metadata.update(source=reference.source, result=inspection_status(data["status"]), analysisSource=reference.analysisSource)
     return json.dumps(metadata, ensure_ascii=False), original, annotated, detail
 
 
@@ -173,10 +173,17 @@ def history_router(archive):
             }
             if row["metadata"] is not None:
                 evidence_url = f'{prefix}/{row["turn_id"]}/evidence'
+                metadata = json.loads(row["metadata"])
+                metadata["result"] = inspection_status(metadata["result"])
+                reply = turn["reply"]
+                if reply and reply["text"].startswith("质检待复核。"):
+                    reply["text"] = "质检不合格。" + reply["text"].removeprefix("质检待复核。")
                 turn["inspection"] = {
-                    **json.loads(row["metadata"]), "cycleId": row["question"],
-                    "imageUrl": evidence_url + "/original", "annotationUrl": evidence_url + "/annotated",
+                    **metadata, "cycleId": row["question"],
+                    "imageUrl": evidence_url + "/original",
                 }
+                if metadata.get("judgmentSource") != "operator":
+                    turn["inspection"]["annotationUrl"] = evidence_url + "/annotated"
                 if row["has_detail"]:
                     turn["inspection"]["detailUrl"] = evidence_url + "/detail"
             result.append(turn)

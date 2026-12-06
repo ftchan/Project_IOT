@@ -1,4 +1,5 @@
 import sharedWorkspace from "../../shared/scene-workspace.json";
+import { workcellPointByAddress } from "../sim/workcellIo";
 import { PROCESS, type JointAngles, type Vec3 } from "../sim/types";
 
 export type Quaternion = [number, number, number, number];
@@ -43,11 +44,15 @@ export interface Anchor {
 }
 
 export type Operation = { stage: string; input: string; output: string };
-export const DEFAULT_WORK_PLAN: Operation[] = PROCESS.steps.map((step, index) => ({
-  stage: step.id, input: "I0." + index, output: "Q0." + index,
-}));
+export const DEFAULT_WORK_PLAN: Operation[] = [
+  { stage: "infeed", input: "I2.2", output: "Q8.6" },
+  { stage: "dispense", input: "DO10_4", output: "DO10_3" },
+  { stage: "inspect", input: "M10.7", output: "Q1.5" },
+  { stage: "cure", input: "I3.6", output: "Q8.4" },
+  { stage: "gantry", input: "I1.7", output: "Q1.7" },
+];
 export const PLC_INPUT = /^I\d{1,5}\.[0-7]$/;
-export const PLC_PLAN_INPUT = /^[IM]\d{1,5}\.[0-7]$/;
+export const PLC_PLAN_INPUT = /^(?:[IM]\d{1,5}\.[0-7]|DO10_4)$/;
 export const PLC_OUTPUT = /^Q\d{1,5}\.[0-7]$/;
 export const WORK_PLAN_OUTPUT = /^(?:Q\d{1,5}\.[0-7]|DO\d{1,3}_\d{1,2})$/;
 
@@ -246,7 +251,12 @@ export function validateWorkPlan(value: unknown): Operation[] {
       throw new Error("作业蓝图包含重复工序或无效的 I/O 地址");
     }
     stages.add(item.stage);
-    if (!retiredWorkSteps.has(item.stage)) plan.push({ stage: item.stage, input: item.input, output: item.output });
+    if (!retiredWorkSteps.has(item.stage)) {
+      const input = ({ "M4.7": "I2.2", "M4.4": "I1.7", "I1.3": "DO10_4" } as Record<string, string>)[item.input] ?? item.input;
+      const output = item.output === "Q1.6" ? "DO10_3" : item.output;
+      plan.push({ stage: item.stage, input: workcellPointByAddress.has(input) ? input : "",
+        output: workcellPointByAddress.has(output) ? output : "" });
+    }
   }
   // Older complete plans lacked an infeed stage. Its new signal needs its own address.
   if (plan.length === PROCESS.steps.length - 1 && !stages.has("infeed") &&

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { Input } from "@/components/ui/input";
 import { Button, Notice, Panel, ResultBadge } from "../ui/common";
 import { visionApi, type PhotoComparison, type SegmentationParameter, type VisionSessionSummary } from "./api";
+import { LensCorrectionOption, useLensCorrection } from "./LensCorrection";
 import "./vision.css";
 
 const names = { minSaturation: "饱和度下限", minRedDifference: "红色分量差下限" };
@@ -58,13 +59,15 @@ function Results({ result }: { result: PhotoComparison }) {
   function exportReport() {
     const report = {
       imageSha256: result.imageSha256, recipe: result.recipe, parameter: result.parameter, rectifiedCropPx: result.crop,
-      trials: result.trials.map(({ value, status, reason, glue }, i) => ({ value, status, reason, glue, manualIoU: scores?.[i] ?? null })),
+      lensCalibration: result.lensCalibration,
+      trials: result.trials.map(({ value, status, reason, glue, regions }, i) =>
+        ({ value, status, reason, glue, regions, manualIoU: scores?.[i] ?? null })),
       manualMask: confirmed ? canvas.current?.toDataURL("image/png") : null,
     };
     const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }));
     const link = document.createElement("a");
     link.href = url;
-    link.download = "U6-comparison-" + result.imageSha256.slice(0, 12) + ".json";
+    link.download = "glue-comparison-" + result.imageSha256.slice(0, 12) + ".json";
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
@@ -72,6 +75,7 @@ function Results({ result }: { result: PhotoComparison }) {
     <Panel className="comparison-panel">
       <h2>同图检测结果</h2>
       <p>{result.recipe.name} · v{result.recipe.revision} · 原图 SHA-256 {result.imageSha256.slice(0, 12)}</p>
+      {result.lensCalibration && <p>已去畸变 · {result.lensCalibration.name}</p>}
       <div className="comparison-images">
         <figure><img src={result.original} alt="本次实验原图" /><figcaption>涂胶后原图</figcaption></figure>
         {result.trials.map((trial, i) => <figure key={i}>
@@ -81,6 +85,9 @@ function Results({ result }: { result: PhotoComparison }) {
             <div><dt>覆盖率</dt><dd>{trial.glue.coveragePct}%</dd></div>
             <div><dt>中位胶宽</dt><dd>{trial.glue.widthMedianPx ?? "—"} px</dd></div>
             <div><dt>最长疑似缺口</dt><dd>{trial.glue.longestGapPx ?? "—"} px</dd></div>
+            {trial.regions?.map(region => <div key={region.id}>
+              <dt>{region.label}</dt><dd>{region.glue.coveragePct}% <ResultBadge result={region.status} /></dd>
+            </div>)}
             <div><dt>与人工标注交并比</dt><dd>{scores ? percent(scores[i]) : "待标注"}</dd></div>
           </dl>
         </figure>)}
@@ -89,9 +96,9 @@ function Results({ result }: { result: PhotoComparison }) {
     </Panel>
     <Panel className="comparison-panel">
       <h2>人工标注</h2>
-      <p>在透视校正后的 U6 区域涂出全部可见红胶。确认后按相同区域计算两组分割与人工标注的交并比（IoU）。</p>
+      <p>在校正图中涂出全部可见红胶。确认后计算两组分割结果与人工标注的交并比（IoU）。</p>
       <div className="comparison-paint" style={{ aspectRatio: width + " / " + height }}>
-        <img src={result.rectified} alt="U6 校正图" />
+        <img src={result.rectified} alt="目标胶路校正图" />
         <canvas ref={canvas} width={width} height={height} aria-label="描绘人工胶路"
           onPointerDown={event => stroke(event, true)} onPointerMove={event => stroke(event, false)}
           onLostPointerCapture={() => { last.current = null; }} onPointerUp={() => { last.current = null; }} />
@@ -109,6 +116,7 @@ function Results({ result }: { result: PhotoComparison }) {
 
 export default function VisionComparison() {
   const [source, setSource] = useState("sample");
+  const lensCorrection = useLensCorrection(source === "upload");
   const [parameter, setParameter] = useState<SegmentationParameter>("minSaturation");
   const [value, setValue] = useState("110");
   const [record, setRecord] = useState("");
@@ -129,6 +137,7 @@ export default function VisionComparison() {
     setError("");
     const params = new URLSearchParams({ source, parameter, candidate: value });
     if (source === "record") params.set("inspectionId", record);
+    if (source === "upload" && lensCorrection.apply) params.set("applyLens", "true");
     try {
       setResult(await visionApi.compare(params, source === "upload" ? file : undefined));
     } catch (err) {
@@ -142,12 +151,13 @@ export default function VisionComparison() {
         <label>原图来源<select value={source} onChange={e => { setSource(e.target.value); setResult(undefined); setError(""); }}>
           <option value="sample">内置 U6 样图</option><option value="upload">上传实板照片</option><option value="record">质检历史原图</option></select></label>
         {source === "upload" && <label>涂胶后原图<Input type="file" accept="image/png,image/jpeg" required onChange={e => { setFile(e.target.files?.[0]); setResult(undefined); }} /></label>}
+        {source === "upload" && <LensCorrectionOption correction={lensCorrection} disabled={busy} />}
         {source === "record" && <label>质检记录<select required value={record} onChange={e => { setRecord(e.target.value); setResult(undefined); }}>
           <option value="">选择工件记录</option>{records.map(row => <option key={row.id} value={row.id}>{row.workpiece} · {row.id}</option>)}</select></label>}
         <label>调整参数<select value={parameter} onChange={e => setParameter(e.target.value as SegmentationParameter)}>
           {Object.entries(names).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>
         <label>调整后数值<Input type="number" min={0} max={255} step={1} required value={value} onChange={e => setValue(e.target.value)} /></label>
-        <Button tone="accent" type="submit">{busy ? "计算中…" : "运行同图对照"}</Button>
+        <Button tone="accent" type="submit" disabled={lensCorrection.loading}>{busy ? "计算中…" : "运行同图对照"}</Button>
       </fieldset>
     </form></Panel>
     {error && <Notice>{error}</Notice>}

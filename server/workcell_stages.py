@@ -1,32 +1,15 @@
 """Observed workpiece stages from PLC points and the robot group output."""
 
-from .workcell_io import ROBOT_STATES, WORKCELL_IO
+from .workcell_io import ROBOT_GRIPPER, ROBOT_STATES
 
 order = {stage: index for index, stage in enumerate(("infeed", "dispense", "inspect", "cure", "gantry"))}
-infeed_activity = ("Q8.6", "I2.2", "M4.7")
 plc_stage_actions = {
-    "infeed": infeed_activity,
-    "dispense": ("Q12.4", "I1.3", "M4.3"),
-    "inspect": ("Q1.5",),
-    "cure": ("Q8.4", "Q8.7", "I3.6", "I1.7", "M4.4"),
-    "gantry": ("Q1.7", "M4.1"),
+    "infeed": ("Q8.6", "I2.2"),
+    "dispense": (),
+    "inspect": ("M10.7",),
+    "cure": ("I3.6", "Q8.4", "Q8.7"),
+    "gantry": ("Q1.7",),
 }
-binding_stages = {
-    "infeed-belt": "infeed", "camera-light": "inspect", "uv-lamp": "cure",
-    "uv-belt": "cure", "gantry-gripper": "gantry",
-}
-
-
-def stage_points(mode):
-    points = plc_stage_actions.copy()
-    for action, stage in binding_stages.items():
-        points[stage] += tuple(WORKCELL_IO["bindings"][action].get(mode, ()))
-    if mode == "auto":
-        points["cure"] += ("M11.1",)
-        points["gantry"] += ("M12.2",)
-    if mode == "manual":
-        points["gantry"] += ("V700.0", "V700.1", "V700.2", "V800.0", "V800.1", "V800.2")
-    return points
 
 
 def high(io, *addresses):
@@ -38,7 +21,7 @@ def infer_stage(plc, robot, current=None, previous_plc=None, previous_robot=None
     robot_stage = ROBOT_STATES.get(robot_state, {}).get("stage")
     if robot_stage:
         return robot_stage
-    actions = stage_points(mode)
+    actions = plc_stage_actions
     previous_plc, previous_robot = previous_plc or {}, previous_robot or {}
 
     def edge(io, previous, *addresses):
@@ -51,14 +34,15 @@ def infer_stage(plc, robot, current=None, previous_plc=None, previous_robot=None
     # installations that send a stage but expose only part of the point table.
     if can_enter("gantry") and edge(plc, previous_plc, *actions["gantry"]):
         return "gantry"
-    if can_enter("cure") and (edge(robot, previous_robot, "DO10_5") or edge(plc, previous_plc, *actions["cure"])):
+    if can_enter("cure") and edge(plc, previous_plc, *actions["cure"]):
         return "cure"
     if can_enter("inspect") and edge(plc, previous_plc, *actions["inspect"]):
         return "inspect"
+    gripper_address = ROBOT_GRIPPER["address"]
+    closed_level = ROBOT_GRIPPER["closedLevel"]
+    gripper_closed = robot.get(gripper_address) == closed_level
     if (can_enter("dispense") and edge(robot, previous_robot, "DO10_3")) or (
-        current in (None, "infeed") and (
-            edge(plc, previous_plc, "I1.3", "M4.3") or edge(robot, previous_robot, "DO10_4")
-        )
+        current in (None, "infeed") and gripper_closed and previous_robot.get(gripper_address) != closed_level
     ):
         return "dispense"
     if reported in order and reported != "infeed" and can_enter(reported):
@@ -71,6 +55,6 @@ def infer_stage(plc, robot, current=None, previous_plc=None, previous_robot=None
         return "cure"
     if high(plc, *actions["inspect"]):
         return "inspect"
-    if high(robot, "DO10_3", "DO10_4") or high(plc, "I1.3", "M4.3"):
+    if high(robot, "DO10_3") or gripper_closed:
         return "dispense"
     return reported or "infeed"

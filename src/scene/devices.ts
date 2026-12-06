@@ -1,6 +1,6 @@
 import {
   Box3, BoxGeometry, BufferGeometry, CanvasTexture, Color, CylinderGeometry, DoubleSide, Float32BufferAttribute, Group, MathUtils, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D, PointLight,
-  Quaternion, RepeatWrapping, SphereGeometry, SpotLight, SRGBColorSpace, Texture, TorusGeometry, Vector3, type Material,
+  Quaternion, Raycaster, RepeatWrapping, SphereGeometry, SpotLight, SRGBColorSpace, Texture, TorusGeometry, Vector3, type Material,
 } from "three";
 import { clamp, PROCESS, type JointAngles, type Vec3 } from "../sim/types";
 
@@ -480,6 +480,7 @@ export class Dispenser {
   private readonly tip = new Object3D();
   private readonly start = new Vector3();
   private readonly end = new Vector3();
+  private readonly outletRay = new Raycaster(undefined, undefined, .002, .12);
   private readonly stream = new Mesh(new CylinderGeometry(.0028, .0028, 1, 8),
     new MeshStandardMaterial({ color: "#de282f", emissive: "#d22530", emissiveIntensity: .5, roughness: .38 }));
 
@@ -536,6 +537,17 @@ export class Dispenser {
 
   getOutlet(target: Vector3) {
     return this.tip.parent ? this.tip.getWorldPosition(target) : undefined;
+  }
+
+  setRecordedResinSurface(surface: Object3D | null) {
+    if (!surface || !this.getOutlet(this.outletRay.ray.origin)) {
+      this.setResinEndpoint(null);
+      return;
+    }
+    this.outletRay.ray.direction.set(0, -1, 0).transformDirection(this.root.matrixWorld);
+    surface.updateWorldMatrix(true, true);
+    const [hit] = this.outletRay.intersectObject(surface, true);
+    this.setResinEndpoint(hit?.point ?? null);
   }
 
   setResinEndpoint(point: Vector3 | null) {

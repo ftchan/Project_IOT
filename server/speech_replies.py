@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from hashlib import sha256
 from http.client import HTTPException as HTTPTransportError
 import json
+import re
 from time import monotonic
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -15,6 +16,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from pypinyin import Style, lazy_pinyin
 
+from .assistant_reply_format import FORMAT_INSTRUCTION, format_assistant_reply
 from .local_access import require_local
 from .reply_audio import ReplyAudio
 from .speech import command_text, load_settings, spoken_command
@@ -34,11 +36,39 @@ DEEPSEEK_CONTEXT_WINDOWS = {
     "deepseek-v4-flash-vision-exp": 1_048_576,
     "deepseek-v4-pro": 1_048_576,
 }
+JOB_ID_PREFIXES = ("JOB-", "LIVE-", "MANUAL-", "PCB-", "CYCLE-", "VIS-")
+JOB_ID_PATTERN = "(?:" + "|".join(JOB_ID_PREFIXES) + r")[A-Za-z0-9_]+(?:[-.][A-Za-z0-9_]+)*"
+REPLY_WORD_END = re.compile(r"(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]+\Z")
+JOB_ID_INSTRUCTION = "回复各字段都省略完整作业 ID 和工件编号，用作业时间或「该作业」等简短称呼区分记录。"
+
+
+def without_job_ids(text, *, partial=False, known_ids=()):
+    known_ids = tuple(identifier for identifier in known_ids if identifier and len(identifier) >= 3 and
+                      (not identifier.isdecimal() or len(identifier) >= 8))
+    if partial and (tail := REPLY_WORD_END.search(text)):
+        word = tail.group().upper()
+        if any(prefix.startswith(word) or word.startswith(prefix) for prefix in JOB_ID_PREFIXES):
+            text = text[:tail.start()]
+    if partial:
+        # Wait until the next chunk before emitting a possible custom ID prefix.
+        for identifier in known_ids:
+            for length in range(min(len(identifier), len(text)), 0, -1):
+                start = len(text) - length
+                if (not start or not re.fullmatch(r"[A-Za-z0-9_.-]", text[start - 1])) and (
+                    text[start:].casefold() == identifier[:length].casefold()
+                ):
+                    text = text[:start]
+                    break
+    alternatives = "|".join([*map(re.escape, sorted(known_ids, key=len, reverse=True)), JOB_ID_PATTERN])
+    pattern = r"(?<![A-Za-z0-9_.-])(?:" + alternatives + r")(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])"
+    return re.sub(pattern, "该作业", text, flags=re.I)
+
+
 ASSISTANT_SYSTEM_PROMPT = """你是「小智」，PCB 数字孪生工作站的产线助手。你面向现场操作员和工艺工程师，帮助他们了解工件进度、查看质检结果和排查异常。你熟悉传送带进料、机器人抓取与点胶、拍照质检、UV 固化和龙门滑台取放，也能解读 PLC 点位、机器人六轴数据、TCP 轨迹和 RAPID 程序记录。
 
-用简洁、自然的中文回答，先说结论，再给出关键依据。需要时带上工件编号、工序、时间和单位，方便现场核对。正文使用适合语音播报的短句，遵循系统指定的输出格式。
+用简洁、自然的中文回答，先说结论，再给出关键依据。需要时带上工序、时间和单位，方便现场核对。正文使用适合语音播报的短句，遵循系统指定的输出格式。
 
-涉及产线状态时，以本次工作站提供的数据为准。区分实时遥测、历史记录和示例数据。工序首末采样之间的跨度只代表观测覆盖范围。质检标为「待复核」时，保留原结论。排查异常时，说明已观察到的现象、可能原因和优先核对项，证据不足时明确说明。数据缺失时，指出缺少哪项记录。若查询范围不明确，只追问一个最关键的信息。
+涉及产线状态时，以本次工作站提供的数据为准。区分实时遥测、历史记录和示例数据。工序首末采样之间的跨度只代表观测覆盖范围。拍照质检原先需要复核的情况计为 NG，具体原因以质检记录为准。排查异常时，说明已观察到的现象、可能原因和优先核对项，证据不足时明确说明。数据缺失时，指出缺少哪项记录。若查询范围不明确，只追问一个最关键的信息。
 
 设备操作由工作站处理。只有收到明确的操作结果时，才向用户确认。"""
 
@@ -314,22 +344,28 @@ def ai_prompt(instruction):
     system_prompt = "用简洁的纯文本回答，短句为主，必要时分段，适合直接播报，最多 200 个汉字。省略工作站的接口地址和内部链接。"
     if instruction:
         system_prompt += "\n" + instruction
-    return system_prompt
+    return "\n".join((system_prompt, JOB_ID_INSTRUCTION, FORMAT_INSTRUCTION))
 
 
-def text_answer(settings, system, question, *, usage=None, history=()):
+def clean_text_answer(text, *, partial=False, known_ids=()):
+    clean = without_job_ids(text.lstrip(), partial=partial, known_ids=known_ids)
+    formatted = format_assistant_reply(clean, partial=partial)[:600]
+    return formatted if partial else formatted.rstrip()
+
+
+def text_answer(settings, system, question, *, usage=None, history=(), known_ids=()):
     answer, finish = request_completion(settings, system, question, usage=usage, history=history)
     if finish == "content_filter" or not isinstance(answer, str) or not answer.strip():
         raise HTTPException(502, "AI 接口没有返回可播报的文本。")
-    return answer.strip()[:600]
+    return clean_text_answer(answer, known_ids=known_ids)
 
 
 def ai_answer(settings, instruction, text, *, usage=None):
     return text_answer(settings, ai_prompt(instruction), text, usage=usage)
 
 
-def stream_text_answer(settings, system, question, speech=None, *, history=()):
-    text = ""
+def stream_text_answer(settings, system, question, speech=None, *, history=(), known_ids=()):
+    raw, preview = "", ""
     usage = {}
     options = {"max_tokens": 1200, "history": history}
     if settings.apiUrl and settings.model in DEEPSEEK_CONTEXT_WINDOWS:
@@ -338,16 +374,20 @@ def stream_text_answer(settings, system, question, speech=None, *, history=()):
     for fragment, reason in stream_completion(settings, system, question, usage=usage, **options):
         if reason == "content_filter":
             raise HTTPException(502, "AI 接口未返回可用的回复。")
-        updated = (text + fragment).lstrip()[:600]
-        if len(updated) > len(text):
+        raw += fragment
+        updated = clean_text_answer(raw, partial=True, known_ids=known_ids)
+        if updated.startswith(preview) and len(updated) > len(preview):
             if speech is None:
-                yield reply_event("delta", text=updated[len(text):])
+                yield reply_event("delta", text=updated[len(preview):])
             else:
                 speech.offer(updated)
-            text = updated
+            preview = updated
+    text = clean_text_answer(raw, known_ids=known_ids)
     if not text.strip():
         raise HTTPException(502, "AI 接口没有返回可播报的文本。")
-    result = {"text": text.rstrip()}
+    if speech is None and text.startswith(preview) and len(text) > len(preview):
+        yield reply_event("delta", text=text[len(preview):])
+    result = {"text": text}
     if usage:
         result["usage"] = usage
     return result

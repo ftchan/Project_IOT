@@ -4,11 +4,11 @@ import {
   Select,
   SelectContent,
   SelectItem,
-  SelectSeparator,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { fmtTime, type Capture, type Cycle, type Frame } from "../sim/types";
+import { fmtTime, type Capture, type Cycle, type Frame, type QualityAnnouncement } from "../sim/types";
+import { getCycle } from "../sim/usePlayer";
 import {
   visionApi,
   type ShotNumber,
@@ -23,21 +23,22 @@ import {
   time,
 } from "../vision/presentation";
 import { VisionRecordDialog } from "../vision/VisionRecordDialog";
+import { PhotoPreviewDialog } from "../vision/PhotoPreview";
+import type { VisionRecordSelection } from "../vision/VisionResults";
 import { CameraCapture } from "../vision/CameraCapture";
 import { Button, ResultBadge } from "./common";
-import { LiveRoutingEvidence } from "./RoutingEvidence";
+import { InspectionRecordPicker } from "./InspectionRecordPicker";
+import { LiveRoutingEvidence, RoutingEvidence } from "./RoutingEvidence";
 
 export type InspectionSelection =
   | { kind: "latest" }
   | { kind: "saved"; record: VisionSessionSummary }
+  | { kind: "history"; cycleId: string }
   | { kind: "operation"; cycleId?: string; shot?: ShotNumber };
 
 type ArchiveResult =
   | { id: string; session: VisionSession; error?: never }
   | { id: string; session?: never; error: string };
-const labelFor = (record: VisionSessionSummary) =>
-  `${record.workpiece} · ${time(record.createdAt)}`;
-
 function CaptureSection({
   image,
   workpiece,
@@ -45,6 +46,7 @@ function CaptureSection({
   rows,
   reason,
   missing,
+  preview,
 }: {
   image?: string;
   workpiece?: string;
@@ -52,13 +54,14 @@ function CaptureSection({
   rows: readonly (readonly string[])[];
   reason?: string;
   missing: string;
+  preview?: boolean;
 }) {
   return (
     <section className="inspection-shot">
       <figure className="inspection-figure">
         <div className="inspection-photo">
           {image ? (
-            <img src={image} alt="质检照片" />
+            preview ? <PhotoPreviewDialog src={image} alt="质检照片" /> : <img src={image} alt="质检照片" />
           ) : (
             <div className="photo-placeholder">
               <Camera size={24} aria-hidden="true" />
@@ -95,10 +98,14 @@ function OperationShot({
   sequence,
   shot,
   workpiece,
+  missing = "暂无采图",
+  preview,
 }: {
   sequence: ShotNumber;
   shot?: Capture;
   workpiece?: string;
+  missing?: string;
+  preview?: boolean;
 }) {
   const values = shot?.measurements;
   const rows = shot?.glue ? [
@@ -136,12 +143,14 @@ function OperationShot({
       workpiece={workpiece}
       rows={rows}
       reason={shot?.reason}
-      missing={shot ? "该次采图缺失" : "暂无采图"}
+      missing={shot ? "该次采图缺失" : missing}
+      preview={preview}
       evidence={
         shot && (
           <>
             <span>{shot.capturedAt ? time(shot.capturedAt) : shot.at !== null && fmtTime(shot.at)}</span>
             <ResultBadge result={shot.result} />
+            {shot.evidenceSource === "preset" && <span>预设照片</span>}
           </>
         )
       }
@@ -149,17 +158,104 @@ function OperationShot({
   );
 }
 
+function ArchivedOperationInspection({ cycleId, onReplay }: {
+  cycleId: string;
+  onReplay(cycleId: string): void;
+}) {
+  const [cycle, setCycle] = useState<Cycle>();
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const [selectedCapture, setSelectedCapture] = useState<string>();
+  const [record, setRecord] = useState<VisionRecordSelection | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void getCycle(cycleId, controller.signal, false).then(value => {
+      if (!controller.signal.aborted) setCycle(value);
+    }).catch(cause => {
+      if (!controller.signal.aborted) {
+        setError(cause instanceof Error ? cause.message : "无法读取作业质检结果");
+      }
+    });
+    return () => controller.abort();
+  }, [cycleId, attempt]);
+
+  if (error) return <div className="inspection-record-error" role="alert">
+    <span>{error}</span>
+    <Button onClick={() => {
+      setError("");
+      setAttempt(value => value + 1);
+    }}>重试</Button>
+  </div>;
+  if (!cycle) return <p className="inspection-connection" role="status">正在读取作业质检结果…</p>;
+
+  const decision = cycle.captures.find(shot =>
+    shot.captureSeq === 2 && Boolean(cycle.decisionInspectionId) && shot.sessionId === cycle.decisionInspectionId,
+  );
+  const captureKey = (shot: Capture) => `${shot.sessionId ?? shot.cycleId}/${shot.captureSeq}`;
+  const shot = (selectedCapture && cycle.captures.find(item => captureKey(item) === selectedCapture))
+    || decision || cycle.captures.at(-1);
+
+  return <>
+    {shot && cycle.captures.length > 1 && <Select value={captureKey(shot)} onValueChange={setSelectedCapture}>
+      <SelectTrigger aria-label="采图记录" className="inspection-record-select"><SelectValue /></SelectTrigger>
+      <SelectContent className="inspection-record-options">
+        {cycle.captures.map(capture => (
+          <SelectItem key={captureKey(capture)} value={captureKey(capture)}>
+            {capture.captureSeq === 1 ? "定位" : capture.result === "ok" ? "质检 OK" : "质检 NG"}
+            {capture.capturedAt ? ` · ${time(capture.capturedAt)}` : ""}
+            {capture === decision ? " · 作业判定" : ""}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>}
+    <OperationShot sequence={shot?.captureSeq ?? 2} shot={shot} workpiece={cycleId} missing="该作业暂无质检照片" preview />
+    {(cycle.destination || cycle.routingConflict || Boolean(cycle.routingEvents?.length)) && (
+      <div className="inspection-routing-box"><RoutingEvidence cycle={cycle} /></div>
+    )}
+    <div className="inspection-actions">
+      {shot?.sessionId && <VisionRecordDialog
+        record={record}
+        trigger={<Button className="camera-action" icon={<Clock3 size={16} />}>查看质检记录</Button>}
+        onOpenChange={open => setRecord(open && shot.sessionId ? { id: shot.sessionId, sequence: shot.captureSeq } : null)}
+      />}
+      <Button icon={<Clock3 size={16} />} onClick={() => onReplay(cycleId)}>查看工件回放</Button>
+    </div>
+  </>;
+}
+
+function SimulatedInspection({ event }: { event: QualityAnnouncement }) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <CaptureSection image={event.annotationUrl ?? event.imageUrl} workpiece={event.cycleId}
+      rows={[]} reason={event.text ?? event.reason} missing="暂无仿真质检照片" preview
+      evidence={<>
+        <time dateTime={event.capturedAt}>{time(event.capturedAt)}</time>
+        <ResultBadge result={event.result} />
+        {event.imageUrl && <span>{event.evidenceSource === "preset" ? "预设照片" : "实拍照片"}</span>}
+      </>} />
+    {event.imageUrl && <div className="inspection-actions">
+      <VisionRecordDialog record={open ? { id: event.id } : null} onOpenChange={setOpen}
+        trigger={<Button className="camera-action" icon={<Clock3 size={16} />}>查看质检记录</Button>} />
+    </div>}
+  </>;
+}
+
 export function InspectionPanel({
   selection,
   onSelect,
   frame,
   playbackCycle,
+  simulation,
+  simulatedInspection,
   onReplay,
 }: {
   selection: InspectionSelection;
   onSelect(selection: InspectionSelection): void;
   frame: Frame | null;
   playbackCycle?: Cycle;
+  simulation: boolean;
+  simulatedInspection?: QualityAnnouncement;
   onReplay(cycleId: string): void;
 }) {
   const [latest, setLatest] = useState<VisionSession | null>();
@@ -194,7 +290,7 @@ export function InspectionPanel({
   }, [listAttempt]);
 
   useEffect(() => {
-    if (selection.kind !== "latest") return;
+    if (selection.kind !== "latest" || simulation) return;
     const controller = new AbortController();
     let timer: number;
     async function refresh() {
@@ -217,7 +313,7 @@ export function InspectionPanel({
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [selection.kind]);
+  }, [selection.kind, simulation]);
 
   useEffect(() => {
     if (!selectedId) return;
@@ -239,7 +335,8 @@ export function InspectionPanel({
 
   const archiveResult =
     selectedId && archive?.id === selectedId ? archive : undefined;
-  const saved = selection.kind === "latest" ? latest : archiveResult?.session;
+  const showLiveLatest = selection.kind === "latest" && !simulation;
+  const saved = showLiveLatest ? latest : archiveResult?.session;
   const operation = selection.kind === "operation";
   const requestedCycle = operation ? selection.cycleId : undefined;
   const operationFrame =
@@ -255,15 +352,8 @@ export function InspectionPanel({
   const savedShot = saved?.captures.at(-1);
   const archivedShot = selection.kind === "saved" ? savedShot : undefined;
   const archivedRows = measurements(archivedShot, true);
-  const showLatestCard = selection.kind === "latest" && Boolean(saved && savedShot);
+  const showLatestCard = showLiveLatest && Boolean(saved && savedShot);
   const plcBound = Boolean(saved?.captures.some(shot => shot.bindingSource === "plc"));
-  const options = records ?? [];
-  const missingOption =
-    selection.kind === "saved" &&
-    !options.some((record) => record.id === selectedId)
-      ? selection.record
-      : undefined;
-  const historical = missingOption ? [missingOption, ...options] : options;
   const missing = saved
     ? "该次采图缺失"
     : archiveResult?.error
@@ -271,61 +361,22 @@ export function InspectionPanel({
       : (selectedId ? !archiveResult : latest === undefined && !latestError)
         ? "正在读取采图…"
         : "暂无采图";
+  const historicalCycleId = selection.kind === "history" ? selection.cycleId : undefined;
 
   return (
     <div className="inspection">
-      <Select
-        value={selectedId ?? selection.kind}
-        onOpenChange={(open) => {
-          if (open) setListAttempt((value) => value + 1);
-        }}
-        onValueChange={(value) => {
-          if (value === "latest") onSelect({ kind: "latest" });
-          else {
-            const record = historical.find((item) => item.id === value);
-            if (record) {
-              setArchive(undefined);
-              onSelect({ kind: "saved", record });
-            }
-          }
-        }}
-      >
-        <SelectTrigger
-          aria-label="作业记录"
-          className="inspection-record-select"
-        >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent
-          position="popper"
-          align="start"
-          className="inspection-record-options"
-        >
-          <SelectItem value="latest">最新采集</SelectItem>
-          {operation && (
-            <SelectItem value="operation">
-              {requestedCycle ? `${requestedCycle} · 作业证据` : "当前作业证据"}
-            </SelectItem>
-          )}
-          <SelectSeparator />
-          {historical.length ? (
-            historical.map((record) => (
-              <SelectItem key={record.id} value={record.id}>
-                {labelFor(record)}
-              </SelectItem>
-            ))
-          ) : (
-            <SelectItem value="empty" disabled>
-              {listError
-                ? "无法读取历史作业"
-                : records
-                  ? "暂无历史采集记录"
-                  : "读取历史作业…"}
-            </SelectItem>
-          )}
-        </SelectContent>
-      </Select>
-      {selection.kind === "latest" && latestError && (
+      <InspectionRecordPicker selection={selection} records={records} recordsError={listError}
+        onOpen={() => setListAttempt(value => value + 1)}
+        onSelect={value => {
+          if (value.kind === "saved" && value.record.id !== selectedId) setArchive(undefined);
+          onSelect(value);
+        }} />
+      {historicalCycleId && <ArchivedOperationInspection key={historicalCycleId} cycleId={historicalCycleId} onReplay={onReplay} />}
+      {selection.kind === "latest" && simulation && (
+        simulatedInspection ? <SimulatedInspection key={simulatedInspection.id} event={simulatedInspection} />
+          : <p className="inspection-connection" role="status">等待仿真质检</p>
+      )}
+      {showLiveLatest && latestError && (
         <p className="inspection-connection" role="status">
           最新质检记录暂不可用
         </p>
@@ -347,6 +398,7 @@ export function InspectionPanel({
         captureVersion.current++;
         setLatest(session);
         setLatestError(false);
+        if (simulation) setListAttempt(value => value + 1);
       }} />}
       {showLatestCard && saved && savedShot && (
         <article className="inspection-record-card" aria-label="最近一次质检记录">
@@ -363,13 +415,20 @@ export function InspectionPanel({
             </div>
           </header>
           <dl className="inspection-record-meta">
-            <div className="inspection-record-meta-row">
+            {savedShot.evidenceSource === "preset" && <div className="inspection-record-meta-row">
+              <dt>照片来源</dt>
+              <dd>{savedShot.status.toUpperCase()} 预设照片</dd>
+            </div>}
+            {savedShot.judgmentSource === "operator" ? <div className="inspection-record-meta-row">
+              <dt>判定方式</dt>
+              <dd>人工质检</dd>
+            </div> : <div className="inspection-record-meta-row">
               <dt>检测配方</dt>
               <dd className="inspection-record-recipe">
                 <span className="inspection-recipe-name">{saved.recipe.name}</span>
                 <span className="inspection-version-tag ef-field">v{saved.recipe.revision}</span>
               </dd>
-            </div>
+            </div>}
             <div className="inspection-record-meta-row">
               <dt>采图时间</dt>
               <dd className="ef-field">
@@ -425,6 +484,7 @@ export function InspectionPanel({
         rows={archivedRows}
         reason={archivedShot?.reason}
         missing={missing}
+        preview
         evidence={archivedShot && <>
           <time dateTime={archivedShot.capturedAt}>{time(archivedShot.capturedAt)}</time>
           <ResultBadge result={statusTone(archivedShot)} label={status(archivedShot)} />

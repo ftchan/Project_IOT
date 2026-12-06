@@ -1,0 +1,157 @@
+import asyncio
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import cv2
+import numpy as np
+from fastapi import HTTPException
+from starlette.requests import Request
+
+from server.vision import CAPACITOR_REFERENCE, evaluate, image_from_bytes, longest_gap, recipe
+from server.vision_api import (database, evidence, preset_photo_evidence, read_presets, read_session,
+                               restore_builtin_reference, save_camera_capture, save_photo_inspection, upload_reference_photo)
+from server.vision_comparison import compare, compare_photo
+from server.vision_profiles import capacitor_recipe
+
+
+def encode(image):
+    return cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 96])[1].tobytes()
+
+
+class CapacitorVisionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.data = CAPACITOR_REFERENCE.read_bytes()
+        cls.image = image_from_bytes(cls.data)
+        cls.config = capacitor_recipe()
+        cls.paths = [np.rint(target["pathPx"]).astype(np.int32) for target in cls.config["targets"]]
+
+    def coated(self, *, green_gap=False, green_width=12, spill=False, residue=False):
+        image = self.image.copy()
+        blue, green = self.paths
+        red = (25, 31, 218)
+        cv2.polylines(image, [blue], False, red, 12)
+        pieces = [green[:8], green[13:]] if green_gap else [green]
+        cv2.polylines(image, pieces, False, red, green_width)
+        if spill:
+            cv2.circle(image, tuple(green[10] + [0, 17]), 15, red, -1)
+        if residue:
+            cv2.circle(image, (810, 727), 12, red, -1)
+        return image
+
+    def test_reference_and_transformed_capture_follow_the_board(self):
+        matrix = cv2.getRotationMatrix2D((960, 540), 4, .90)
+        matrix[:, 2] += (37, -18)
+        photo = cv2.warpAffine(self.coated(), matrix, self.image.shape[1::-1])
+        result = evaluate(encode(photo), 2, recipe()).result
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual([region["status"] for region in result["regions"]], ["ok", "ok"])
+        expected_board = cv2.transform(np.float32([self.config["boardCornersPx"]]), matrix)[0]
+        np.testing.assert_allclose(result["pose"]["boardCornersPx"], expected_board, atol=4)
+        for region, target in zip(self.config["targets"], result["pose"]["targetPaths"]):
+            expected_path = cv2.transform(np.float32([region["pathPx"]]), matrix)[0]
+            np.testing.assert_allclose(target["pathPx"], expected_path, atol=4)
+
+    def test_regional_defects_and_board_residue(self):
+        for kwargs, key in [
+            ({"green_gap": True}, "gap"),
+            ({"green_width": 30}, "thick"),
+            ({"spill": True}, "spill"),
+            ({"residue": True}, "residue"),
+        ]:
+            with self.subTest(key=key):
+                result = evaluate(encode(self.coated(**kwargs)), 2, self.config).result
+                self.assertEqual(result["status"], "ng")
+                blue, green = result["regions"]
+                self.assertEqual(blue["status"], "ok")
+                if key == "residue":
+                    self.assertEqual(green["status"], "ok")
+                    checks = result["checks"]
+                else:
+                    self.assertEqual(green["status"], "ng")
+                    checks = green["checks"]
+                self.assertEqual(next(c["state"] for c in checks if c["key"] == key), "fail")
+
+    def test_uncoated_and_obscured_capacitors_cannot_pass(self):
+        dry = evaluate(self.data, 2, recipe()).result
+        self.assertEqual(dry["status"], "ng")
+        self.assertEqual([r["glue"]["coveragePct"] for r in dry["regions"]], [0.0, 0.0])
+        self.assertEqual(dry["glue"]["residueAreaPx2"], 0)
+        covered = self.coated()
+        cv2.rectangle(covered, (1215, 453), (1290, 525), (82, 82, 82), -1)
+        result = evaluate(encode(covered), 2, self.config).result
+        self.assertEqual(result["status"], "ng")
+        self.assertIsNone(result["glue"])
+
+    def test_open_arc_does_not_merge_uncoated_ends(self):
+        covered = np.array([False, False, True, True, True, False, False, False])
+        self.assertEqual(longest_gap(covered, closed=False)[0], 3)
+        self.assertEqual(longest_gap(covered, closed=True)[0], 5)
+
+    def test_single_upload_and_camera_archive_use_the_detected_recipe(self):
+        with TemporaryDirectory() as directory, patch.dict("os.environ", {
+            "IOT_VISION_DB": str(Path(directory) / "vision.sqlite3"),
+        }):
+            after = encode(self.coated())
+            uploaded = save_photo_inspection(after, "files", "CAP-TEST")
+            self.assertEqual(uploaded["recipe"]["id"], self.config["id"])
+            self.assertEqual(read_session(uploaded["id"]), uploaded)
+            shot, = uploaded["captures"]
+            self.assertEqual(shot["status"], "ok")
+            self.assertTrue(shot["located"])
+            self.assertEqual(len(shot["pose"]["boardVisibleEdgesPx"]), 2)
+            self.assertEqual(len(shot["pose"]["targetPaths"]), 2)
+            self.assertNotEqual(evidence(uploaded["id"], shot["sequence"], "overlay").body, after)
+            camera = save_camera_capture(after)
+            self.assertEqual(camera["recipe"]["id"], self.config["id"])
+            self.assertEqual(camera["captures"][0]["regions"], shot["regions"])
+            comparison = compare_photo(after, "minSaturation", 110)
+            self.assertEqual(comparison["trials"][0]["regions"], camera["captures"][0]["regions"])
+
+    def test_custom_reference_replaces_registration_and_pins_historical_comparison(self):
+        def request(data=b""):
+            async def receive():
+                return {"type": "http.request", "body": data}
+
+            return Request({"type": "http", "headers": [(b"content-type", b"image/jpeg"), (b"host", b"localhost")],
+                            "client": ("127.0.0.1", 41000)}, receive)
+
+        matrix = cv2.getRotationMatrix2D((960, 540), -5, .91)
+        matrix[:, 2] += (-24, 16)
+        reference = encode(cv2.warpAffine(self.image, matrix, self.image.shape[1::-1]))
+        with TemporaryDirectory() as directory, patch.dict("os.environ", {
+            "IOT_VISION_DB": str(Path(directory) / "vision.sqlite3"),
+        }):
+            builtin = read_presets(request())["reference"]
+            self.assertFalse(builtin["custom"])
+            settings = asyncio.run(upload_reference_photo(request(reference)))
+            self.assertFalse(settings["enabled"])
+            self.assertTrue(settings["reference"]["custom"])
+            self.assertTrue(settings["reference"]["glueLocated"])
+            reference_id = settings["reference"]["imageUrl"].split("?v=")[1]
+            self.assertEqual(read_presets(request()), settings)
+            self.assertEqual(preset_photo_evidence(request(), "reference", "image", reference_id).body, reference)
+
+            blank = encode(np.zeros_like(self.image))
+            with self.assertRaises(HTTPException) as rejected:
+                asyncio.run(upload_reference_photo(request(blank)))
+            self.assertEqual(rejected.exception.status_code, 422)
+            self.assertEqual(read_presets(request()), settings)
+
+            after = encode(self.coated())
+            session = save_camera_capture(after)
+            self.assertEqual(session["captures"][0]["status"], "ok")
+            with database() as db:
+                stored_recipe = db.execute("SELECT recipe FROM sessions WHERE id = ?", (session["id"],)).fetchone()[0]
+            self.assertEqual(json.loads(stored_recipe)["referenceId"], reference_id)
+            self.assertEqual(restore_builtin_reference(request())["reference"], builtin)
+            comparison = asyncio.run(compare(request(), "minSaturation", 110, "record", session["id"]))
+            self.assertEqual(comparison["recipe"]["referenceId"], reference_id)
+            self.assertEqual(comparison["trials"][0]["regions"], session["captures"][0]["regions"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,363 @@
+{
+  "screens": {
+    "main": "主画面",
+    "auto": "自动画面",
+    "manual": "手动画面",
+    "axes": "步进画面",
+    "path": "路径画面"
+  },
+  "tags": [
+    {
+      "address": "VW10",
+      "kind": "word"
+    },
+    {
+      "address": "VW0",
+      "kind": "word"
+    },
+    {
+      "address": "VD900",
+      "kind": "real"
+    },
+    {
+      "address": "VD908",
+      "kind": "real"
+    },
+    {
+      "address": "VD904",
+      "kind": "real"
+    },
+    {
+      "address": "VB701",
+      "kind": "byte"
+    },
+    {
+      "address": "M4.7",
+      "kind": "bit"
+    },
+    {
+      "address": "V800.0",
+      "kind": "bit"
+    },
+    {
+      "address": "VD912",
+      "kind": "real"
+    },
+    {
+      "address": "V1600.5",
+      "kind": "bit"
+    },
+    {
+      "address": "VD602",
+      "kind": "real"
+    },
+    {
+      "address": "VB801",
+      "kind": "byte"
+    },
+    {
+      "address": "VD3520",
+      "kind": "real"
+    },
+    {
+      "address": "V1600.0",
+      "kind": "bit"
+    },
+    {
+      "address": "Q1.5",
+      "kind": "bit"
+    },
+    {
+      "address": "V600.1",
+      "kind": "bit"
+    },
+    {
+      "address": "V700.0",
+      "kind": "bit"
+    },
+    {
+      "address": "V1601.3",
+      "kind": "bit"
+    },
+    {
+      "address": "V610.0",
+      "kind": "bit"
+    },
+    {
+      "address": "V600.0",
+      "kind": "bit"
+    },
+    {
+      "address": "M8.2",
+      "kind": "bit"
+    },
+    {
+      "address": "V1600.3",
+      "kind": "bit"
+    },
+    {
+      "address": "V4008.1",
+      "kind": "bit"
+    },
+    {
+      "address": "V4108.1",
+      "kind": "bit"
+    },
+    {
+      "address": "V1601.7",
+      "kind": "bit"
+    },
+    {
+      "address": "VD916",
+      "kind": "real"
+    },
+    {
+      "address": "V800.1",
+      "kind": "bit"
+    },
+    {
+      "address": "Q8.6",
+      "kind": "bit"
+    },
+    {
+      "address": "VB928",
+      "kind": "byte"
+    },
+    {
+      "address": "VD4310",
+      "kind": "real"
+    },
+    {
+      "address": "VD3516",
+      "kind": "real"
+    },
+    {
+      "address": "VD3504",
+      "kind": "real"
+    },
+    {
+      "address": "M4.4",
+      "kind": "bit"
+    },
+    {
+      "address": "VD4104",
+      "kind": "real"
+    },
+    {
+      "address": "Q8.4",
+      "kind": "bit"
+    },
+    {
+      "address": "V810.1",
+      "kind": "bit"
+    },
+    {
+      "address": "M4.5",
+      "kind": "bit"
+    },
+    {
+      "address": "M4.1",
+      "kind": "bit"
+    },
+    {
+      "address": "Q8.7",
+      "kind": "bit"
+    },
+    {
+      "address": "V600.3",
+      "kind": "bit"
+    },
+    {
+      "address": "VD702",
+      "kind": "real"
+    },
+    {
+      "address": "V810.0",
+      "kind": "bit"
+    },
+    {
+      "address": "VD4210",
+      "kind": "real"
+    },
+    {
+      "address": "V700.3",
+      "kind": "bit"
+    },
+    {
+      "address": "V1600.1",
+      "kind": "bit"
+    },
+    {
+      "address": "V800.3",
+      "kind": "bit"
+    },
+    {
+      "address": "M4.0",
+      "kind": "bit"
+    },
+    {
+      "address": "VD3500",
+      "kind": "real"
+    },
+    {
+      "address": "VD4100",
+      "kind": "real"
+    },
+    {
+      "address": "V710.0",
+      "kind": "bit"
+    },
+    {
+      "address": "V700.2",
+      "kind": "bit"
+    },
+    {
+      "address": "M8.4",
+      "kind": "bit"
+    },
+    {
+      "address": "V4009.0",
+      "kind": "bit"
+    },
+    {
+      "address": "V710.1",
+      "kind": "bit"
+    },
+    {
+      "address": "V600.2",
+      "kind": "bit"
+    },
+    {
+      "address": "M8.3",
+      "kind": "bit"
+    },
+    {
+      "address": "V4108.0",
+      "kind": "bit"
+    },
+    {
+      "address": "M8.5",
+      "kind": "bit"
+    },
+    {
+      "address": "M8.0",
+      "kind": "bit"
+    },
+    {
+      "address": "M8.1",
+      "kind": "bit"
+    },
+    {
+      "address": "VD706",
+      "kind": "real"
+    },
+    {
+      "address": "V4008.0",
+      "kind": "bit"
+    },
+    {
+      "address": "V1601.2",
+      "kind": "bit"
+    },
+    {
+      "address": "V1601.4",
+      "kind": "bit"
+    },
+    {
+      "address": "V1601.5",
+      "kind": "bit"
+    },
+    {
+      "address": "V700.1",
+      "kind": "bit"
+    },
+    {
+      "address": "V600.4",
+      "kind": "bit"
+    },
+    {
+      "address": "V800.2",
+      "kind": "bit"
+    },
+    {
+      "address": "V1601.6",
+      "kind": "bit"
+    },
+    {
+      "address": "V1601.1",
+      "kind": "bit"
+    },
+    {
+      "address": "V1601.0",
+      "kind": "bit"
+    },
+    {
+      "address": "V1600.4",
+      "kind": "bit"
+    },
+    {
+      "address": "M4.6",
+      "kind": "bit"
+    },
+    {
+      "address": "V4109.0",
+      "kind": "bit"
+    },
+    {
+      "address": "M4.3",
+      "kind": "bit"
+    },
+    {
+      "address": "VD920",
+      "kind": "real"
+    },
+    {
+      "address": "VD802",
+      "kind": "real"
+    },
+    {
+      "address": "VB4010",
+      "kind": "byte"
+    },
+    {
+      "address": "VD4000",
+      "kind": "real"
+    },
+    {
+      "address": "V1600.2",
+      "kind": "bit"
+    },
+    {
+      "address": "VD4004",
+      "kind": "real"
+    },
+    {
+      "address": "VD924",
+      "kind": "real"
+    },
+    {
+      "address": "VB4110",
+      "kind": "byte"
+    },
+    {
+      "address": "VD606",
+      "kind": "real"
+    },
+    {
+      "address": "VD3508",
+      "kind": "real"
+    },
+    {
+      "address": "VD3512",
+      "kind": "real"
+    },
+    {
+      "address": "M4.2",
+      "kind": "bit"
+    },
+    {
+      "address": "VD806",
+      "kind": "real"
+    }
+  ]
+}

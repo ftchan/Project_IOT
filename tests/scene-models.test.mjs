@@ -352,8 +352,9 @@ test("OK boards use two box slots and the NG board stays in the waste tray durin
     function draw(kind, progress, runId = 1, verdict = "ok") {
       const index = kind === "abb_route_after_inspection" ? verdict === "ng" ? reject : accept
         : program.steps.findIndex(step => step.kind === kind);
-      const elapsed = program.steps.slice(0, index).reduce((total, step) => total + step.duration, 0) +
-        program.steps[index].duration * progress;
+      const duration = program.steps[index].duration;
+      const timeInStep = kind === "abb_route_after_inspection" ? 1.2 + (duration - 1.2) * progress : duration * progress;
+      const elapsed = program.steps.slice(0, index).reduce((total, step) => total + step.duration, 0) + timeInStep;
       return runner.apply(scene, program, {
         mode: "debug", state: "paused", runId, loop: false, speed: 1, elapsed,
         visionDecisions: { [reject]: "ng", [accept]: "ok" },
@@ -396,6 +397,7 @@ test("OK boards use two box slots and the NG board stays in the waste tray durin
     assert.equal(parkedBoards().length, 1);
     draw("automatic_ready", .7, 2);
     assert.equal(pcb.group.visible, true);
+    assert.ok(pcb.group.position.equals(motion.pickup));
     assert.equal(parkedBoards().length, 1);
     draw("gantry_place_finished", 1, 2);
     assert.deepEqual(parkedBoards().map(item => item.position.toArray()), [first.position.toArray(), second.position.toArray()]);
@@ -455,10 +457,12 @@ test("OK boards use two box slots and the NG board stays in the waste tray durin
       assert.equal(rejected.visible, true);
       assert.equal(pcb.group.visible, true);
     };
-    drawNext(.4);
-    assert.equal(sensor.visible, false);
+    drawNext(.01);
+    assert.equal(sensor.visible, true);
+    assert.ok(pcb.group.position.equals(motion.pickup));
     drawNext(.95);
     assert.equal(sensor.visible, true);
+    assert.ok(pcb.group.position.equals(motion.pickup));
     drawNext(1 + program.steps[next + 1].duration * .3 / program.steps[next].duration);
     assert.equal(sensor.visible, false);
 
@@ -489,7 +493,7 @@ test("OK boards use two box slots and the NG board stays in the waste tray durin
     assert.ok(Math.abs(turnEnd.joints[3] - turnStart.joints[3]) > 25, "wrist visibly turns above the tray");
     const above = pcb.group.position.y;
     const lowering = draw("abb_route_after_inspection", .59, 6, "ng");
-    assert.ok(lowering.activeSignals.includes("Q12.5 / DI10_5 夹爪释放指令"));
+    assert.ok(lowering.activeSignals.includes("DO10_4=0 夹爪张开"));
     assert.ok(above - pcb.group.position.y > .12);
     assert.ok(pcb.group.position.distanceTo(scene.waste.position) < .001);
     assert.ok(pcb.group.quaternion.angleTo(scene.waste.rotation) < .015, "the PCB is already aligned before the jaws release it");

@@ -1,6 +1,6 @@
 import robotPoints from "../../shared/robot-io-map.json";
 import memoryPoints from "../../shared/plc-memory-map.json";
-import { CONVEYOR_ARRIVAL } from "../sim/conveyorFeedback";
+import { DEFAULT_WORK_PLAN } from "../scene/document";
 import { PROCESS } from "../sim/types";
 import { WORKCELL_BINDINGS, WORKCELL_POINTS, workcellPointByAddress } from "../sim/workcellIo";
 
@@ -71,9 +71,7 @@ function automaticOptions(pattern: RegExp): [string, string][] {
 
 export const PLC_INPUT_OPTIONS = automaticOptions(/^[IMV]\d+\.[0-7]$/);
 
-export const PLC_PLAN_INPUT_OPTIONS: [string, string][] = PLC_MEMORY_MAP
-  .filter(entry => (entry.area === "I" || entry.area === "M") && PLC_BIT_PATTERN.test(entry.address))
-  .map(entry => [shortLabel(entry), entry.address]);
+export const PLC_PLAN_INPUT_OPTIONS = [...PLC_INPUT_OPTIONS, ["DO10_4 机器人夹爪", "DO10_4"] as [string, string]];
 
 export const PLC_OUTPUT_OPTIONS = automaticOptions(/^[QMV]\d+\.[0-7]$/);
 
@@ -81,21 +79,11 @@ export const PLC_I_ONLY_OPTIONS = automaticOptions(/^I\d+\.[0-7]$/);
 
 export const PLC_Q_ONLY_OPTIONS = automaticOptions(/^Q\d+\.[0-7]$/);
 
-export const ROBOT_DI_OPTIONS: [string, string][] = ROBOT_IO_MAP
-  .filter(entry => entry.area === "DI")
-  .map(entry => [shortLabel(entry), entry.address]);
-
 export const ROBOT_DO_OPTIONS: [string, string][] = ROBOT_IO_MAP
-  .filter(entry => entry.area === "DO")
+  .filter(entry => entry.area === "DO" && workcellPointByAddress.has(entry.address))
   .map(entry => [shortLabel(entry), entry.address]);
 
-export const REAL_WORK_PLAN = [
-  { stage: "infeed", input: CONVEYOR_ARRIVAL.infeed, output: "Q8.6" },
-  { stage: "dispense", input: "I1.3", output: "DO10_3" },
-  { stage: "inspect", input: "M10.7", output: "Q1.5" },
-  { stage: "cure", input: "I3.6", output: "Q8.4" },
-  { stage: "gantry", input: CONVEYOR_ARRIVAL.uv, output: "Q1.7" },
-] as const;
+export const REAL_WORK_PLAN = DEFAULT_WORK_PLAN;
 
 const actionIds = new Set(PROCESS.ioActions.map(action => action.id));
 export const REAL_IO_POINT_PRESETS = Object.entries(WORKCELL_BINDINGS).flatMap(([action, binding]) => {

@@ -3,6 +3,7 @@
 from collections import defaultdict
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
+from heapq import nsmallest
 import json
 import time
 from typing import Annotated, Literal
@@ -15,6 +16,7 @@ from .operation import PROCESS, production_run_header, sample_timeout, stages
 from .operation_archive import utc_stamp
 from .operation_queries import StageEdge, record_stage_edge
 from .trace_workspace import delete_history_rows, trace_exclusions, valid_cycle_id
+from .vision import inspection_status
 from .vision_api import BASE as VISION_BASE, database as vision_database
 from .vision_profiles import recipe_digest
 
@@ -64,7 +66,7 @@ def record_feedback(archive, event, *, commit_guard=nullcontext):
                 INSERT INTO routing_events(source, event_id, cycle_id, inspection_id, phase,
                                           destination, observed_at, verdict, received_ms)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (*values, result["status"], round(time.time() * 1000)))
+            """, (*values, inspection_status(result["status"]), round(time.time() * 1000)))
             db.commit()
 
 
@@ -91,7 +93,8 @@ def inspections(ids, capture_rules=None):
                 "cycleId": row["workpiece"], "sessionId": row["id"], "captureSeq": row["sequence"],
                 "at": result.get("cycleElapsed"), "capturedAt": row["recorded"], "source": row["source"],
                 "bindingSource": result.get("bindingSource", "manual"),
-                "result": result.get("status") if result.get("status") in ("ok", "ng") else "review",
+                **({"evidenceSource": result["evidenceSource"]} if "evidenceSource" in result else {}),
+                "result": inspection_status(result.get("status", "ng")),
                 "image": prefix + "/image", "overlay": prefix + "/overlay?combined=true",
                 "reason": result.get("reason", ""), "checks": result.get("checks", []),
                 "glue": result.get("glue"), "measurements": {},
@@ -110,7 +113,7 @@ def routing_rows(db, ids):
     """, ids):
         grouped[row["cycle_id"]].append({
             "eventId": row["event_id"], "source": row["source"], "inspectionId": row["inspection_id"],
-            "verdict": row["verdict"], "phase": row["phase"], "destination": row["destination"],
+            "verdict": inspection_status(row["verdict"]), "phase": row["phase"], "destination": row["destination"],
             "observedAt": row["observed_at"], "receivedAt": utc_stamp(row["received_ms"]),
         })
     return grouped
@@ -155,42 +158,52 @@ def cycle_summary(cycle_id, duration, shots, receipts, end=None):
     return summary
 
 
-def cycle_list(archive, limit, cycle_id=None):
+def cycle_candidates(db, limit, cycle_id=None, search=""):
     condition = "WHERE cycle_id NOT IN (SELECT cycle_id FROM trace_excluded_cycles)"
+    args = []
     if cycle_id is not None:
         condition += " AND cycle_id = ?"
-    args = [cycle_id] if cycle_id is not None else []
+        args.append(cycle_id)
+    if search:
+        condition += " AND instr(lower(cycle_id), lower(?)) > 0"
+        args.append(search)
+    excluded = trace_exclusions(db)
+    capture_rules = {key: json.loads(keys) for key, keys in db.execute("SELECT * FROM shared_trace_captures")}
+    rows = db.execute(f"""
+        SELECT cycle_id, MAX(duration) AS duration, MAX(stamp) AS stamp FROM (
+            SELECT * FROM (SELECT cycle_id, elapsed AS duration, observed_ms AS stamp
+            FROM operation_cycle_rollup {condition} ORDER BY observed_ms DESC, cycle_id LIMIT ?)
+            UNION ALL
+            SELECT cycle_id, 0 AS duration, MAX(received_ms) AS stamp FROM routing_events
+            {condition} GROUP BY cycle_id
+            UNION ALL
+            SELECT cycle_id, MAX(elapsed), MAX(observed_ms) FROM stage_edges {condition} GROUP BY cycle_id
+        ) GROUP BY cycle_id ORDER BY stamp DESC, cycle_id LIMIT ?
+    """, (*args, limit, *args, *args, limit))
+    recent = {row["cycle_id"]: (row["stamp"], row["duration"]) for row in rows}
+    with vision_database() as vision:
+        photo_rows = vision.execute(f"""
+            SELECT s.workpiece, MAX(c.recorded) AS last_shot,
+                   MAX(json_extract(c.result, '$.cycleElapsed')) AS elapsed
+            FROM sessions s JOIN captures c ON c.session_id = s.id
+            WHERE s.source IN ('camera','files') AND s.workpiece != s.id
+            AND COALESCE(json_extract(c.result,'$.bindingSource'),'manual') != 'standalone'
+            AND s.workpiece NOT IN (SELECT value FROM json_each(?))
+            {SHARED_CAPTURE_FILTER}
+            {'AND s.workpiece = ?' if cycle_id is not None else ''}
+            {'AND instr(lower(s.workpiece), lower(?)) > 0' if search else ''}
+            GROUP BY s.workpiece ORDER BY last_shot DESC, s.workpiece LIMIT ?
+        """, (json.dumps(list(excluded)), json.dumps(capture_rules), *args, limit))
+        for row in photo_rows:
+            prior_stamp, duration = recent.get(row["workpiece"], (0, 0))
+            stamp = round(datetime.fromisoformat(row["last_shot"].replace("Z", "+00:00")).timestamp() * 1000)
+            recent[row["workpiece"]] = max(stamp, prior_stamp), max(duration, row["elapsed"] or 0)
+    return recent, capture_rules
+
+
+def cycle_list(archive, limit, cycle_id=None):
     with archive.database() as db:
-        excluded = trace_exclusions(db)
-        capture_rules = {key: json.loads(keys) for key, keys in db.execute("SELECT * FROM shared_trace_captures")}
-        rows = db.execute(f"""
-            SELECT cycle_id, MAX(duration) AS duration, MAX(stamp) AS stamp FROM (
-                SELECT * FROM (SELECT cycle_id, elapsed AS duration, observed_ms AS stamp
-                FROM operation_cycle_rollup {condition} ORDER BY observed_ms DESC, cycle_id LIMIT ?)
-                UNION ALL
-                SELECT cycle_id, 0 AS duration, MAX(received_ms) AS stamp FROM routing_events
-                {condition} GROUP BY cycle_id
-                UNION ALL
-                SELECT cycle_id, MAX(elapsed), MAX(observed_ms) FROM stage_edges {condition} GROUP BY cycle_id
-            ) GROUP BY cycle_id ORDER BY stamp DESC, cycle_id LIMIT ?
-        """, (*args, limit, *args, *args, limit)).fetchall()
-        recent = {row["cycle_id"]: (row["stamp"], row["duration"]) for row in rows}
-        with vision_database() as vision:
-            photo_rows = vision.execute(f"""
-                SELECT s.workpiece, MAX(c.recorded) AS last_shot,
-                       MAX(json_extract(c.result, '$.cycleElapsed')) AS elapsed
-                FROM sessions s JOIN captures c ON c.session_id = s.id
-                WHERE s.source IN ('camera','files') AND s.workpiece != s.id
-                AND COALESCE(json_extract(c.result,'$.bindingSource'),'manual') != 'standalone'
-                AND s.workpiece NOT IN (SELECT value FROM json_each(?))
-                {SHARED_CAPTURE_FILTER}
-                {'AND s.workpiece = ?' if cycle_id is not None else ''}
-                GROUP BY s.workpiece ORDER BY last_shot DESC, s.workpiece LIMIT ?
-            """, (json.dumps(list(excluded)), json.dumps(capture_rules), *args, limit))
-            for row in photo_rows:
-                prior_stamp, duration = recent.get(row["workpiece"], (0, 0))
-                stamp = round(datetime.fromisoformat(row["last_shot"].replace("Z", "+00:00")).timestamp() * 1000)
-                recent[row["workpiece"]] = max(stamp, prior_stamp), max(duration, row["elapsed"] or 0)
+        recent, capture_rules = cycle_candidates(db, limit, cycle_id)
         ids = sorted(recent, key=lambda key: (-recent[key][0], key))[:limit]
         if not ids:
             return []
@@ -198,6 +211,29 @@ def cycle_list(archive, limit, cycle_id=None):
         ends = cycle_ends(db, ids)
     shots = inspections(ids, capture_rules)
     return [cycle_summary(i, recent[i][1], shots[i], routes[i], ends.get(i)) for i in ids]
+
+
+def cycle_record_page(archive, limit, search="", cursor=None):
+    after = None
+    if cursor is not None:
+        stamp, _, cycle_id = cursor.partition(":")
+        try:
+            after = (-int(stamp), cycle_id)
+        except ValueError:
+            raise HTTPException(422, "作业列表游标无效") from None
+        if not cycle_id:
+            raise HTTPException(422, "作业列表游标无效")
+    with archive.database() as db:
+        # Merge all matching sources before applying the cursor, so a photo can
+        # move a cycle ahead of its operation timestamps without duplicating it.
+        candidates, _ = cycle_candidates(db, -1, search=search.strip())
+    keys = ((-stamp, cycle_id) for cycle_id, (stamp, _) in candidates.items())
+    page = nsmallest(limit + 1, (key for key in keys if after is None or key > after))
+    next_cursor = None
+    if len(page) > limit:
+        stamp, cycle_id = page[limit - 1]
+        next_cursor = f"{-stamp}:{cycle_id}"
+    return {"cycleIds": [cycle_id for _, cycle_id in page[:limit]], "nextCursor": next_cursor}
 
 
 def replay_observations(rows, include_frames):
@@ -354,11 +390,7 @@ def history_router(archive, workcell, shared_traces=None):
 
     def active_cycles():
         status = workcell.status() if workcell is not None else {}
-        active = {status["liveCycleId"]} if status.get("liveCycleId") else set()
-        job = status.get("monitorJob")
-        if job and job.get("running"):
-            active.add(job["cycleId"])
-        return active
+        return {status["liveCycleId"]} if status.get("liveCycleId") else set()
 
     def sync(cycle_id=None):
         if shared_traces is not None:
@@ -399,6 +431,13 @@ def history_router(archive, workcell, shared_traces=None):
     def cycles(limit: int = Query(100, ge=1, le=200), cycleId: str | None = None):
         sync(cycleId)
         return {"cycles": cycle_list(archive, limit, cycleId)}
+
+    @router.get("/cycle-records")
+    def cycle_records(limit: Annotated[int, Query(ge=1, le=100)] = 25,
+                      search: Annotated[str, Query(max_length=80)] = "",
+                      cursor: Annotated[str | None, Query(max_length=512)] = None):
+        sync()
+        return cycle_record_page(archive, limit, search, cursor)
 
     @router.get("/trace/{cycle_id:path}")
     def trace(cycle_id: str, stage: str | None = None):

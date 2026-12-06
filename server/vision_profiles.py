@@ -1,4 +1,4 @@
-"""Select a fixed U6 recipe for the running workstation."""
+"""Load the board recipes and pin site limits for the running workstation."""
 from functools import lru_cache
 import hashlib
 import json
@@ -9,6 +9,7 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
 BUILTIN = Path(__file__).with_name("vision_recipe.json")
+CAPACITORS = Path(__file__).with_name("vision_capacitors_recipe.json")
 Byte = Annotated[int, Field(ge=0, le=255)]
 Pixels = Annotated[FiniteFloat, Field(ge=0)]
 Percentage = Annotated[FiniteFloat, Field(ge=0, le=100)]
@@ -22,7 +23,7 @@ class QualityLimits(BaseModel):
 
 
 class U6Settings(BaseModel):
-    """Tunable segmentation and acceptance limits for the existing board geometry."""
+    """Tunable segmentation and acceptance limits for a board recipe."""
     model_config = ConfigDict(extra="forbid", strict=True)
     minSaturation: Byte
     minRedDifference: Byte
@@ -50,9 +51,12 @@ class FieldProfile(BaseModel):
 
 
 @lru_cache(maxsize=8)
-def encoded_recipe(path):
+def encoded_recipe(path, geometry=BUILTIN):
     # Pin both geometry and site limits for the lifetime of this process.
     config = json.loads(BUILTIN.read_text(encoding="utf-8"))
+    if geometry != BUILTIN:
+        config.update(json.loads(geometry.read_text(encoding="utf-8")))
+        del config["referenceCorners"], config["outline"]
     if path:
         profile = FieldProfile.model_validate_json(Path(path).read_text(encoding="utf-8"))
         config.update(id=profile.id, name=profile.name, revision=profile.revision)
@@ -62,6 +66,10 @@ def encoded_recipe(path):
 
 def recipe():
     return json.loads(encoded_recipe(os.environ.get("IOT_U6_PROFILE", "")))
+
+
+def capacitor_recipe():
+    return json.loads(encoded_recipe(os.environ.get("IOT_CAPACITORS_PROFILE", ""), CAPACITORS))
 
 
 def recipe_digest(config):

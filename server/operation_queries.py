@@ -12,6 +12,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat, m
 from .local_access import require_local
 from .operation import PROCESS, normalize_address
 from .operation_archive import utc_stamp
+from .vision import inspection_status
 from .vision_api import database as vision_database
 
 Stage = Literal["infeed", "dispense", "inspect", "cure", "gantry"]
@@ -188,6 +189,8 @@ def quality_rows(query):
     data = []
     for row in rows:
         result = json.loads(row["result"])
+        if "status" in result:
+            result["status"] = inspection_status(result["status"])
         config = json.loads(row["recipe"])
         data.append({"inspectionId": row["id"], "workpiece": row["workpiece"], "source": row["source"],
                      "recipe": {key: config.get(key) for key in ("id", "revision", "name")},
@@ -196,7 +199,7 @@ def quality_rows(query):
     return data
 
 
-def read_operation(archive, workcell, resource, scope):
+def read_operation(archive, workcell, resource, scope, *, full_trajectory=False):
     query = scope
     if resource == "status":
         snapshot = workcell.snapshot()
@@ -207,6 +210,8 @@ def read_operation(archive, workcell, resource, scope):
             "cycleId": frame["cycleId"] if frame else None, "stage": frame["stage"] if frame else None,
             **{key: status[key] for key in ("plc", "abb", "liveReady", "liveRunning", "ioDebugEnabled", "missingPoints", "unlinkedStage")},
         }]}
+    # A complete trajectory is only needed for a single known cycle.
+    full_trajectory = full_trajectory and resource == "trajectory" and query.cycleId is not None
     if resource == "quality":
         if query.stage and "inspect" not in query.stage:
             rows = []
@@ -225,11 +230,12 @@ def read_operation(archive, workcell, resource, scope):
             rows = [cycle_range(row) for row in raw]
         elif resource == "trajectory":
             trace_where, trace_values = filter_samples(None, query)
+            limit = -1 if full_trajectory else query.limit + 1
             with archive.database() as db:
                 trace = db.execute(f"""
                     SELECT cycle_id, stage, observed_ms, elapsed, x_um, y_um, z_um FROM operation_trace
                     WHERE {trace_where} ORDER BY observed_ms DESC, id DESC LIMIT ?
-                """, [*trace_values, query.limit + 1]).fetchall()
+                """, [*trace_values, limit]).fetchall()
                 if trace:
                     rows = [{
                         "cycleId": row["cycle_id"], "stage": row["stage"],
@@ -241,7 +247,7 @@ def read_operation(archive, workcell, resource, scope):
                         SELECT * FROM operation_samples WHERE {where}
                         AND json_extract(payload,'$.tcpValid') IS NOT 0
                         ORDER BY observed_ms DESC, id DESC LIMIT ?
-                    """, [*values, query.limit + 1]).fetchall()
+                    """, [*values, limit]).fetchall()
                     rows = [sample_fields(resource, row, query) for row in raw]
         else:
             with archive.database() as db:
@@ -250,11 +256,11 @@ def read_operation(archive, workcell, resource, scope):
                     ORDER BY observed_ms DESC, id DESC LIMIT ?
                 """, [*values, query.limit + 1]).fetchall()
             rows = [sample_fields(resource, row, query) for row in raw]
-    result = rows[:query.limit]
+    result = rows if full_trajectory else rows[:query.limit]
     if resource in {"trajectory", "program", "robot", "plc"}:
         result.reverse()
-    return {"resource": resource, "filters": query.model_dump(mode="json", exclude_none=True),
-            "truncated": len(rows) > query.limit, "rows": result}
+    filters = query.model_dump(mode="json", exclude_none=True, exclude={"limit"} if full_trajectory else None)
+    return {"resource": resource, "filters": filters, "truncated": len(rows) > len(result), "rows": result}
 
 
 def source_summary(data):

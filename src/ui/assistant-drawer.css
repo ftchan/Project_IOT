@@ -453,6 +453,12 @@
 .quality-photo-image {
   position: relative;
 }
+.quality-photo-image .vision-photo-trigger {
+  display: block;
+  height: auto;
+  background: transparent;
+}
+.quality-photo-image .vision-photo-action { inset: 8px 8px auto auto; }
 
 .quality-photo-views {
   position: absolute;

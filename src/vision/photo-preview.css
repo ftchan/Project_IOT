@@ -1,0 +1,83 @@
+.vision-photo.vision-photo-trigger {
+  position: relative; width: 100%; padding: 0; border: 0; cursor: zoom-in;
+}
+.vision-photo-action {
+  position: absolute; inset-block-end: 10px; inset-inline-end: 10px;
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px;
+  border: 1px solid var(--ef-ink); border-radius: 0;
+  background: var(--ef-panel); color: var(--ef-ink);
+  font-size: var(--monitor-caption); font-weight: 700;
+}
+.vision-photo-trigger:is(:hover, :focus-visible) .vision-photo-action {
+  background: var(--ef-signal); color: var(--ef-on-signal);
+}
+.vision-photo-overlay {
+  --photo-gutter: clamp(12px, 2vw, 24px);
+  position: absolute; inset: 0;
+  pointer-events: auto;
+  display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 12px;
+  padding: var(--photo-gutter);
+  padding-block-end: max(var(--photo-gutter), env(safe-area-inset-bottom));
+  background: color-mix(in srgb, var(--ef-paper) 94%, transparent);
+  animation: vision-photo-fade-in 140ms var(--ef-ease) both;
+}
+.vision-photo-overlay[data-closing] { animation: vision-photo-fade-out 140ms var(--ef-mech) both; }
+.vision-photo-overlay[data-closing] > * { pointer-events: none; }
+@keyframes vision-photo-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes vision-photo-fade-out { from { opacity: 1; } to { opacity: 0; } }
+.vision-photo-tools {
+  justify-self: center; display: flex; align-items: center; gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--ef-ink);
+  background: var(--ef-panel);
+}
+.vision-photo-zoom-controls {
+  display: flex; align-items: center; gap: 2px;
+}
+.vision-photo-tools button {
+  background: transparent; border: 0; border-radius: 0; box-shadow: none; color: var(--ef-ink);
+}
+.vision-photo-tools button svg { width: 18px; height: 18px; }
+.vision-photo-tools button:is(:hover, :focus-visible):not(:disabled) {
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
+}
+.vision-photo-zoom {
+  min-width: 3.75em; text-align: center;
+  font-family: var(--ef-font-ui);
+  font-stretch: var(--ef-wide);
+  font-size: var(--monitor-caption);
+  font-weight: 700; color: var(--ef-ink);
+}
+.vision-photo-viewport {
+  position: relative; container-type: size; min-height: 0; min-width: 0;
+  overflow: clip; touch-action: none; user-select: none;
+}
+.vision-photo-viewport:focus-visible { outline-offset: -2px; }
+.vision-photo-viewport[data-ready] { cursor: grab; }
+.vision-photo-viewport[data-ready]:active { cursor: grabbing; }
+.vision-photo-stage { position: absolute; inset: 0; display: grid; place-items: center; }
+.vision-photo-stage img {
+  display: block; height: auto; max-width: none;
+  width: min(84cqw, calc(80cqh * var(--photo-ratio)), 60rem);
+}
+.vision-photo-stage img[data-loading] { visibility: hidden; }
+.vision-photo-load-status {
+  position: absolute; inset: 0; display: grid; place-items: center; color: var(--ef-ink-2);
+}
+
+.vision-photo-dialog[data-slot="dialog-content"] {
+  z-index: 71;
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  translate: none;
+  padding: 0;
+  border: 0;
+  animation: none;
+}
+.vision-photo-dialog-overlay[data-slot="dialog-overlay"] { z-index: 70; }
+
+@media (prefers-reduced-motion: reduce) {
+  .vision-photo-overlay { animation-duration: 1ms; }
+}

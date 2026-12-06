@@ -9,7 +9,8 @@ import numpy as np
 from fastapi import HTTPException
 
 from server.vision import SAMPLES, adjudicate, evaluate, image_quality, measure_glue, recipe
-from server.vision_api import CreateSession, create_session, inspect_samples, monitor_inspection, read_session, save_camera_capture, submit_capture
+from server.vision_api import (database, evidence, insert_session, list_sessions, monitor_inspection, put_capture,
+                               read_session, save_camera_capture, save_photo_inspection)
 
 
 def board_scene(populated=None):
@@ -77,11 +78,11 @@ class VisionTests(unittest.TestCase):
         measured, _ = measure_glue(image, outline, self.config)
         quality = image_quality(image, outline, self.config)
         self.assertEqual(adjudicate(measured, quality, self.config)[0], "ok")
-        self.assertEqual(adjudicate({**measured, "widthP10Px": None}, quality, self.config)[0], "review")
+        self.assertEqual(adjudicate({**measured, "widthP10Px": None}, quality, self.config)[0], "ng")
         for uncertain in (np.full_like(image, 255), np.zeros_like(image), np.full_like(image, 165)):
             q = image_quality(uncertain, outline, self.config)
-            self.assertEqual(adjudicate(measured, q, self.config)[0], "review")
-        self.assertEqual(evaluate(self.before, 2, {k: v for k, v in self.config.items() if k != "imageQuality"}).result["status"], "review")
+            self.assertEqual(adjudicate(measured, q, self.config)[0], "ng")
+        self.assertEqual(evaluate(self.before, 2, {k: v for k, v in self.config.items() if k != "imageQuality"}).result["status"], "ng")
 
     def test_disconnected_glue_and_overflow(self):
         outline = np.float32([[100, 80], [220, 80], [220, 200], [100, 200]])
@@ -97,17 +98,17 @@ class VisionTests(unittest.TestCase):
         self.assertGreater(measured["residueAreaPx2"], self.config["maxOutsidePixels"])
         self.assertGreater(measured["widthMedianPx"], 0)
 
-    def test_uniform_blank_requires_review(self):
+    def test_uniform_blank_is_ng_without_a_board_location(self):
         ok, encoded = cv2.imencode(".jpg", np.full((420, 630, 3), 200, np.uint8))
         self.assertTrue(ok)
         result = evaluate(encoded.tobytes(), 1, self.config).result
         self.assertFalse(result["located"])
-        self.assertEqual(result["status"], "review")
+        self.assertEqual(result["status"], "ng")
 
     def test_light_populated_board_gets_an_outline_without_a_matching_recipe(self):
         image, expected = board_scene(populated=True)
         captures = ((1, "located", image, expected),
-                    (2, "review", image[60:, 82:], expected - np.float32([82, 60])))
+                    (2, "ng", image[60:, 82:], expected - np.float32([82, 60])))
         for sequence, status, frame, expected_corners in captures:
             with self.subTest(sequence=sequence):
                 data = cv2.imencode(".png", frame)[1].tobytes()
@@ -134,37 +135,49 @@ class VisionTests(unittest.TestCase):
                 self.assertFalse(result["located"])
                 self.assertIsNone(result["pose"])
 
-    def test_capture_order_and_persistence(self):
+    def test_one_photo_persists_position_quality_and_evidence(self):
         with TemporaryDirectory() as directory, patch.dict(os.environ, {"IOT_VISION_DB": str(Path(directory) / "vision.sqlite3")}):
-            session = create_session(CreateSession(source="files", workpiece="U6-UNIT-TEST"))
-            identifier = session["id"]
             with self.assertRaises(HTTPException) as failure:
-                submit_capture(identifier, 2, self.after)
-            self.assertEqual(failure.exception.status_code, 409)
-            submit_capture(identifier, 1, self.before)
-            paired = submit_capture(identifier, 2, self.after)
-            self.assertEqual(read_session(identifier), paired)
-            self.assertEqual([shot["sequence"] for shot in paired["captures"]], [1, 2])
-            with self.assertRaises(HTTPException) as failure:
-                submit_capture(identifier, 1, self.before)
-            self.assertEqual(failure.exception.status_code, 409)
-            self.assertEqual(inspect_samples()["source"], "samples")
+                save_photo_inspection(b"invalid", "files", "U6-UNIT-TEST")
+            self.assertEqual(failure.exception.status_code, 422)
+            self.assertEqual(list_sessions()["sessions"], [])
+
+            for source in ("files", "samples"):
+                with self.subTest(source=source):
+                    session = save_photo_inspection(self.after, source, "U6-UNIT-TEST")
+                    identifier = session["id"]
+                    self.assertEqual(session["source"], source)
+                    self.assertEqual(session["workpiece"], "U6-UNIT-TEST")
+                    self.assertEqual(read_session(identifier), session)
+                    shot, = session["captures"]
+                    self.assertEqual(shot["sequence"], 2)
+                    self.assertTrue(shot["located"])
+                    self.assertTrue(shot["glue"]["presence"])
+                    self.assertEqual(shot["status"], "ng")
+                    self.assertEqual(evidence(identifier, 2, "image").body, self.after)
+                    self.assertNotEqual(evidence(identifier, 2, "overlay", combined=True).body, self.after)
+                    self.assertEqual(list_sessions()["sessions"][0]["captureCount"], 1)
+
+    def test_old_paired_evidence_remains_readable(self):
+        first = evaluate(self.before, 1, self.config)
+        second = evaluate(self.after, 2, self.config)
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {"IOT_VISION_DB": str(Path(directory) / "vision.sqlite3")}):
+            with database() as db:
+                identifier = insert_session(db, "files", "PREVIOUS-PAIR", self.config)
+                put_capture(db, identifier, 1, first)
+                put_capture(db, identifier, 2, second)
+            self.assertEqual([shot["status"] for shot in read_session(identifier)["captures"]], ["located", "ng"])
+            self.assertEqual(evidence(identifier, 1, "image").body, self.before)
+            self.assertEqual(evidence(identifier, 2, "image").body, self.after)
 
     def test_monitor_uses_latest_usb_capture_only(self):
         with TemporaryDirectory() as directory, patch.dict(os.environ, {"IOT_VISION_DB": str(Path(directory) / "vision.sqlite3")}):
-            first = create_session(CreateSession(source="camera", workpiece="U6-LINE-A"))
-            latest = create_session(CreateSession(source="camera", workpiece="U6-LINE-B"))
             self.assertIsNone(monitor_inspection()["inspection"])
-            submit_capture(first["id"], 1, self.before)
-            submit_capture(latest["id"], 1, self.before)
-            self.assertEqual(monitor_inspection()["inspection"]["id"], latest["id"])
-
-            upload = create_session(CreateSession(source="files", workpiece="Bench upload"))
-            submit_capture(upload["id"], 1, self.before)
-            inspect_samples()
-            self.assertEqual(monitor_inspection()["inspection"]["id"], latest["id"])
-            paired = submit_capture(first["id"], 2, self.after)
-            self.assertEqual(monitor_inspection()["inspection"], paired)
+            save_camera_capture(self.before, recorded="2026-11-24T10:00:00Z")
+            latest = save_camera_capture(self.after, recorded="2026-11-24T10:01:00Z")
+            save_photo_inspection(self.after, "files", "Bench upload")
+            save_photo_inspection(self.after, "samples", "U6 测试样本")
+            self.assertEqual(monitor_inspection()["inspection"], latest)
 
     def test_manual_camera_capture_saves_one_photo(self):
         with TemporaryDirectory() as directory, patch.dict(os.environ, {"IOT_VISION_DB": str(Path(directory) / "vision.sqlite3")}):

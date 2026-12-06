@@ -200,7 +200,7 @@ function RuleForm({ draft, voices, busy, problem, onChange, onSave, onCancel }: 
       <div className="speech-settings-field">
         <Label htmlFor={prefix + "-text"}>{fixed ? "固定回复文本" : "AI 提示词（可选）"}</Label>
         <textarea id={prefix + "-text"} className="speech-settings-textarea" rows={3} maxLength={600} required={fixed}
-          placeholder={fixed ? "例如 已打开生产数据，请查看右侧面板。" : "例如 请用一句话解释用户提到的质检术语。"}
+          placeholder={fixed ? "例如 已打开质检历史，请选择要查看的工件。" : "例如 请用一句话解释用户提到的质检术语。"}
           value={draft.text} onChange={event => change({ text: event.target.value })} disabled={busy} />
       </div>
     </div>

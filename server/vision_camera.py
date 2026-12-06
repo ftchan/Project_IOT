@@ -7,11 +7,13 @@ import json
 import logging
 import os
 from pathlib import Path
+import plistlib
 import selectors
 import shutil
+import socket
 import subprocess
 import sys
-from tempfile import TemporaryFile
+from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 import time
 from urllib.parse import urlparse
@@ -26,10 +28,23 @@ LOCAL = {"127.0.0.1", "::1", "localhost"}
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "server" / "usb_camera.swift"
 NATIVE = sys.platform == "darwin"
+APP_NAME = "PCBA USB 相机"
+EXECUTABLE = Path("Contents/MacOS/usb-camera")
+CAMERA_INFO = plistlib.dumps({
+    "CFBundleIdentifier": "com.pcba.workcell.camera",
+    "CFBundleExecutable": EXECUTABLE.name,
+    "CFBundleName": APP_NAME,
+    "CFBundlePackageType": "APPL",
+    "CFBundleVersion": "1",
+    "LSUIElement": True,
+    "NSCameraUsageDescription": "读取外接 USB 工业相机，用于本机工作站的预览与质检采图。",
+})
+CAMERA_ENTITLEMENTS = plistlib.dumps({"com.apple.security.device.camera": True})
 MAX_JPEG_SIZE = 12 * 1024 * 1024
 FRESH_FRAME_SECONDS = 2
 FRAME_STALL_SECONDS = 6
-FIRST_FRAME_SECONDS = 7
+LAUNCH_SECONDS = 5
+FIRST_FRAME_SECONDS = 25
 RECOVERY_WINDOW_SECONDS = 20
 IDLE_SECONDS = 10
 NO_CACHE = {"Cache-Control": "no-store"}
@@ -57,35 +72,51 @@ def helper():
     if not NATIVE or not shutil.which("swiftc"):
         raise HTTPException(503, "本机 USB 采集需要 macOS 和 Xcode Command Line Tools")
     cache = ROOT / "var" / "camera"
-    target = cache / ("usb-camera-" + sha256(SOURCE.read_bytes()).hexdigest()[:12])
+    version = sha256(SOURCE.read_bytes() + CAMERA_INFO + CAMERA_ENTITLEMENTS).hexdigest()[:12]
+    target = cache / f"usb-camera-{version}" / f"{APP_NAME}.app"
     with _build:
-        if not target.exists():
+        if not (target / EXECUTABLE).is_file():
             cache.mkdir(parents=True, exist_ok=True)
-            temporary = cache / f"camera-build-{os.getpid()}"
             try:
-                subprocess.run(
-                    ["swiftc", "-O", "-module-cache-path", str(cache / "modules"), str(SOURCE), "-o", str(temporary)],
-                    capture_output=True, check=True, timeout=60,
-                )
-                temporary.replace(target)
+                with TemporaryDirectory(prefix="build-", dir=cache) as build:
+                    staging = Path(build) / target.name
+                    binary = staging / EXECUTABLE
+                    binary.parent.mkdir(parents=True)
+                    (staging / "Contents/Info.plist").write_bytes(CAMERA_INFO)
+                    entitlements = Path(build) / "entitlements.plist"
+                    entitlements.write_bytes(CAMERA_ENTITLEMENTS)
+                    subprocess.run(
+                        ["swiftc", "-O", "-module-cache-path", str(cache / "modules"), SOURCE, "-o", binary],
+                        capture_output=True, check=True, timeout=60,
+                    )
+                    subprocess.run(
+                        ["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime",
+                         "--entitlements", entitlements, staging], capture_output=True, check=True, timeout=15,
+                    )
+                    target.parent.mkdir(exist_ok=True)
+                    try:
+                        staging.rename(target)
+                    except OSError:
+                        if not (target / EXECUTABLE).is_file():
+                            raise
             except (OSError, subprocess.SubprocessError) as error:
-                raise HTTPException(503, "本机 USB 采集组件无法编译，请检查 Xcode Command Line Tools") from error
-            finally:
-                temporary.unlink(missing_ok=True)
+                logger.warning("无法构建本机相机组件：%s", error)
+                raise HTTPException(503, "无法构建本机相机组件，请检查 Xcode Command Line Tools") from error
     return target
 
 
-def discover(executable):
+def discover(app):
     try:
-        result = subprocess.run([executable, "--list"], capture_output=True, check=True, timeout=4)
+        result = subprocess.run([app / EXECUTABLE, "--list"], capture_output=True, check=True, timeout=4)
         return json.loads(result.stdout)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         raise HTTPException(503, "无法枚举本机 USB 工业相机") from error
 
 
 class Camera:
-    def __init__(self, executable, device):
-        self.command = [executable, "--capture", device["uid"]]
+    def __init__(self, app, device):
+        self.app = app
+        self.device_id = device["uid"]
         self.token = uuid4().hex
         self.ready = Event()
         self.stop = Event()
@@ -134,37 +165,47 @@ class Camera:
 
     def capture_once(self, recovery_deadline):
         try:
-            with TemporaryFile() as errors, subprocess.Popen(
-                self.command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors,
-            ) as process:
-                try:
-                    error = self.read_frames(process.stdout, recovery_deadline)
+            with TemporaryDirectory(prefix="iot-camera-", dir="/tmp") as directory, socket.socket(socket.AF_UNIX) as listener:
+                channel = Path(directory) / "capture"
+                errors = Path(directory) / "stderr"
+                errors.touch(mode=0o600)
+                listener.bind(str(channel))
+                listener.listen(1)
+                listener.settimeout(0.2)
+                deadline = min(recovery_deadline or float("inf"), time.monotonic() + LAUNCH_SECONDS)
+                # LaunchServices makes the camera app responsible for its own macOS privacy permission.
+                subprocess.run([
+                    "/usr/bin/open", "-n", "-g", "-a", self.app, "--stderr", errors,
+                    "--args", "--capture", self.device_id, channel,
+                ], capture_output=True, check=True, timeout=LAUNCH_SECONDS)
+                while not self.stop.is_set() and time.monotonic() < deadline:
+                    try:
+                        stream, _ = listener.accept()
+                    except TimeoutError:
+                        continue
+                    with stream:
+                        error = self.read_frames(stream, recovery_deadline)
                     if error:
                         return error
-                    errors.seek(max(0, errors.tell() - 1024))
-                    messages = errors.read().decode(errors="replace").strip().splitlines()
-                    return messages[-1] if messages else "USB 相机已停止输出图像"
-                finally:
-                    if process.poll() is None:
-                        process.terminate()
-                        try:
-                            process.wait(timeout=0.7)
-                        except subprocess.TimeoutExpired:
-                            process.kill()
-        except OSError:
+                    break
+                with errors.open("rb") as log:
+                    log.seek(max(0, errors.stat().st_size - 4096))
+                    messages = log.read().decode(errors="replace").strip().splitlines()
+                return messages[-1] if messages else "本机相机组件未输出图像"
+        except (OSError, subprocess.SubprocessError):
             return "无法读取本机 USB 相机"
 
-    def read_frames(self, stdout, recovery_deadline):
+    def read_frames(self, stream, recovery_deadline):
         buffer = bytearray()
         startup_deadline = time.monotonic() + FIRST_FRAME_SECONDS
         if recovery_deadline is not None:
             startup_deadline = min(startup_deadline, recovery_deadline)
         with selectors.DefaultSelector() as selector:
-            selector.register(stdout, selectors.EVENT_READ)
+            selector.register(stream, selectors.EVENT_READ)
             while not self.stop.is_set():
                 now = time.monotonic()
                 with self.guard:
-                    if now - self.last_access > IDLE_SECONDS:
+                    if self.sequence and now - self.last_access > IDLE_SECONDS:
                         self.stop.set()
                         return
                     if self.frame_times and now - self.frame_times[-1] > FRAME_STALL_SECONDS:
@@ -173,7 +214,7 @@ class Camera:
                         return "本机 USB 相机未及时输出第一帧"
                 if not selector.select(timeout=0.2):
                     continue
-                data = os.read(stdout.fileno(), 131072)
+                data = stream.recv(131072)
                 if not data:
                     return
                 buffer.extend(data)
@@ -186,9 +227,12 @@ class Camera:
                     jpeg = bytes(buffer[4:4 + length])
                     del buffer[:4 + length]
                     with self.guard:
+                        observed = time.monotonic()
                         recovered = self.sequence > 0 and not self.frame_times
+                        if not self.sequence:
+                            self.last_access = observed
                         self.latest = jpeg
-                        self.frame_times.append(time.monotonic())
+                        self.frame_times.append(observed)
                         self.sequence += 1
                         self.error = ""
                     self.ready.set()
@@ -243,17 +287,17 @@ def devices(request: Request):
 def open_camera(body: OpenRequest, request: Request):
     require_local(request)
     global _active
-    executable = helper()
-    device = next((item for item in discover(executable) if "host-" + item["uid"] == body.deviceId), None)
+    app = helper()
+    device = next((item for item in discover(app) if "host-" + item["uid"] == body.deviceId), None)
     if not device:
         raise HTTPException(404, "所选 USB 相机已断开，请重新选择")
     with _manager:
         if _active and _active.thread.is_alive():
             raise HTTPException(409, "本机相机正在使用，请关闭其他质检预览后重试")
-        camera = Camera(executable, device)
+        camera = Camera(app, device)
         _active = camera
         camera.thread.start()
-    if not camera.ready.wait(FIRST_FRAME_SECONDS) or camera.latest is None or camera.stop.is_set():
+    if not camera.ready.wait(FIRST_FRAME_SECONDS + LAUNCH_SECONDS) or camera.latest is None or camera.stop.is_set():
         camera.stop.set()
         raise HTTPException(503, camera.error or "本机 USB 相机未及时输出图像，请检查系统相机权限")
     return {"token": camera.token, "label": device["label"], "width": device["width"], "height": device["height"]}

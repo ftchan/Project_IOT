@@ -35,112 +35,129 @@ class SilentMicrophone(Exception):
     pass
 
 
+class AudioFrames:
+    def __init__(self, rate):
+        self.rate = rate
+        self.pending = Queue(maxsize=500 // FRAME_MS)
+        self.overflow = Event()
+
+    def push(self, samples):
+        try:
+            self.pending.put_nowait(samples)
+        except Full:
+            self.overflow.set()
+
+    def drain(self):
+        while True:
+            try:
+                self.pending.get_nowait()
+            except Empty:
+                return
+
+
 def capture(sd, recognition_engines, emit, stop, pause, resume_listening=None, barge_in=None, *, direct=False):
     try:
         sd.check_input_settings(samplerate=SAMPLE_RATE, channels=1, dtype="float32")
         rate = SAMPLE_RATE
     except sd.PortAudioError:
         rate = round(sd.query_devices(kind="input")["default_samplerate"])
-    pending = Queue(maxsize=500 // FRAME_MS)
-    overflow = Event()
-    recognition = Recognition(recognition_engines, rate, emit, direct=direct)
+    audio = AudioFrames(rate)
 
     def on_audio(indata, _frames, _time, status):
         if stop.is_set() or pause.is_set():
             return
         if status.input_overflow:
-            overflow.set()
-        try:
-            pending.put_nowait(indata[:, 0].copy())
-        except Full:
-            overflow.set()
-
-    def drain():
-        while True:
-            try:
-                pending.get_nowait()
-            except Empty:
-                return
+            audio.overflow.set()
+        audio.push(indata[:, 0].copy())
 
     with sd.InputStream(samplerate=rate, blocksize=rate * FRAME_MS // 1000,
                         channels=1, dtype="float32", callback=on_audio):
-        suspended = pause.is_set()
-        monitoring_wake = False
-        if suspended:
-            recognition.suspend()
-        else:
-            recognition.start("started")
-        missed_frames = silent_samples = 0
-        while not stop.is_set():
-            requested = pause.is_set()
-            requested_barge = bool(barge_in is not None and barge_in.is_set() and not requested and not direct)
-            if suspended != requested:
-                suspended = requested
-                drain()
-                overflow.clear()
-                missed_frames = silent_samples = 0
-                if suspended:
-                    monitoring_wake = False
-                    recognition.suspend()
-                elif requested_barge:
-                    monitoring_wake = True
-                    recognition.monitor_wake()
-                elif resume_listening is not None and resume_listening.is_set():
-                    resume_listening.clear()
-                    monitoring_wake = False
-                    recognition.start_listening("resumed")
-                else:
-                    monitoring_wake = False
-                    recognition.start("resumed")
-            elif monitoring_wake != requested_barge:
-                monitoring_wake = requested_barge
-                drain()
-                overflow.clear()
-                missed_frames = silent_samples = 0
-                if monitoring_wake:
-                    recognition.monitor_wake()
-                elif recognition.barge_in:
-                    recognition.start("resumed")
+        recognize_frames(audio, recognition_engines, emit, stop, pause, resume_listening, barge_in,
+                         direct=direct, check_silence=True)
+
+
+def recognize_frames(audio, recognition_engines, emit, stop, pause, resume_listening, barge_in,
+                     *, direct, check_silence=False):
+    recognition = Recognition(recognition_engines, audio.rate, emit, direct=direct)
+    suspended = pause.is_set()
+    monitoring_wake = False
+    if suspended:
+        recognition.suspend()
+    else:
+        recognition.start("started")
+    missed_frames = silent_samples = 0
+    while not stop.is_set():
+        requested = pause.is_set()
+        requested_barge = bool(barge_in is not None and barge_in.is_set() and not requested and not direct)
+        if suspended != requested:
+            suspended = requested
+            audio.drain()
+            audio.overflow.clear()
+            missed_frames = silent_samples = 0
             if suspended:
-                stop.wait(FRAME_MS / 1000)
-                continue
-            if overflow.is_set():
-                overflow.clear()
-                drain()
-                message = "麦克风音频已恢复，请重新说一遍。" if direct else "麦克风音频中断，已恢复，请重新唤醒。"
-                emit(error_event("audio_overflow", message, True))
-                if monitoring_wake:
-                    recognition.monitor_wake()
-                else:
-                    recognition.start("audio_overflow")
-                missed_frames = silent_samples = 0
-            try:
-                samples = pending.get(timeout=0.1)
-            except Empty:
-                missed_frames += 1
-                if missed_frames >= 30:
-                    raise CaptureInterrupted()
-                continue
-            if pause.is_set() or stop.is_set() or overflow.is_set():
-                continue
-            missed_frames = 0
-            silent_samples = 0 if np.any(samples) else silent_samples + len(samples)
-            if silent_samples >= rate * 2:
-                raise SilentMicrophone()
-            recognition.accept(samples)
-            if monitoring_wake and not recognition.barge_in:
-                # Wake word was spoken during TTS playback — exit barge-in monitoring into active listening.
                 monitoring_wake = False
-                if barge_in is not None:
-                    barge_in.clear()
-            if recognition.finished:
-                return
+                recognition.suspend()
+            elif requested_barge:
+                monitoring_wake = True
+                recognition.monitor_wake()
+            elif resume_listening is not None and resume_listening.is_set():
+                resume_listening.clear()
+                monitoring_wake = False
+                recognition.start_listening("resumed")
+            else:
+                monitoring_wake = False
+                recognition.start("resumed")
+        elif monitoring_wake != requested_barge:
+            monitoring_wake = requested_barge
+            audio.drain()
+            audio.overflow.clear()
+            missed_frames = silent_samples = 0
+            if monitoring_wake:
+                recognition.monitor_wake()
+            elif recognition.barge_in:
+                recognition.start("resumed")
+        if suspended:
+            stop.wait(FRAME_MS / 1000)
+            continue
+        if audio.overflow.is_set():
+            audio.overflow.clear()
+            audio.drain()
+            message = "麦克风音频已恢复，请重新说一遍。" if direct else "麦克风音频中断，已恢复，请重新唤醒。"
+            emit(error_event("audio_overflow", message, True))
+            if monitoring_wake:
+                recognition.monitor_wake()
+            else:
+                recognition.start("audio_overflow")
+            missed_frames = silent_samples = 0
+        try:
+            samples = audio.pending.get(timeout=0.1)
+        except Empty:
+            missed_frames += 1
+            if missed_frames >= 30:
+                raise CaptureInterrupted()
+            continue
+        if pause.is_set() or stop.is_set() or audio.overflow.is_set():
+            continue
+        missed_frames = 0
+        if check_silence:
+            silent_samples = 0 if np.any(samples) else silent_samples + len(samples)
+            if silent_samples >= audio.rate * 2:
+                raise SilentMicrophone()
+        recognition.accept(samples)
+        if monitoring_wake and not recognition.barge_in:
+            # Wake word was spoken during TTS playback — exit barge-in monitoring into active listening.
+            monitoring_wake = False
+            if barge_in is not None:
+                barge_in.clear()
+        if recognition.finished:
+            return
 
 
-def run_capture(emit, stop, pause, resume_listening=None, barge_in=None, *, direct=False):
+def run_capture(emit, stop, pause, resume_listening=None, barge_in=None, *, direct=False, browser_audio=None):
     global engines
     try:
-        import sounddevice as sd
+        if browser_audio is None:
+            import sounddevice as sd
 
         if engines is None:
             engines = Engines.load()
@@ -154,6 +171,13 @@ def run_capture(emit, stop, pause, resume_listening=None, barge_in=None, *, dire
             message = "本地语音初始化失败，请检查语音配置、模型和 PortAudio。"
         emit(error_event("initialization_failed", message))
         return
+    if browser_audio is not None:
+        try:
+            recognize_frames(browser_audio, engines, emit, stop, pause, resume_listening, barge_in, direct=direct)
+        except CaptureInterrupted:
+            emit(error_event("microphone_unavailable", "浏览器麦克风音频已中断，请重新开启监听。"))
+        return
+
     for attempt in range(2):
         if stop.is_set():
             return
@@ -178,6 +202,16 @@ async def speech_events(socket: WebSocket):
         await socket.close(code=1008)
         return
     direct = socket.query_params.get("mode") == "direct"
+    browser_audio = None
+    if socket.query_params.get("source") == "browser":
+        try:
+            rate = int(socket.query_params.get("rate", ""))
+        except ValueError:
+            rate = 0
+        if not 8000 <= rate <= 192000:
+            await socket.close(code=1008)
+            return
+        browser_audio = AudioFrames(rate)
     await socket.accept()
     acquired = microphone.acquire(blocking=False)
     if not acquired:
@@ -225,7 +259,7 @@ async def speech_events(socket: WebSocket):
 
     def worker():
         try:
-            run_capture(emit, stop, pause, resume_listening, barge_in, direct=direct)
+            run_capture(emit, stop, pause, resume_listening, barge_in, direct=direct, browser_audio=browser_audio)
         except Exception:
             logger.exception("Local speech recognition failed")
             emit(error_event("recognition_failed", "本地识别已中断，请重新开启监听。"))
@@ -241,6 +275,18 @@ async def speech_events(socket: WebSocket):
             message = await socket.receive()
             if message["type"] == "websocket.disconnect":
                 return
+            packet = message.get("bytes")
+            if browser_audio is not None and packet is not None:
+                if len(packet) != (browser_audio.rate * FRAME_MS // 1000) * 4:
+                    await socket.close(code=1003)
+                    return
+                samples = np.frombuffer(packet, dtype="<f4")
+                if not np.isfinite(samples).all():
+                    await socket.close(code=1003)
+                    return
+                if not pause.is_set():
+                    browser_audio.push(np.clip(samples, -1, 1))
+                continue
             text = message.get("text")
             if text == "suspend":
                 resume_listening.clear()

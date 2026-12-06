@@ -10,6 +10,7 @@ type Playback = {
   afterMode?: ResumeMode;
   silentOnError?: boolean;
   inspection?: boolean;
+  operation?: boolean;
   onFinished?: SpeechFinished;
   stop?: () => void;
 };
@@ -40,7 +41,7 @@ type AudioRequest = (
   }
   | { audio: string; afterMode?: ResumeMode; silentOnError?: boolean }
   | SystemRequest
-) & { inspection?: boolean; onFinished?: SpeechFinished };
+) & { inspection?: boolean; operation?: boolean; onFinished?: SpeechFinished; shouldPlay?: () => boolean };
 type SpeechFinished = (played: boolean, problem?: string) => void;
 const storageKey = "iot.speech.voice";
 const volumeStorageKey = "iot.speech.volume";
@@ -97,6 +98,18 @@ function waitForSystemVoice(synthesis: SpeechSynthesis, signal: AbortSignal) {
     const timer = window.setTimeout(finish, 1600);
     synthesis.addEventListener("voiceschanged", findVoice);
     signal.addEventListener("abort", finish, { once: true });
+  });
+}
+
+function acquireSpeechOutput(signal: AbortSignal) {
+  if (!navigator.locks) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    // Hold the lock until playback ends or the job is stopped, including in another tab.
+    void navigator.locks.request("iot.speech.output", { signal }, () => new Promise<void>(release => {
+      if (signal.aborted) release();
+      else signal.addEventListener("abort", () => release(), { once: true });
+      resolve();
+    })).catch(reject);
   });
 }
 
@@ -234,6 +247,16 @@ export function useSpeechPlayback(
     for (const item of stopped) item?.onFinished?.(false, "播报已停止。");
   }
 
+  function discardOperationSpeech() {
+    const discarded = queue.current.filter(item => item.operation);
+    queue.current = queue.current.filter(item => !item.operation);
+    for (const request of discarded) {
+      if ("phrases" in request) request.cancel();
+      request.onFinished?.(false);
+    }
+    playNext();
+  }
+
   function interruptReplies(suppressResume = false) {
     queue.current = queue.current.filter(item => item.inspection);
     if (!active.current?.inspection) finishPlayback(suppressResume);
@@ -308,10 +331,6 @@ export function useSpeechPlayback(
     return playRequest({ url: ruleUrl(rule) + "/render", body: { text, revision: rule.revision, preview } });
   }
 
-  function playAudio(audio: string) {
-    return playRequest({ audio });
-  }
-
   function playNext() {
     if (active.current) return;
     const next = queue.current.shift();
@@ -340,7 +359,9 @@ export function useSpeechPlayback(
     afterMode?: ResumeMode;
     silentOnError?: boolean;
     inspection?: boolean;
+    operation?: boolean;
     onFinished?: SpeechFinished;
+    shouldPlay?: () => boolean;
   }) {
     let pending = "";
     let queued = false;
@@ -354,7 +375,9 @@ export function useSpeechPlayback(
       afterMode: options?.afterMode,
       silentOnError: options?.silentOnError,
       inspection: options?.inspection,
+      operation: options?.operation,
       onFinished: options?.onFinished,
+      shouldPlay: options?.shouldPlay,
       cancel: () => controller.abort(),
     };
     pendingSystem.current.add(request.cancel);
@@ -409,19 +432,20 @@ export function useSpeechPlayback(
     streamSystem(rate).finish(text);
   }
 
-  function enqueueInspection(text: string, settings: { engine: "system" | "backend"; speed: number }, onFinished: SpeechFinished) {
+  function enqueueInspection(text: string, settings: { engine: "system" | "backend"; speed: number },
+    onFinished: SpeechFinished, shouldPlay?: () => boolean, operation = false) {
     if (volumeRef.current === 0) {
       onFinished(false, "语音已静音。调高产线助手的音量后可重播。");
       return;
     }
     if (settings.engine === "system") {
-      const stream = streamSystem(settings.speed, { inspection: true, onFinished });
+      const stream = streamSystem(settings.speed, { inspection: true, operation, onFinished, shouldPlay });
       stream.send(text);
       stream.close();
       return;
     }
     queue.current.push({ url: speechApi + "/synthesis", body: { voice: voice?.id ?? "3", text, waitForTurn: true },
-      inspection: true, onFinished });
+      inspection: true, operation, onFinished, shouldPlay });
     playNext();
   }
 
@@ -514,6 +538,7 @@ export function useSpeechPlayback(
       afterMode: request.afterMode,
       silentOnError: request.silentOnError,
       inspection: request.inspection,
+      operation: request.operation,
       onFinished: request.onFinished,
     };
     active.current = job;
@@ -526,17 +551,19 @@ export function useSpeechPlayback(
       playNext();
     };
 
+    const cancel = () => complete(false);
+    if ("phrases" in request) request.signal.addEventListener("abort", cancel, { once: true });
     try {
+      await acquireSpeechOutput(job.controller.signal);
+      if (active.current !== job) return false;
+      if (request.shouldPlay?.() === false) {
+        complete(true);
+        return false;
+      }
       if ("phrases" in request) {
-        const cancel = () => complete(false);
-        request.signal.addEventListener("abort", cancel, { once: true });
-        try {
-          await playSystem(request, job);
-          complete(true);
-          return true;
-        } finally {
-          request.signal.removeEventListener("abort", cancel);
-        }
+        await playSystem(request, job);
+        complete(true);
+        return true;
       }
       const fallbackText = "fallbackText" in request ? request.fallbackText : undefined;
       const fallbackRate = "fallbackRate" in request ? (request.fallbackRate ?? 1.05) : 1.05;
@@ -601,12 +628,14 @@ export function useSpeechPlayback(
       }
       if ("phrases" in request) request.cancel();
       return false;
+    } finally {
+      if ("phrases" in request) request.signal.removeEventListener("abort", cancel);
     }
   }
 
   return {
     voices, voice, loading, catalogProblem, select, volume, setVolume, status, wakeSpeaking, message,
-    play, playRule, playAudio, enqueue, enqueueRule, enqueueAudio, enqueueSystem, streamSystem,
-    warmWakeReply, speakWakeReply, stop, interruptReplies, enqueueInspection, prepareOutput,
+    play, playRule, enqueue, enqueueRule, enqueueAudio, enqueueSystem, streamSystem,
+    warmWakeReply, speakWakeReply, stop, interruptReplies, enqueueInspection, discardOperationSpeech, prepareOutput,
   };
 }

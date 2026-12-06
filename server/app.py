@@ -3,7 +3,6 @@ from contextlib import asynccontextmanager
 import logging
 import os
 from pathlib import Path
-from sqlite3 import Error as ArchiveError
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
@@ -16,7 +15,7 @@ from .cycle_history import history_router as cycle_history_router
 from .local_access import require_local
 from .operation import (
     PROCESS, AbbObservation, BlueprintRunRequest, BlueprintSaveRequest, ConveyorDirectionRequest,
-    IoDebugRequest, IoOverride, IoPoint, ManualIoOverride, MonitorJobRequest, PlanRequest, PlcObservation, Workcell,
+    IoDebugRequest, IoOverride, IoPoint, ManualIoOverride, PlanRequest, PlcObservation, Workcell,
     production_run_header,
 )
 from .operation_archive import OperationArchive
@@ -26,11 +25,11 @@ from .plc_collector import PlcCollectorManager, plc_router
 from .speech_api import router as speech_router
 from .speech_replies import router as reply_router
 from .speech_synthesis import router as synthesis_router
+from .trace_workspace import TRACE_INDEX, SharedTraceHistory
 from .vision_api import announce_simulated_capture, router as vision_router
 from .vision_comparison import router as vision_comparison_router
 from .vision_camera import router as camera_router
 from .vision_profiles import recipe
-from .trace_workspace import TRACE_INDEX, SharedTraceHistory
 from .workspace import SHARED_SCENE, WorkspaceStore, workspace_router
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,6 +50,8 @@ async def process_simulated_inspections(stop):
     async with asyncio.TaskGroup() as tasks:
         while not stop.is_set():
             for job in workcell.take_simulated_inspections():
+                workcell.request_simulation_photo(job)
+            for job in workcell.expire_simulation_photos():
                 tasks.create_task(announce(job))
             await asyncio.sleep(0.1)
 
@@ -70,7 +71,6 @@ async def lifespan(_app: FastAPI):
         plc_collector.stop()
         abb_collector.stop()
         await simulated
-        await asyncio.to_thread(workcell.close_monitor_job)
         await asyncio.to_thread(archive.close)
 
 
@@ -89,7 +89,7 @@ app.include_router(plc_router(workcell, plc_collector))
 app.include_router(operation_router(archive, workcell))
 app.include_router(assistant_router(archive, workcell))
 app.include_router(history_router(archive))
-app.include_router(cycle_history_router(archive, workcell, SharedTraceHistory(scene_path=SHARED_SCENE)))
+app.include_router(cycle_history_router(archive, workcell, SharedTraceHistory()))
 app.include_router(workspace_router(WorkspaceStore(
     os.environ.get("IOT_WORKSPACE_DB", ROOT / "var/workspace.sqlite3"),
     os.environ.get("IOT_WORKSPACE_MODELS", ROOT / "var/workspace-models"),
@@ -111,19 +111,6 @@ async def snapshot():
 @app.get(f"/api/v1/lines/{LINE}/operation-mode")
 async def operation_mode():
     return workcell.status()
-
-
-@app.put(f"/api/v1/lines/{LINE}/monitor-job", dependencies=[Depends(require_local)])
-def control_monitor_job(body: MonitorJobRequest):
-    try:
-        job = workcell.control_monitor_job(body)
-        if body.action == "start":
-            abb_collector.request_sample()
-        return job
-    except ValueError as error:
-        raise HTTPException(409, str(error)) from error
-    except (ArchiveError, OSError) as error:
-        raise HTTPException(503, "作业归档暂时不可用。") from error
 
 
 @app.put(f"/api/v1/lines/{LINE}/operation-mode", dependencies=[Depends(require_local)])
@@ -196,7 +183,7 @@ async def set_io_override(address: str, body: IoOverride):
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
     except KeyError as error:
-        raise HTTPException(404, "该 IO 点已删除。") from error
+        raise HTTPException(404, "该点位不在蓝图调试点表中。") from error
 
 
 @app.put(f"/api/v1/lines/{LINE}/manual-io/{{address}}/override", status_code=204,

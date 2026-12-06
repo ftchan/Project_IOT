@@ -1,0 +1,104 @@
+.live-inspection-preview {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  background: var(--ef-scrim);
+}
+
+.app:has(.live-inspection-preview) .scene-assistant {
+  z-index: 41;
+}
+
+.app:has(.live-inspection-preview) .quality-result-bubble
+  :is(.quality-photo-image, .quality-photo-legend, .quality-photo-key-metrics, .quality-photo-checks) {
+  display: none;
+}
+
+.live-inspection-result {
+  display: grid;
+  gap: 8px;
+  width: min(78vw, 88rem);
+  max-height: 88dvh;
+  padding: clamp(8px, 1.4vw, 18px);
+  background: var(--ef-panel);
+  border: 1px solid var(--ef-ink);
+  border-top-width: 4px;
+}
+
+.live-inspection-result header,
+.live-inspection-caption {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: clamp(6px, 1.25vw, 16px);
+}
+
+.live-inspection-result header {
+  justify-content: space-between;
+}
+
+.live-inspection-caption strong {
+  font-size: clamp(1rem, 2.2vw, 1.6rem);
+  white-space: nowrap;
+}
+
+.live-inspection-caption > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-inspection-photo {
+  display: grid;
+  place-items: center;
+  min-height: min(16rem, 50dvh);
+  border: 1px solid var(--ef-rule);
+  background: var(--ef-paper);
+}
+
+.live-inspection-photo .vision-photo-trigger {
+  grid-area: 1 / 1;
+  display: block;
+  height: auto;
+  background: transparent;
+}
+
+.live-inspection-photo img {
+  display: block;
+  max-width: 100%;
+  max-height: 72dvh;
+  width: 100%;
+  object-fit: contain;
+}
+
+.live-inspection-photo p {
+  grid-area: 1 / 1;
+  padding: 8px 14px;
+  background: var(--ef-panel);
+}
+
+@media (min-width: 900px) {
+  .live-inspection-preview {
+    padding-inline-start: clamp(7rem, 20vw, 23rem);
+  }
+
+  .live-inspection-result {
+    width: min(74vw, 88rem);
+  }
+
+  .app:has(.live-inspection-preview) .quality-result-bubble {
+    width: clamp(13rem, 24vw, 24rem);
+  }
+}
+
+@media (max-width: 780px) {
+  .live-inspection-result {
+    width: 90vw;
+  }
+
+  .app:has(.live-inspection-preview) .quality-result-bubble .quality-bubble-body {
+    max-height: min(22dvh, 9rem);
+  }
+}
