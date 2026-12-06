@@ -29,6 +29,11 @@ from .vision_profiles import capacitor_recipe, encoded_recipe, recipe_digest
 from .quality_announcement import announce_quality
 
 ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_DB = ROOT / "var/vision.sqlite3"
+SHARED_PRESET_PHOTOS = {
+    "ok": ROOT / "server/vision_samples/inspection-preset-ok.jpg",
+    "ng": ROOT / "server/vision_samples/inspection-preset-ng.png",
+}
 BASE = "/api/v1/vision"
 router = APIRouter(prefix=BASE, tags=["vision"])
 Source = Literal["camera", "files", "samples", "simulation"]
@@ -50,7 +55,7 @@ def utc_now():
 
 
 @lru_cache(maxsize=4)
-def initialize(path: Path):
+def initialize(path: Path, *, seed_presets=False):
     path.parent.mkdir(exist_ok=True, parents=True)
     with open_db(path) as connection:
         connection.executescript("""
@@ -112,6 +117,8 @@ def initialize(path: Path):
             );
             CREATE UNIQUE INDEX IF NOT EXISTS active_capacitor_reference ON capacitor_references(active) WHERE active = 1;
         """)
+        if seed_presets:
+            install_shared_presets(connection)
 
 
 @contextmanager
@@ -128,9 +135,10 @@ def open_db(path: Path):
 
 @contextmanager
 def database():
-    path = Path(os.environ.get("IOT_VISION_DB", str(ROOT / "var" / "vision.sqlite3")))
+    override = os.environ.get("IOT_VISION_DB")
+    path = Path(override) if override is not None else DEFAULT_DB
     with _schema_lock:
-        initialize(path)
+        initialize(path, seed_presets=override is None)
     with open_db(path) as connection:
         yield connection
 
@@ -374,15 +382,34 @@ def set_presets(request: Request, settings: PresetSettings):
         return describe_presets(connection)
 
 
+def write_preset_photo(connection, verdict, config, evaluation):
+    connection.execute("""
+        INSERT OR REPLACE INTO inspection_preset_photos (verdict, revision, recipe, result, image, overlay)
+        VALUES (?, ?, ?, ?, ?, ?)
+    """, (verdict, uuid4().hex, json.dumps(evaluation.matched_recipe or config, ensure_ascii=False),
+          json.dumps(evaluation.result, ensure_ascii=False), evaluation.image, evaluation.overlay))
+
+
+def install_shared_presets(connection):
+    connection.execute("BEGIN IMMEDIATE")
+    configured = connection.execute("""
+        SELECT EXISTS (SELECT 1 FROM inspection_preset_photos)
+            OR EXISTS (SELECT 1 FROM inspection_preset_settings)
+            OR EXISTS (SELECT 1 FROM capacitor_references)
+    """).fetchone()[0]
+    if configured:
+        return
+
+    config = recipe()
+    for verdict, path in SHARED_PRESET_PHOTOS.items():
+        write_preset_photo(connection, verdict, config, analyze(path.read_bytes(), config))
+
+
 def save_preset_photo(verdict, data):
     config = recipe()
     evaluation = analyze(data, config, capacitor_reference=current_capacitor_reference())
     with database() as connection:
-        connection.execute("""
-            INSERT OR REPLACE INTO inspection_preset_photos (verdict, revision, recipe, result, image, overlay)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (verdict, uuid4().hex, json.dumps(evaluation.matched_recipe or config, ensure_ascii=False),
-              json.dumps(evaluation.result, ensure_ascii=False), evaluation.image, evaluation.overlay))
+        write_preset_photo(connection, verdict, config, evaluation)
         return describe_presets(connection)
 
 
