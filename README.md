@@ -27,7 +27,9 @@ python3 -m venv .venv
 npm ci
 ```
 
-Windows 安装 Node.js 和 64 位 Python 3.13 后，在项目根目录打开 PowerShell。
+Windows 拉取项目后，联网双击 [`install-windows.cmd`](install-windows.cmd)。脚本会复用兼容的 Node.js 和 Python，缺少时用 WinGet 安装 Node.js LTS 和 64 位 Python 3.13。依赖安装完成后自动启动预览，在浏览器打开 `http://127.0.0.1:18872/`。首次安装可能需要确认 Windows 权限提示。以后直接运行 `start-preview.cmd`。
+
+也可以先自行安装 Node.js 和 64 位 Python 3.13，再在项目根目录打开 PowerShell 执行以下命令。
 
 ```powershell
 py -3.13 -m venv .venv
