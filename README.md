@@ -48,13 +48,13 @@ npm.cmd ci
 
 在工作站本机用 `127.0.0.1` 打开页面，由本机执行相机和真实作业操作。开发预览默认复用本机 `var/` 和采集器配置。隔离演示时分别配置运行数据路径，并将 `IOT_DISABLE_ABB_COLLECTOR` 和 `IOT_DISABLE_PLC_COLLECTOR` 设为 `1`。
 
-首次启动时，从 `shared/workstation-defaults/` 加载仿真与现场作业蓝图、I/O 配置、ABB／PLC 连接参数、WebPLC 登录配置和播报规则。打开工作区时同步 `shared/scene-workspace.json` 中的发布场景。已有的本机配置优先；外部 AI 接口密钥在目标机单独配置。首次接入真机前，在「开发者模式 → 真实作业」关闭 I/O 调试，分别测试连接，再启用采集。
+首次启动时，从 `shared/workstation-defaults/` 加载仿真与现场作业蓝图、I/O 配置、ABB／PLC 连接参数、WebPLC 登录配置和播报规则。打开工作区时同步 `shared/scene-workspace.json` 中的发布场景。拉取后重启后端时，首次同步或仓库值变化会更新 ABB 密码及 ABB／PLC 采集开关。其它已有的本机连接参数优先；外部 AI 接口密钥在目标机单独配置。首次接入真机前，在「开发者模式 → 真实作业」关闭 I/O 调试并分别测试连接。
 
 ## 作业与质检
 
 在「开发者模式 → 质检结果预设」上传 JPEG／PNG 格式的 OK 和 NG 照片，核对各自的 OpenCV 检测结果。页面的「真实作业使用质检预设」开关控制真实手动和真实自动。
 
-首次使用质检时，默认本机数据库会载入仓库里的 [OK 样图](server/vision_samples/inspection-preset-ok.jpg)、[NG 样图](server/vision_samples/inspection-preset-ng.png) 和内置 PCB 基准图。已有的本机质检预设优先。新机器的真实作业预设开关默认关闭，仿真可直接使用样图生成报告。
+首次使用质检时，默认本机数据库会载入仓库里的 [OK 样图](server/vision_samples/inspection-preset-ok.jpg)、[NG 样图](server/vision_samples/inspection-preset-ng.png) 和内置 PCB 基准图。已有的本机质检图片优先。「真实作业使用质检预设」同步仓库发布值，目前为开启。每次发布值只应用一次，收发机器之后可继续在页面调整本机开关。
 
 | 模式 | 作业与判定流程 | 开启质检预设 | 关闭质检预设 |
 | --- | --- | --- | --- |

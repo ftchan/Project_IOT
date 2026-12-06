@@ -30,6 +30,7 @@ from .quality_announcement import announce_quality
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DB = ROOT / "var/vision.sqlite3"
+SHARED_PRESET_SETTINGS = ROOT / "shared/workstation-defaults/inspection-presets.json"
 SHARED_PRESET_PHOTOS = {
     "ok": ROOT / "server/vision_samples/inspection-preset-ok.jpg",
     "ng": ROOT / "server/vision_samples/inspection-preset-ng.png",
@@ -95,6 +96,10 @@ def initialize(path: Path, *, seed_presets=False):
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 enabled INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS inspection_preset_shared_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                enabled INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS inspection_preset_photos (
                 verdict TEXT PRIMARY KEY CHECK (verdict IN ('ok', 'ng')),
                 revision TEXT NOT NULL,
@@ -118,7 +123,9 @@ def initialize(path: Path, *, seed_presets=False):
             CREATE UNIQUE INDEX IF NOT EXISTS active_capacitor_reference ON capacitor_references(active) WHERE active = 1;
         """)
         if seed_presets:
+            connection.execute("BEGIN IMMEDIATE")
             install_shared_presets(connection)
+            synchronize_shared_preset_setting(connection)
 
 
 @contextmanager
@@ -328,6 +335,20 @@ def preset_enabled(connection):
     return bool(row and row["enabled"])
 
 
+def save_preset_setting(connection, enabled):
+    connection.execute("INSERT OR REPLACE INTO inspection_preset_settings VALUES (1, ?)", (enabled,))
+    if not enabled:
+        connection.execute("DELETE FROM automatic_preset_cursor WHERE id = 1")
+
+
+def synchronize_shared_preset_setting(connection):
+    settings = PresetSettings.model_validate_json(SHARED_PRESET_SETTINGS.read_bytes(), strict=True)
+    imported = connection.execute("SELECT enabled FROM inspection_preset_shared_settings WHERE id = 1").fetchone()
+    if imported is None or imported["enabled"] != settings.enabled:
+        save_preset_setting(connection, settings.enabled)
+        connection.execute("INSERT OR REPLACE INTO inspection_preset_shared_settings VALUES (1, ?)", (settings.enabled,))
+
+
 def automatic_presets_enabled(connection):
     return preset_enabled(connection) and connection.execute(
         "SELECT COUNT(*) FROM inspection_preset_photos WHERE length(image) > 0",
@@ -376,9 +397,7 @@ def set_presets(request: Request, settings: PresetSettings):
     require_local(request)
     with database() as connection:
         connection.execute("BEGIN IMMEDIATE")
-        connection.execute("INSERT OR REPLACE INTO inspection_preset_settings VALUES (1, ?)", (settings.enabled,))
-        if not settings.enabled:
-            connection.execute("DELETE FROM automatic_preset_cursor WHERE id = 1")
+        save_preset_setting(connection, settings.enabled)
         return describe_presets(connection)
 
 
@@ -391,7 +410,6 @@ def write_preset_photo(connection, verdict, config, evaluation):
 
 
 def install_shared_presets(connection):
-    connection.execute("BEGIN IMMEDIATE")
     configured = connection.execute("""
         SELECT EXISTS (SELECT 1 FROM inspection_preset_photos)
             OR EXISTS (SELECT 1 FROM inspection_preset_settings)

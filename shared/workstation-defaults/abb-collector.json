@@ -1,5 +1,6 @@
 {
-  "enabled": false,
+  "enabled": true,
+  "password": "robotics",
   "url": "http://192.168.2.3",
   "user": "Default User",
   "unit": "ROB_1",

@@ -13,7 +13,8 @@ from starlette.requests import Request
 from server.vision import CAPACITOR_REFERENCE, COATED_CAPACITOR_REFERENCE, evaluate, image_from_bytes, longest_gap, recipe
 from server.vision_api import (SHARED_PRESET_PHOTOS, database, describe_presets, evidence, initialize, open_db,
                                preset_photo, preset_photo_evidence, read_presets, read_session,
-                               restore_builtin_reference, save_camera_capture, save_photo_inspection, upload_reference_photo)
+                               restore_builtin_reference, save_camera_capture, save_photo_inspection, save_preset_setting,
+                               upload_reference_photo)
 from server.vision_comparison import compare, compare_photo
 from server.vision_profiles import capacitor_recipe
 
@@ -43,13 +44,13 @@ class CapacitorVisionTests(unittest.TestCase):
             cv2.circle(image, (810, 727), 12, red, -1)
         return image
 
-    def test_shared_photos_seed_an_unconfigured_database_without_enabling_real_presets(self):
+    def test_shared_photos_and_enabled_setting_seed_an_unconfigured_database(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "vision.sqlite3"
             initialize(path, seed_presets=True)
             with open_db(path) as db:
                 settings = describe_presets(db)
-                self.assertFalse(settings["enabled"])
+                self.assertTrue(settings["enabled"])
                 self.assertFalse(settings["reference"]["custom"])
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 0)
                 for verdict, source in SHARED_PRESET_PHOTOS.items():
@@ -63,17 +64,23 @@ class CapacitorVisionTests(unittest.TestCase):
                 self.assertEqual(preset_photo_evidence(request, "reference", "image", "builtin").body,
                                  COATED_CAPACITOR_REFERENCE.read_bytes())
 
-    def test_shared_photos_do_not_change_an_explicit_local_preset_setting(self):
+    def test_shared_setting_updates_existing_database_once(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "vision.sqlite3"
             initialize(path)
             with open_db(path) as db:
-                db.execute("INSERT INTO inspection_preset_settings VALUES (1, 1)")
+                save_preset_setting(db, False)
             initialize(path, seed_presets=True)
             with open_db(path) as db:
                 settings = describe_presets(db)
                 self.assertTrue(settings["enabled"])
                 self.assertEqual(settings["photos"], {"ok": None, "ng": None})
+                save_preset_setting(db, False)
+
+            initialize.cache_clear()
+            initialize(path, seed_presets=True)
+            with open_db(path) as db:
+                self.assertFalse(describe_presets(db)["enabled"])
 
     def test_reference_and_transformed_capture_follow_the_board(self):
         matrix = cv2.getRotationMatrix2D((960, 540), 4, .90)
