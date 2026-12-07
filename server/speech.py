@@ -181,7 +181,9 @@ def _fuzzy_keyword_match(text_norm: str) -> str | None:
         return None
     if any(word in text_norm for word in _QUERY_BLOCK_WORDS):
         return None
-    if re.search(r"(?:质检|视觉检测|拍照).*(?:结果|记录)", text_norm):
+    if re.search(r"质检|视觉检测|拍照", text_norm) and re.search(
+        r"结果|记录|对比|比较|比一比|比一下|最好|最佳|最优|更好|较好|最差|更差", text_norm,
+    ):
         return None
     if re.search(r"分析|优化", text_norm) and re.search(r"轨迹|点云", text_norm):
         return None

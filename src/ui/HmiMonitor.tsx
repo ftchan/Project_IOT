@@ -1,42 +1,56 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { memo, useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import project from "../../shared/hmi-project.json";
 import speedSettings from "../../shared/hmi-speed-settings.json";
 import { PLC_MEMORY_MAP } from "../blueprint/plcMemoryMap";
-import { LINE_API, type Frame, type PlcCollectorStatus, type PlcBits, type PlcRegisters, type WorkcellStatus } from "../sim/types";
+import { LINE_API, type Frame, type PlcCollectorStatus, type PlcBits, type PlcReadings, type PlcRegisters,
+  type WorkcellStatus } from "../sim/types";
 import { Button, Notice } from "./common";
-import { HmiOriginalScreen, type HmiNumberField, type HmiReadings } from "./HmiOriginalScreen";
+import { HmiOriginalScreen, type HmiNumberField } from "./HmiOriginalScreen";
+import { missingReading, useHmiReadout, withoutNegativeZero } from "./hmiReadings";
 import "./hmi-monitor.css";
 
 const names = new Map(PLC_MEMORY_MAP.map(({ address, name }) => [address, name]));
 const tags = new Map(project.tags.map(tag => [tag.address, tag.kind]));
 const number = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 4, useGrouping: false });
 
-function Value({ address, readings }: { address: string; readings: HmiReadings }) {
-  if (tags.get(address) === "bit") {
-    const bit = readings.io?.[address];
-    return <span className="hmi-value hmi-bit" data-state={bit == null ? "unknown" : bit ? "on" : "off"}>
-      {bit == null ? "—" : bit ? "ON" : "OFF"}
-    </span>;
-  }
-  const value = readings.registers?.[address];
-  return <span className="hmi-value">{value == null ? "—" : number.format(value)}</span>;
+function RegisterValue({ text, live }: { text: string; live: boolean }) {
+  const { display, held } = useHmiReadout(text, live);
+  return <span className="hmi-value" data-last-reading={held || undefined}>{display}</span>;
 }
 
-function Signals({ addresses, readings }: { addresses: readonly string[]; readings: HmiReadings }) {
+const Signal = memo(function Signal({ address, bit, text, live }: {
+  address: string; bit?: boolean; text?: string; live?: boolean;
+}) {
+  return <div>
+    <dt><span>{names.get(address) ?? "工程寄存器"}</span><code>{address}</code></dt>
+    <dd>{text === undefined ? <span className="hmi-value hmi-bit" data-state={bit == null ? "unknown" : bit ? "on" : "off"}>
+      {bit == null ? missingReading : bit ? "ON" : "OFF"}</span>
+      : <RegisterValue text={text} live={Boolean(live)} />}</dd>
+  </div>;
+});
+
+function Signals({ addresses, readings, live }: { addresses: readonly string[]; readings: PlcReadings; live: boolean }) {
   return <dl className="hmi-signals">
-    {addresses.map(address => <div key={address}>
-      <dt><span>{names.get(address) ?? "工程寄存器"}</span><code>{address}</code></dt>
-      <dd><Value address={address} readings={readings} /></dd>
-    </div>)}
+    {addresses.map(address => {
+      if (tags.get(address) === "bit") {
+        const bit = readings.io?.[address];
+        return <Signal key={address} address={address} bit={bit == null ? undefined : Boolean(bit)} />;
+      }
+      const value = readings.registers?.[address];
+      const text = value == null ? missingReading : withoutNegativeZero(number.format(value));
+      return <Signal key={address} address={address} text={text} live={live} />;
+    })}
   </dl>;
 }
 
 const liveSpeedSettings = new Set(speedSettings);
 type NumberEdit = { address: string; value: string; expected?: number };
 
-export function HmiMonitor({ io, registers, workcell, frame }: HmiReadings & { workcell: WorkcellStatus | null; frame: Frame | null }) {
+export function HmiMonitor({ io, registers, lastReadings, workcell, frame }: PlcReadings & {
+  lastReadings: PlcReadings | null; workcell: WorkcellStatus | null; frame: Frame | null;
+}) {
   const [screen, setScreen] = useState({ current: 1, previous: 1 });
   const [expanded, setExpanded] = useState(false);
   const [showPoints, setShowPoints] = useState(false);
@@ -51,12 +65,13 @@ export function HmiMonitor({ io, registers, workcell, frame }: HmiReadings & { w
   const conditionId = useId();
   const simulated = Boolean(workcell?.ioDebugEnabled);
   const live = !simulated && workcell?.plc === "online" && io != null;
+  const retained = !simulated && !live && Boolean(lastReadings?.io || lastReadings?.registers);
   const simulatedPoints = workcell?.ioPoints?.map(point => [point.address, point.active] as const) ?? [];
   const simulatedFrame = frame?.source === "simulation" ? frame.plc : undefined;
-  const readings: HmiReadings = simulated
+  const readings: PlcReadings = simulated
     ? { io: { ...simulatedFrame?.io, ...Object.fromEntries(simulatedPoints), ...simulatedSwitches },
       registers: simulatedInputs }
-    : { io: live ? io : null, registers: live ? registers : null };
+    : live ? { io, registers } : lastReadings ?? { io: null, registers: null };
 
   useEffect(() => {
     focusedField.current = undefined;
@@ -67,6 +82,12 @@ export function HmiMonitor({ io, registers, workcell, frame }: HmiReadings & { w
       setSimulatedSwitches({});
     }
   }, [simulated]);
+
+  useEffect(() => {
+    if (live || simulated) return;
+    focusedField.current = undefined;
+    setEdit(undefined);
+  }, [live, simulated]);
 
   useEffect(() => {
     if (!live) return;
@@ -100,7 +121,7 @@ export function HmiMonitor({ io, registers, workcell, frame }: HmiReadings & { w
       : !canWrite ? "修改速度需要启用 WebPLC 读写，且账号有写权限。"
         : summary?.mode !== "manual" || summary.running || summary.yAxisSpeed !== 0 || summary.zAxisSpeed !== 0
           ? "设备须处于手动模式，作业和 Y/Z 轴均须停止。" : undefined;
-  const current = edit && readings.registers?.[edit.address];
+  const current = edit && (simulated ? simulatedInputs : live ? registers : null)?.[edit.address];
   const stale = edit != null && edit.expected !== current;
   const value = edit?.value.trim() ? Number(edit.value) : NaN;
   const valueKind = edit && tags.get(edit.address);
@@ -142,9 +163,8 @@ export function HmiMonitor({ io, registers, workcell, frame }: HmiReadings & { w
     }
   }
 
-  function renderNumberField({ address, outputOnly, text, style }: HmiNumberField) {
-    const observed = address ? readings.registers?.[address] : undefined;
-    const active = edit != null && edit.address === address;
+  const renderNumberField = useCallback(({ address, outputOnly, text, observed, style }: HmiNumberField) => {
+    const active = (live || simulated) && edit != null && edit.address === address;
     const unavailable = !address ? "原工程未绑定变量"
       : outputOnly ? "原工程输出域，数值随采集更新"
         : simulated ? undefined
@@ -155,7 +175,8 @@ export function HmiMonitor({ io, registers, workcell, frame }: HmiReadings & { w
     const title = [label, address !== label && address, unavailable].filter(Boolean).join(" · ");
     const inputStyle = { font: "inherit", fontSize: style.fontSize, textAlign: style.textAlign };
 
-    if (!canEdit && !active) return <input className="hmi-native-number" type="text" readOnly
+    const acceptsInput = !outputOnly && address && (simulated || liveSpeedSettings.has(address));
+    if (!acceptsInput) return <input className="hmi-native-number" type="text" readOnly
       aria-label={label} tabIndex={-1} value={text} title={title} style={inputStyle} />;
 
     return <input
@@ -165,8 +186,9 @@ export function HmiMonitor({ io, registers, workcell, frame }: HmiReadings & { w
       aria-invalid={active && changed && !valid || undefined}
       title={title}
       readOnly={!canEdit}
-      value={active ? edit.value : text === "—" ? "" : text}
-      placeholder="—"
+      tabIndex={!canEdit && !active ? -1 : undefined}
+      value={active ? edit.value : text === missingReading ? "" : text}
+      placeholder={missingReading}
       style={inputStyle}
       onFocus={event => {
         if (!canEdit || !address || active) return;
@@ -192,14 +214,18 @@ export function HmiMonitor({ io, registers, workcell, frame }: HmiReadings & { w
         }
       }}
     />;
-  }
+  }, [blocked, changed, conditionId, edit, live, simulated, valid, writing]);
 
-  function changeScreen(page: number) {
+  const changeScreen = useCallback((page: number) => {
     if (writing || page === screen.current) return;
     setEdit(undefined);
     setResult(undefined);
     setScreen({ current: page, previous: screen.current });
-  }
+  }, [screen.current, writing]);
+  const returnPage = useCallback(() => changeScreen(screen.previous), [changeScreen, screen.previous]);
+  const simulateBit = useCallback((address: string, next: boolean) => {
+    setSimulatedSwitches(previous => previous[address] === next ? previous : { ...previous, [address]: next });
+  }, []);
 
   const writableScreen = screen.current === 2 || screen.current === 5 || screen.current === 6;
   const writeMessage = stale ? "采集值已变化，请取消后重新输入。"
@@ -210,8 +236,9 @@ export function HmiMonitor({ io, registers, workcell, frame }: HmiReadings & { w
 
   const status = <div className="hmi-statusbar" aria-label="HMI 采集状态">
     <span className="hmi-source" data-state={simulated ? "simulation" : live ? "online" : "offline"}>
-      {simulated ? "仿真 I/O" : live ? "PLC 在线" : "PLC 未连接"}
+      {simulated ? "仿真 I/O" : live ? "PLC 在线" : retained ? "PLC 已断线" : "PLC 未连接"}
     </span>
+    {retained && <span className="hmi-chip">显示上次读数</span>}
     {live && <>
       <span className="hmi-chip">{canWrite ? "WebPLC 读写" : "只读监视"}</span>
       {summary && <span className="hmi-chip">{summary.mode === "manual" ? "手动" : summary.mode === "auto" ? "自动" : "模式未知"}
@@ -220,8 +247,8 @@ export function HmiMonitor({ io, registers, workcell, frame }: HmiReadings & { w
   </div>;
   const canvas = <form className="hmi-screen-form" onSubmit={save}>
     <HmiOriginalScreen number={screen.current} readings={readings} changePage={changeScreen}
-      returnPage={() => changeScreen(screen.previous)} expanded={expanded} renderNumberField={renderNumberField}
-      simulateBit={simulated ? (address, next) => setSimulatedSwitches(previous => ({ ...previous, [address]: next })) : undefined} />
+      returnPage={returnPage} expanded={expanded} live={live} renderNumberField={renderNumberField}
+      simulateBit={simulated ? simulateBit : undefined} />
     {(writableScreen || simulated && screen.current === 3) && <div className="hmi-write-bar">
       <p id={conditionId}>{writeMessage}
         {!simulated && (screen.current === 2 || screen.current === 6) && " 动作按钮由现场触摸屏操作。"}
@@ -256,7 +283,7 @@ export function HmiMonitor({ io, registers, workcell, frame }: HmiReadings & { w
         <Input type="search" aria-label="搜索 HMI 点位" placeholder="点位地址或名称" value={search} onChange={event => setSearch(event.target.value)} />
         <span>{matching.length} / {project.tags.length}</span>
       </div>
-      {matching.length ? <Signals addresses={matching.map(tag => tag.address)} readings={readings} /> : <p>没有匹配的点位。</p>}
+      {matching.length ? <Signals addresses={matching.map(tag => tag.address)} readings={readings} live={live} /> : <p>没有匹配的点位。</p>}
     </section>}
   </section>;
 }

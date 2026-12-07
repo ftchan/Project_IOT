@@ -31,6 +31,7 @@ import {
   type Cycle,
   type Frame,
   type PlcBits,
+  type PlcReadings,
   type PlcRegisters,
   type QualityAnnouncement,
   type WorkcellStatus,
@@ -76,6 +77,7 @@ interface Props {
   abbLive: AbbLiveData | null;
   plcIO: PlcBits | null;
   plcRegisters: PlcRegisters | null;
+  lastPlcReadings: PlcReadings | null;
   entry: MonitorEntry;
   panelOpen: boolean;
   setPanelOpen(open: boolean): void;
@@ -1428,7 +1430,8 @@ function MonitorCard({ props }: { props: Props }) {
             <ProgramPanel frame={props.frame} abbLive={props.abbLive} />
           </TabsContent>
           <TabsContent value="hmi" className="monitor-panel">
-            <HmiMonitor io={props.plcIO} registers={props.plcRegisters} workcell={props.workcell} frame={props.frame} />
+            <HmiMonitor io={props.plcIO} registers={props.plcRegisters} lastReadings={props.lastPlcReadings}
+              workcell={props.workcell} frame={props.frame} />
           </TabsContent>
           {debugEnabled && <TabsContent value={ioDebugTab.id} className="monitor-panel monitor-io">
             <MonitorIoDebug

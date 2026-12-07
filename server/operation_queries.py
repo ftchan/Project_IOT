@@ -169,8 +169,11 @@ def cycle_range(row):
     }
 
 
-def quality_rows(query):
+def quality_rows(query, *, final_only=False):
     clauses, values = ["s.source IN ('camera', 'files', 'simulation')"], []
+    if final_only:
+        clauses.extend(("c.sequence = 2", "json_extract(c.result, '$.status') IN ('ok', 'ng', 'review')",
+                        "COALESCE(json_extract(c.result, '$.sampleOnly'), 0) = 0"))
     if query.cycleId:
         clauses.append("(s.workpiece = ? OR s.id = ?)")
         values.extend([query.cycleId, query.cycleId])

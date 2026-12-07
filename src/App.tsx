@@ -687,6 +687,7 @@ export function App() {
         onEvidence={showCapture} /> :
       <Monitor mode={mode} frame={frame} abbLive={playback ? null : abbLive} plcIO={playback ? null : telemetry?.plcIO ?? null}
         plcRegisters={playback ? null : telemetry?.plcRegisters ?? null} entry={monitorEntry}
+        lastPlcReadings={playback ? null : feed.getLastPlcReadings()}
         panelOpen={monitorPanelOpen} setPanelOpen={setMonitorPanelOpen}
         tab={monitorTab} setTab={setMonitorTab} registerRail={setMonitorRail}
         inspectionSelection={inspectionSelection} setInspectionSelection={setInspectionSelection}

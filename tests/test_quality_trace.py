@@ -142,7 +142,7 @@ class QualityTraceTests(unittest.TestCase):
         self.assertEqual(shot["captures"][0]["status"], "ng")
         event, = self.cell.snapshot()["qualityAnnouncements"]
         self.assertEqual(event["result"], "ng")
-        self.assertIn("质检不合格。现场图像检测显示，PCB 定位不可靠。", event["text"])
+        self.assertIn("质检不合格。\nPCB 定位不可靠。", event["text"])
         self.assertEqual(collector.vision_write_status()["state"], "queued")
         client = Mock(write_allowed=True)
         sampler = WebPlcSampler(client)
@@ -226,7 +226,7 @@ class QualityTraceTests(unittest.TestCase):
             payload = json.loads(completion.call_args.args[2])
             self.assertEqual(set(payload), {"inspection"})
         manual, = self.cell.snapshot()["qualityAnnouncements"]
-        self.assertIn("现场图像检测显示，胶路覆盖率", automatic["text"])
+        self.assertIn("质检合格。\n胶路覆盖率", automatic["text"])
         self.assertIn("拍照前已记录点胶轨迹", automatic["text"])
         self.assertIn("复核0.35 毫米胶宽", automatic["text"])
         self.assertNotIn("机器人", manual["text"])
@@ -251,7 +251,7 @@ class QualityTraceTests(unittest.TestCase):
         config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="deepseek-v4-pro"))
         with patch("server.quality_announcement.read_config", return_value=config), patch(
             "server.quality_announcement.request_completion",
-            return_value=('{"qualityFinding":"样图可见胶路边缘","qualityAdvice":"核对胶路边界"}', "stop"),
+            return_value=('{"qualityFinding":"预设图可见胶路边缘","qualityAdvice":"于北京时间8:05核对胶路边界"}', "stop"),
         ) as completion:
             for verdict, original in (("ok", self.bad), ("ng", self.good)):
                 with self.subTest(verdict=verdict):
@@ -276,8 +276,10 @@ class QualityTraceTests(unittest.TestCase):
                     self.assertEqual(b64decode(content[1]["image_url"]["url"].split(",", 1)[1]), presets[verdict])
                     event = self.cell.snapshot()["qualityAnnouncements"][-1]
                     self.assertEqual(event["analysisSource"], "deepseek")
-                    self.assertIn("样图可见胶路边缘", event["text"])
-                    self.assertIn("核对胶路边界", event["text"])
+                    self.assertIn("图像可见胶路边缘", event["text"])
+                    self.assertIn("于8点5分核对胶路边界", event["text"])
+                    self.assertNotIn("预设图", event["text"])
+                    self.assertNotIn("北京时间", event["text"])
         self.assertEqual(completion.call_count, 2)
 
         set_presets(self.camera_request(), PresetSettings(enabled=False))
@@ -376,7 +378,7 @@ class QualityTraceTests(unittest.TestCase):
         self.assertIsNotNone(shot["captures"][0]["glue"])
         event, = self.cell.snapshot()["qualityAnnouncements"]
         self.assertEqual((event["cycleId"], event["source"]), (workpiece, "live"))
-        self.assertIn("人工质检完成，判定合格。预设图像检测显示，胶路覆盖率", event["text"])
+        self.assertIn("人工判定合格。\n胶路覆盖率", event["text"])
         self.assertFalse(event["speechInOperationFeed"])
         self.assertTrue(event["imageUrl"])
         self.assertTrue(event["annotationUrl"].endswith("/2/overlay?combined=true"))
@@ -439,7 +441,10 @@ class QualityTraceTests(unittest.TestCase):
         self.assertEqual(evidence(missing["id"], 2, "image").body, self.good)
         self.assertIsNone(collector.vision_write_status())
         asyncio.run(background())
-        self.assertTrue(self.cell.snapshot()["qualityAnnouncements"][-1]["sampleOnly"])
+        sample = self.cell.snapshot()["qualityAnnouncements"][-1]
+        self.assertTrue(sample["sampleOnly"])
+        self.assertTrue(sample["text"].startswith("图像检测"))
+        self.assertNotRegex(sample["text"], "仿真|样图|实拍|现场照片")
         automatic = self.snap(self.good, trigger_id=trigger, announce=True, collector=collector)
         capture, = automatic["captures"]
         self.assertEqual((capture["status"], capture["evidenceSource"]), ("ng", "preset"))
@@ -448,7 +453,7 @@ class QualityTraceTests(unittest.TestCase):
         self.assertEqual(collector.vision_write_status()["verdict"], "ng")
         self.assertEqual(evidence(automatic["id"], 2, "image").body, self.good)
         live_event = self.cell.snapshot()["qualityAnnouncements"][-1]
-        self.assertIn("预设判定为不合格。预设图像检测合格。胶路覆盖率", live_event["text"])
+        self.assertIn("质检判定为不合格。\n图像检测合格。\n胶路覆盖率", live_event["text"])
 
         announce_simulated_capture(self.cell, {"board": "simulated-board", "decision": "ng", "capturedMs": 1700000000000})
         archived, = list_sessions("simulated-board")["sessions"]
@@ -457,7 +462,7 @@ class QualityTraceTests(unittest.TestCase):
         self.assertEqual(evidence(archived["id"], 2, "image").body, self.good)
         event = self.cell.snapshot()["qualityAnnouncements"][-1]
         self.assertEqual(event["id"], archived["id"])
-        self.assertIn("蓝图设定为不合格。样图检测合格。胶路覆盖率", event["text"])
+        self.assertIn("作业判定为不合格。\n图像检测合格。\n胶路覆盖率", event["text"])
         self.assertIn("胶宽中位值", event["text"])
 
         asyncio.run(upload_preset_photo(self.camera_request(self.bad), "ng"))
@@ -477,8 +482,8 @@ class QualityTraceTests(unittest.TestCase):
             capture = read_session(saved["id"])["captures"][0]
             simulated = "合格" if verdict == "ok" else "不合格"
             detected = "合格" if capture["presetAnalysis"]["status"] == "ok" else "不合格"
-            intro = (f"仿真质检{simulated}。图像检测显示，" if simulated == detected else
-                     f"蓝图设定为{simulated}。样图检测{detected}。")
+            intro = (f"质检{simulated}。\n" if simulated == detected else
+                     f"作业判定为{simulated}。\n图像检测{detected}。\n")
             self.assertTrue(event["text"].startswith(intro))
             self.assertTrue(event["text"][len(intro):])
             self.assertEqual(event["analysisSource"], "local")
@@ -639,7 +644,7 @@ class QualityTraceTests(unittest.TestCase):
         announce_simulated_capture(self.cell, expired)
         event, = self.cell.snapshot()["qualityAnnouncements"]
         self.assertEqual(event["imageUrl"], "")
-        self.assertIn("未取得可用的实拍照片", event["text"])
+        self.assertIn("暂无可用检测图像", event["text"])
 
     def test_blueprint_waits_at_inspection_for_the_simulated_camera_request(self):
         self.cell.set_io_debug(True)

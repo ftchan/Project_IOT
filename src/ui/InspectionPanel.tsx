@@ -7,6 +7,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { productionReportWording } from "../lib/reportWording";
 import { fmtTime, type Capture, type Cycle, type Frame, type QualityAnnouncement } from "../sim/types";
 import { getCycle } from "../sim/usePlayer";
 import {
@@ -226,13 +227,13 @@ function ArchivedOperationInspection({ cycleId, onReplay }: {
 
 function SimulatedInspection({ event }: { event: QualityAnnouncement }) {
   const [open, setOpen] = useState(false);
+  const report = event.text ?? event.reason;
   return <>
-    <CaptureSection image={event.annotationUrl ?? event.imageUrl} workpiece={event.cycleId}
-      rows={[]} reason={event.text ?? event.reason} missing="暂无仿真质检照片" preview
+    <CaptureSection image={event.annotationUrl ?? event.imageUrl} workpiece={productionReportWording(event.cycleId)}
+      rows={[]} reason={report ? productionReportWording(report) : undefined} missing="暂无质检照片" preview
       evidence={<>
         <time dateTime={event.capturedAt}>{time(event.capturedAt)}</time>
         <ResultBadge result={event.result} />
-        {event.imageUrl && <span>{event.evidenceSource === "preset" ? "预设照片" : "实拍照片"}</span>}
       </>} />
     {event.imageUrl && <div className="inspection-actions">
       <VisionRecordDialog record={open ? { id: event.id } : null} onOpenChange={setOpen}
@@ -374,7 +375,7 @@ export function InspectionPanel({
       {historicalCycleId && <ArchivedOperationInspection key={historicalCycleId} cycleId={historicalCycleId} onReplay={onReplay} />}
       {selection.kind === "latest" && simulation && (
         simulatedInspection ? <SimulatedInspection key={simulatedInspection.id} event={simulatedInspection} />
-          : <p className="inspection-connection" role="status">等待仿真质检</p>
+          : <p className="inspection-connection" role="status">等待质检结果</p>
       )}
       {showLiveLatest && latestError && (
         <p className="inspection-connection" role="status">

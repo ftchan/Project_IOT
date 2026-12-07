@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { productionReportWording } from "../lib/reportWording";
 import type { InspectionEvidence } from "../sim/types";
 import type { QualityCheck } from "../vision/api";
 import { PhotoPreviewTrigger, type OpenPhotoPreview } from "../vision/PhotoPreview";
@@ -31,16 +32,15 @@ export function InspectionEvidenceCard({ evidence: event, analysis, onPreview }:
 
   return <div className="quality-evidence">
     <header className="quality-photo-caption">
-      <strong>{event.sampleOnly ? "预设图报告" : event.judgmentSource === "operator" ? "人工质检" : event.source === "simulation" ? "仿真质检" : "现场质检"}</strong>
+      <strong>{event.sampleOnly ? "图像检测" : event.judgmentSource === "operator" ? "人工质检" : "视觉质检"}</strong>
       <span className="quality-photo-status" data-result={event.result}>
         {event.result === "ok" ? "OK" : "NG"}
       </span>
-      <span className="quality-evidence-id">{event.cycleId}</span>
-      {preset && <span>预设照片</span>}
+      <span className="quality-evidence-id">{productionReportWording(event.cycleId)}</span>
     </header>
     {analysis && <p className="quality-photo-analysis">{analysis}</p>}
     <div className="quality-photo-image">
-      <PhotoPreviewTrigger src={photoSource} alt={event.cycleId + (showAnnotation ? " OpenCV 质检标注" : " 质检原图")}
+      <PhotoPreviewTrigger src={photoSource} alt={productionReportWording(event.cycleId) + (showAnnotation ? " OpenCV 质检标注" : " 质检原图")}
         onPreview={onPreview} />
       {event.annotationUrl && <div role="group" aria-label="照片视图" className="quality-photo-views">
         {detailUrl && <button type="button" className="assistant-float-btn" aria-pressed={activeView === "detail"}
@@ -66,7 +66,7 @@ export function InspectionEvidenceCard({ evidence: event, analysis, onPreview }:
       </div>)}
     </dl>}
     {checks.length > 0 && <details className="quality-photo-checks">
-      <summary>{preset ? "样图测量" : "测量明细"}（{checks.length} 项）</summary>
+      <summary>测量明细（{checks.length} 项）</summary>
       <table>
         <thead><tr><th>检查项</th><th>实测</th><th>阈值</th><th>结果</th></tr></thead>
         <tbody>{checks.map(check => <tr key={check.key} data-state={check.state}>
@@ -78,7 +78,7 @@ export function InspectionEvidenceCard({ evidence: event, analysis, onPreview }:
       </table>
       {event.pose && <p>定位内点 {event.pose.inliers} · 匹配率 {event.pose.matchPct}% · 重投影误差 {event.pose.reprojectionPx} px</p>}
     </details>}
-    {(!event.located || outlineOnly) && event.reason && <p className="quality-photo-caption">{event.reason}</p>}
+    {(!event.located || outlineOnly) && event.reason && <p className="quality-photo-caption">{productionReportWording(event.reason)}</p>}
     {(!preset && event.judgmentSource !== "operator" || event.source === "live" && event.analysisSource) && <p className="quality-photo-caption">
       {!analysis ? "正在生成播报…" : event.analysisSource === "deepseek" ? "DeepSeek 分析" : "本地分析"}
     </p>}

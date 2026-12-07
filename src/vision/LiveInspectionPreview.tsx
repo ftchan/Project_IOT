@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { productionReportWording } from "../lib/reportWording";
 import type { QualityAnnouncement } from "../sim/types";
 import { Button, ResultBadge } from "../ui/common";
 import { PhotoPreviewTrigger, PhotoViewerDialog, type OpenPhotoPreview, type PhotoPreviewSelection } from "./PhotoPreview";
@@ -97,15 +98,14 @@ function InspectionPhoto({ event, seconds, paused, onPreview }: {
   }, [open, paused]);
 
   if (!open) return null;
-  const caption = event.source === "simulation" ? "仿真质检" : "现场质检";
+  const caption = "视觉质检";
   return <div className="live-inspection-preview">
     <section className="live-inspection-result" role="region" aria-label={caption + "结果"}>
       <header>
         <div className="live-inspection-caption">
-          <strong>{event.sampleOnly ? "预设图报告" : event.source === "simulation" ? caption : event.judgmentSource === "operator" ? "人工质检" : "自动质检"}</strong>
+          <strong>{event.sampleOnly ? "图像检测" : event.judgmentSource === "operator" ? "人工质检" : caption}</strong>
           <ResultBadge result={event.result} />
-          {event.evidenceSource === "preset" && <span>预设照片</span>}
-          <span>{event.cycleId}</span>
+          <span>{productionReportWording(event.cycleId)}</span>
         </div>
         <Button tone="plain" aria-label={`关闭${caption}结果`} icon={<X size={20} />} onClick={() => setOpen(false)} />
       </header>

@@ -35,6 +35,10 @@ function installPlaybackDom(dom, fetch) {
   const globals = {
     window, document: window.document, navigator: window.navigator,
     localStorage: window.localStorage, sessionStorage: window.sessionStorage, IS_REACT_ACT_ENVIRONMENT: true,
+    CustomEvent: window.CustomEvent, MutationObserver: window.MutationObserver, NodeFilter: window.NodeFilter,
+    HTMLElement: window.HTMLElement, HTMLFormElement: window.HTMLFormElement, HTMLInputElement: window.HTMLInputElement,
+    Element: window.Element, Node: window.Node, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+    getComputedStyle: window.getComputedStyle.bind(window),
     SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } },
     fetch,
   };
@@ -123,6 +127,49 @@ test("parallel playback instances serialize announcements, skip duplicates, and 
     assert.deepEqual(spoken, ["开始视觉检查阶段作业", "正在质检", "质检完成", "质检合格", "下一件开始"]);
   } finally {
     await act(async () => roots.forEach(root => root.unmount()));
+    dom.window.close();
+    restore();
+  }
+});
+
+test("assistant width can be dragged past half the viewport and saved at the new limit", async t => {
+  const vite = await createServer({
+    configFile: false, appType: "custom", optimizeDeps: { noDiscovery: true, include: [] },
+    resolve: { alias: { "@": fileURLToPath(new URL("../src", import.meta.url)) } },
+    server: { middlewareMode: true, ws: false, hmr: false, watch: null },
+  });
+  t.after(() => vite.close());
+  const dom = new JSDOM("<div id='root'></div>", { url: "http://127.0.0.1:18872/", pretendToBeVisual: true });
+  Object.defineProperty(dom.window, "innerWidth", { value: 1200, configurable: true });
+  dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  const restore = installPlaybackDom(dom, async () => Response.json([]));
+  const root = createRoot(document.getElementById("root"));
+  try {
+    const { MonitorAssistant } = await vite.ssrLoadModule("/src/ui/MonitorAssistant.tsx");
+    await act(async () => root.render(createElement(MonitorAssistant, {
+      active: true, frame: null, onEvidence() {}, onCommand() {},
+    })));
+    await act(async () => document.querySelector('button[aria-label^="产线助手（"]').click());
+    const handle = document.querySelector('.assistant-resize');
+    assert.equal(handle.getAttribute("aria-valuemax"), "1080");
+    assert.equal(handle.getAttribute("aria-valuenow"), "460");
+    handle.setPointerCapture = () => {};
+    const drag = (name, clientX) => {
+      const event = new window.MouseEvent(name, { clientX, button: 0, bubbles: true });
+      Object.defineProperties(event, { pointerId: { value: 1 }, isPrimary: { value: true } });
+      return act(async () => handle.dispatchEvent(event));
+    };
+    await drag("pointerdown", 460);
+    await drag("pointermove", 850);
+    assert.equal(handle.getAttribute("aria-valuenow"), "850");
+    await drag("pointermove", 1190);
+    await drag("lostpointercapture", 1190);
+    assert.equal(handle.getAttribute("aria-valuenow"), "1080");
+    assert.equal(localStorage.getItem("iot.monitor.assistant-width"), "1080");
+    await act(async () => handle.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true })));
+    assert.equal(handle.getAttribute("aria-valuenow"), "460");
+  } finally {
+    await act(async () => root.unmount());
     dom.window.close();
     restore();
   }
@@ -252,7 +299,7 @@ test("the monitor speaks the current stage and discards backlogged operation spe
     const firstReport = { ...oldQuality[0], id: "report-1", turnId: "turn-1", source: "live",
       completedAtMs: time + 9, text: "质检合格。现场图像检测显示，胶路覆盖率达标。" };
     const secondReport = { ...firstReport, id: "report-2", turnId: "turn-2", completedAtMs: time + 10,
-      text: "质检不合格。现场图像检测显示，发现胶路缺口。" };
+      text: "仿真质检不合格。非现场实拍。仿真来源的样图结果，发现胶路缺口，采样于北京时间2026-12-04T20:59:38Z。" };
     await render({ operationAnnouncements: latest, qualityAnnouncements: [firstReport] });
     assert.equal(activeUtterance.text, firstReport.text);
     const following = [...latest, stage("next-board", "拾取下一块板。", time + 10)];
@@ -262,7 +309,7 @@ test("the monitor speaks the current stage and discards backlogged operation spe
     await act(async () => finishSpeech());
     assert.equal(activeUtterance.text, "拾取下一块板。");
     await act(async () => finishSpeech());
-    assert.equal(activeUtterance.text, secondReport.text);
+    assert.equal(activeUtterance.text, "质检不合格。图像检测结果，发现胶路缺口，采样于2026年12月5日4点59分38秒。");
     await act(async () => finishSpeech());
     autoFinish = true;
     await render({ key: "new-page", workcell: { ...workcell, robotWorkState: 0, liveStage: "cure" } });

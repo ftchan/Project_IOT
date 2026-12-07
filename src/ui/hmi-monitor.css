@@ -114,11 +114,9 @@ img.hmi-native-control { max-width: none; }
 .hmi-native-number:focus-visible { outline: 2px solid #004484; outline-offset: -2px; }
 .hmi-native-number[aria-invalid="true"] { box-shadow: inset 0 -2px #a32424; }
 
-@media (prefers-reduced-motion: no-preference) {
-  .hmi-native-control[data-flash="2"] { animation: hmi-flash 1s step-end infinite; }
-}
-
-@keyframes hmi-flash { 50% { opacity: 0; } }
+.hmi-native-control[data-flash="2"] { box-shadow: inset 0 0 0 1px currentColor; }
+.hmi-native-control[data-last-reading] input,
+.hmi-value[data-last-reading] { opacity: .65; }
 
 .hmi-expanded[data-slot="dialog-content"] {
   width: min(calc(100vw - 24px), 1154px, max(540px, calc(166.667dvh - 210px)));

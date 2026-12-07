@@ -10,7 +10,9 @@ from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, uuid5
 from fastapi import HTTPException
 
-from .assistant_reply_format import FORMAT_INSTRUCTION, format_assistant_reply
+from .assistant_reply_format import (
+    FORMAT_INSTRUCTION, PRODUCTION_REPORT_INSTRUCTION, format_assistant_reply, format_report_text, report_lines,
+)
 from .operation_analysis import select_trajectory_points, trajectory_summary
 from .operation_archive import utc_stamp
 from .speech_replies import request_completion
@@ -79,11 +81,14 @@ def summarize_quality(capture):
 def _measurement_detail(capture):
     if capture["status"] == "ok":
         checks = {check["key"]: check for check in capture.get("checks", [])}
-        readings = [_measure(checks[key]) for key in ("coverage", "gap")
-                    if key in checks and _value(checks[key].get("value")) is not None]
+        readings = []
+        if (coverage := checks.get("coverage")) and _value(coverage.get("value")) is not None:
+            readings.append(_measure(coverage))
         width = _value((capture.get("glue") or {}).get("widthMedianPx"))
         if width is not None:
             readings.append(f"胶宽中位值{width:g}像素")
+        elif (gap := checks.get("gap")) and _value(gap.get("value")) is not None:
+            readings.append(_measure(gap))
         detail = "，".join(readings) or capture.get("reason") or "胶路指标达标"
         return detail.rstrip("。") + "。", []
 
@@ -91,15 +96,15 @@ def _measurement_detail(capture):
     return report.removeprefix("质检不合格。"), checks
 
 
-def _analysis_report(verdict, title, analysis, image_label):
+def _analysis_report(verdict, title, analysis):
     intro = f"{title}{'合格' if verdict == 'ok' else '不合格'}。"
     image_status = analysis.get("status") if analysis else None
     if image_status not in ("ok", "ng"):
-        return intro + f"暂无{image_label}结果。", []
+        return intro + "\n暂无图像检测结果。", []
     image_verdict = "合格" if image_status == "ok" else "不合格"
-    image_intro = f"{image_label}显示，" if image_status == verdict else f"{image_label}{image_verdict}。"
+    image_intro = f"图像检测{image_verdict}。\n" if image_status != verdict else ""
     detail, checks = _measurement_detail(analysis)
-    return intro + image_intro + detail, checks
+    return format_report_text(intro + "\n" + image_intro + detail), checks
 
 
 def inspection_trace(archive, cycle_id, start_ms, captured_at):
@@ -154,7 +159,7 @@ def _suggestions(capture, trace, image=None):
             "稀疏采样时建议补采，不能推断运行故障、完整路径或整周期状态。"
         )
     else:
-        prompt += "只写质检建议，不提机器人、轨迹或设备运动。"
+        prompt += "只写质检相关内容。"
     if image is not None:
         ai = ai.model_copy(update={"model": "deepseek-flash"})
         evidence["operatorVerdict"] = capture["operatorVerdict"]
@@ -165,13 +170,14 @@ def _suggestions(capture, trace, image=None):
             {"type": "image_url", "image_url": {"url": f"data:{media_type};base64,{b64encode(image).decode('ascii')}"}},
         ]
         prompt += (
-            "附图是操作员所选判定对应的预设照片。qualityFinding 用一句最多二十六字的话描述预设图中可确认的胶路特征，"
-            "无法确认时省略。结合附图和检测数据提出复核建议，操作员的判定已提交。"
+            "附图对应操作员所选判定。qualityFinding 用一句最多二十六字的话描述可确认的胶路特征，"
+            "无法确认或检测数据已说明时省略。结合附图和检测数据提出复核建议，操作员的判定已提交。"
         )
     else:
         content = json.dumps(evidence, ensure_ascii=False)
     raw, _ = request_completion(
-        ai, prompt + FORMAT_INSTRUCTION, content, request_timeout=12 if image is not None else 7, max_tokens=280,
+        ai, prompt + FORMAT_INSTRUCTION + PRODUCTION_REPORT_INSTRUCTION, content,
+        request_timeout=12 if image is not None else 7, max_tokens=280,
         response_format={"type": "json_object"}, thinking={"type": "disabled"},
     )
     response = json.loads(raw) if isinstance(raw, str) else None
@@ -181,7 +187,7 @@ def _suggestions(capture, trace, image=None):
     for field in fields:
         value = response.get(field)
         if isinstance(value, str):
-            value = format_assistant_reply(value.strip().rstrip("。！"))
+            value = format_assistant_reply(value.strip().rstrip("。！"), production_report=True).strip()
             if re.fullmatch(r"[\u4e00-\u9fffA-Za-z0-9%、，.＋－/ \-]{3,32}", value):
                 if field.startswith("robot") or not re.search(r"机器人|轨迹|TCP|关节|走位|OpenCV|放行", value, re.I):
                     result[field] = value + "。"
@@ -191,6 +197,8 @@ def _suggestions(capture, trace, image=None):
 def announce_quality(workcell, identifier, board, capture, source, trace_start_ms=None, *, image=None):
     preset = capture.get("evidenceSource") == "preset"
     manual = capture.get("judgmentSource") == "operator"
+    sample = capture.get("presetAnalysis")
+    reason = (sample or capture).get("reason")
     event = {
         "id": identifier, "turnId": str(uuid5(NAMESPACE_URL, f"pcba-inspection/{identifier}")),
         "cycleId": board, "capturedAt": capture["capturedAt"], "imageUrl": capture["imageUrl"],
@@ -198,7 +206,7 @@ def announce_quality(workcell, identifier, board, capture, source, trace_start_m
         "bindingSource": capture.get("bindingSource"), "completedAtMs": round(time.time() * 1000),
         "speechInOperationFeed": False,
         "checks": capture.get("checks", []), "located": capture.get("located", False),
-        "pose": capture.get("pose"), "reason": capture.get("reason"),
+        "pose": capture.get("pose"), "reason": format_report_text(reason) if reason else None,
     }
     if preset:
         event["evidenceSource"] = "preset"
@@ -207,22 +215,18 @@ def announce_quality(workcell, identifier, board, capture, source, trace_start_m
     if capture.get("overlayUrl") and (preset or not manual or capture.get("located")):
         event["annotationUrl"] = capture["overlayUrl"] + ("" if manual and not preset else "?combined=true")
     if preset:
-        sample = capture.get("presetAnalysis")
         sample_only = capture.get("sampleOnly", False)
         simulated_mismatch = source == "simulation" and sample and sample["status"] != capture["status"]
         automatic_mismatch = (capture.get("judgmentSource") == "automatic-preset" and sample and
                               sample["status"] != capture["status"])
-        title = ("样图检测" if sample_only else "仿真质检" if source == "simulation" else
-                 "人工质检完成，判定" if manual else "质检")
+        title = "图像检测" if sample_only else "人工判定" if manual else "质检"
         if simulated_mismatch:
-            title = "蓝图设定为"
+            title = "作业判定为"
         elif automatic_mismatch:
-            title = "预设判定为"
-        text, _ = _analysis_report(capture["status"], title, {**capture, **sample} if sample else None,
-                                   "样图检测" if simulated_mismatch else "图像检测" if source == "simulation" else "预设图像检测")
+            title = "质检判定为"
+        text, _ = _analysis_report(capture["status"], title, {**capture, **sample} if sample else None)
         if sample_only:
             event["sampleOnly"] = True
-            text = "相机未取得现场照片。" + text
         ai = {}
         if manual and image is not None:
             workcell.publish_quality_announcement(event)
@@ -230,7 +234,8 @@ def announce_quality(workcell, identifier, board, capture, source, trace_start_m
                 ai = _suggestions({**capture, "operatorVerdict": capture["status"], **(sample or {})}, None, image)
             except (HTTPException, OSError, ValueError):
                 pass
-        workcell.publish_quality_announcement({**event, "text": text + ai.get("qualityFinding", "") + ai.get("qualityAdvice", ""),
+        supplemental = [ai[field] for field in ("qualityFinding", "qualityAdvice") if ai.get(field) and ai[field] not in text]
+        workcell.publish_quality_announcement({**event, "text": report_lines("\n".join((text, *supplemental))),
                                                 "analysisSource": "deepseek" if ai else "local"})
         return
 
@@ -240,17 +245,18 @@ def announce_quality(workcell, identifier, board, capture, source, trace_start_m
             analysis = capture.get("liveAnalysis")
             if manual and analysis:
                 analysis = {**capture, **analysis}
-        title = "人工质检完成，判定" if manual else "质检"
-        text, checks = _analysis_report(capture["status"], title, analysis, "现场图像检测")
+        title = "人工判定" if manual else "质检"
+        text, checks = _analysis_report(capture["status"], title, analysis)
         if not analysis or analysis.get("status") not in ("ok", "ng"):
             workcell.publish_quality_announcement({**event, "text": text, "analysisSource": "local"})
             return
     elif capture.get("liveAnalysis"):
         analysis = {**capture, **capture["liveAnalysis"]}
-        text, checks = _analysis_report(capture["status"], "仿真质检", analysis, "实拍图像检测")
+        text, checks = _analysis_report(capture["status"], "质检", analysis)
     elif not capture["imageUrl"]:
         verdict = "合格" if capture["status"] == "ok" else "不合格"
-        workcell.publish_quality_announcement({**event, "text": f"仿真质检{verdict}。{capture['reason']}", "analysisSource": "local"})
+        workcell.publish_quality_announcement({**event, "reason": "暂无可用检测图像。",
+                                                "text": f"作业判定{verdict}。\n暂无可用检测图像。", "analysisSource": "local"})
         return
     else:
         text, checks = summarize_quality(analysis)
@@ -265,7 +271,7 @@ def announce_quality(workcell, identifier, board, capture, source, trace_start_m
             pass
     key = checks[0]["key"] if checks else None
     if analysis["status"] != capture["status"]:
-        quality_advice = "建议复核判定和实拍图像检测的差异。"
+        quality_advice = "建议复核判定与图像检测结果的差异。"
     elif analysis["status"] == "ok":
         quality_advice = "建议保持当前点胶设置，按计划抽检。"
     elif (analysis.get("pose") or {}).get("method") == "outline":
@@ -286,4 +292,5 @@ def announce_quality(workcell, identifier, board, capture, source, trace_start_m
         advice = ("建议复核点胶和到达相机位的走位。" if any(s["adjacentPairsWithinOneSecond"] for s in trace["stages"])
                   else "建议补采轨迹后评估走位。")
         text += ai.get("robotFinding", finding) + ai.get("robotAdvice", advice)
-    workcell.publish_quality_announcement({**event, "text": text, "analysisSource": "deepseek" if ai else "local"})
+    workcell.publish_quality_announcement({**event, "text": report_lines(format_report_text(text)),
+                                            "analysisSource": "deepseek" if ai else "local"})

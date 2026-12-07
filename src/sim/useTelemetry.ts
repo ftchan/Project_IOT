@@ -1,11 +1,22 @@
 import { useEffect, useState } from "react";
-import { LINE_API, PROCESS, type Frame, type OperationAnnouncement, type QualityAnnouncement, type Snapshot, type WorkcellStatus } from "./types";
+import { LINE_API, PROCESS, type Frame, type OperationAnnouncement, type PlcReadings, type QualityAnnouncement,
+  type Snapshot, type WorkcellStatus } from "./types";
 
 export type Connection = "connecting" | "online" | "offline";
 
 const uiNotifyIntervalMs = 85;
 const maxTelemetrySamples = 1200;
 const keepTelemetrySamples = 1000;
+
+function retainPlcValues<T>(previous: Readonly<Record<string, T>> | null, incoming?: Readonly<Record<string, T>> | null) {
+  let updated: Record<string, T> | undefined;
+  for (const [address, value] of Object.entries(incoming ?? {})) {
+    if (value == null || previous?.[address] === value) continue;
+    updated ??= { ...previous };
+    updated[address] = value;
+  }
+  return updated ?? previous;
+}
 
 function createTelemetryFeed() {
   const listeners = new Set<() => void>();
@@ -17,6 +28,7 @@ function createTelemetryFeed() {
   let qualityAnnouncements: QualityAnnouncement[] = [];
   let operationAnnouncements: OperationAnnouncement[] = [];
   let liveCaptureId: string | null = null;
+  let lastPlcReadings: PlcReadings = { io: null, registers: null };
   let workcellKey: string | undefined;
   let lastNotifyAt = 0;
   let pendingNotify: number | undefined;
@@ -71,6 +83,7 @@ function createTelemetryFeed() {
     getSimulationCaptureId: () => snapshot?.simulationCaptureId ?? null,
     getPlcIO: () => snapshot?.plcIO ?? null,
     getPlcRegisters: () => snapshot?.plcRegisters ?? null,
+    getLastPlcReadings: () => lastPlcReadings,
     samples,
     receive(message: Snapshot, fromSocket: boolean) {
       const prevSnapshot = snapshot;
@@ -85,6 +98,11 @@ function createTelemetryFeed() {
         currentFrame = message.frame;
       }
       snapshot = message;
+      if (message.workcell?.plc === "online" && !message.workcell.ioDebugEnabled) {
+        const io = retainPlcValues(lastPlcReadings.io, message.plcIO);
+        const registers = retainPlcValues(lastPlcReadings.registers, message.plcRegisters);
+        if (io !== lastPlcReadings.io || registers !== lastPlcReadings.registers) lastPlcReadings = { io, registers };
+      }
       const events = message.qualityAnnouncements ?? [];
       const announcementChanged = events.length !== qualityAnnouncements.length || events.some((event, index) =>
         event.id !== qualityAnnouncements[index]?.id || event.text !== qualityAnnouncements[index].text);

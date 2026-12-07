@@ -79,7 +79,7 @@
 .assistant-resize-badge {
   position: absolute;
   top: 50%;
-  left: calc(100% + 6px);
+  right: calc(100% + 6px);
   transform: translateY(-50%);
   padding: 3px 8px;
   border: 1px solid var(--ef-ink);
@@ -538,6 +538,7 @@
   margin: 2px 10px 8px;
   font-size: .79rem;
   line-height: 1.5;
+  white-space: pre-wrap;
 }
 
 .quality-photo-caption {
@@ -1221,7 +1222,7 @@
 }
 
 .assistant-message[data-structured="true"] {
-  width: min(100%, 44rem);
+  width: 100%;
   max-width: 100%;
   padding: 15px 17px;
   border-radius: 0;
@@ -1261,7 +1262,6 @@
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
-.assistant-time-zone { color: var(--ef-ink-2); font-size: 0.75rem; font-weight: 400; white-space: nowrap; }
 
 .assistant-notes {
   display: grid;

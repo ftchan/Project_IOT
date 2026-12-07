@@ -2,11 +2,12 @@ import { ArrowUp, History, Mic, MicOff, Plus, Settings2, Square, SquarePen, Tras
 import { AnimatePresence, domAnimation, LazyMotion, useReducedMotion } from "motion/react";
 import { div as MotionDiv } from "motion/react-m";
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties,
-  type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+  type KeyboardEvent, type PointerEvent } from "react";
 import { AnimatedCircularProgressBar } from "@/components/ui/animated-circular-progress-bar";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
+import { productionReportWording } from "../lib/reportWording";
 import { clamp, fmtTime, STEPS, type Frame, type OperationAnnouncement, type QualityAnnouncement, type WorkcellStatus } from "../sim/types";
 import { robotStateLabel } from "../sim/workcellIo";
 import { Button, formatBeijingDateTime } from "./common";
@@ -31,10 +32,11 @@ const noOperationAnnouncements: OperationAnnouncement[] = [];
 const tokenNumber = new Intl.NumberFormat("zh-CN");
 const contextPercent = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 2 });
 const minVisibleContextArc = 4;
-const zonedTimestamp = /(?<!\d)\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})(?!\d)/gi;
+const reportTimestamp = /(?<!\d)\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?(?!\d)/gi;
 const unfinishedTimestamp = /(?<!\d)\d{4}-\d{2}-\d{2}T[\d:.+-]*$/i;
 const widthKey = "iot.monitor.assistant-width";
 const minWidth = 360;
+const maxWidthRatio = 0.9;
 const fixedReplyDelay = 550;
 const bubbleEase = [0.22, 1, 0.36, 1] as const;
 const stoppedStatus: Partial<Record<string, string>> = {
@@ -60,8 +62,7 @@ function readAssistantWidth() {
 }
 
 function assistantWidthLimit() {
-  const halfViewport = Math.floor(window.innerWidth * 0.5);
-  return Math.max(minWidth, Math.min(window.innerWidth - 24, halfViewport));
+  return Math.max(minWidth, Math.floor(window.innerWidth * maxWidthRatio));
 }
 
 function defaultAssistantWidth() {
@@ -94,7 +95,7 @@ function analyzeWorkpiece(frame: Frame | null): Reply {
   };
   if (!result) return {
     title: "当前正在" + (STEPS[frame.stageIndex]?.label ?? frame.stage),
-    text: frame.cycleId + " · 等待红胶复检",
+    text: productionReportWording(frame.cycleId) + " · 等待红胶复检",
   };
   const label = { ng: "胶路检查不合格", ok: "胶路检查通过", located: "已定位" }[result.result];
   const gap = result.measurements.gapMm;
@@ -142,26 +143,31 @@ function formatContextRatio(ratio: number) {
   return `${Math.round(pct)}%`;
 }
 
-function formatReplyTimes(text: string, streaming = false): ReactNode {
-  const formatted: ReactNode[] = [];
-  let start = 0;
-  for (const match of text.matchAll(zonedTimestamp)) {
-    const [original] = match;
-    const dateTime = original.replace(" ", "T").toUpperCase();
-    const date = new Date(dateTime);
-    if (Number.isNaN(date.getTime())) continue;
-    formatted.push(text.slice(start, match.index), (
-      <time key={match.index} dateTime={dateTime}>
-        {formatBeijingDateTime(date, "minute")}{" "}
-        <span className="assistant-time-zone">北京时间</span>
-      </time>
-    ));
-    start = match.index + original.length;
-  }
-  const tail = text.slice(start);
-  if (streaming) formatted.push(tail.replace(unfinishedTimestamp, ""));
-  else formatted.push(tail);
-  return formatted;
+function reportDateTime(date: Date, precision: "minute" | "second" = "second") {
+  const [day, clock] = formatBeijingDateTime(date, precision).split(" ");
+  const [year, month, dateOfMonth] = day.split(".").map(Number);
+  const [hour, minute, second] = clock.split(":").map(Number);
+  return `${year}年${month}月${dateOfMonth}日${hour}点${minute}分`
+    + (precision === "second" ? `${second}秒` : "");
+}
+
+function formatReplyTimes(text: string, streaming = false, report = false) {
+  const content = streaming ? text.replace(unfinishedTimestamp, "") : text;
+  const formatted = content.replace(reportTimestamp, timestamp => {
+    const iso = timestamp.replace(" ", "T").toUpperCase();
+    const date = new Date(/(?:Z|[+-]\d{2}:\d{2})$/.test(iso) ? iso : `${iso}+08:00`);
+    return Number.isNaN(date.getTime()) ? timestamp : reportDateTime(date, /T\d{2}:\d{2}:/.test(iso) ? "second" : "minute");
+  })
+    .replace(/(?:[（(] *)?(?:北京时间|上海时间|中国标准时间|中国时间|东八区(?:时间)?|协调世界时|格林尼治标准时间|当地时间|本地时间|\b(?:UTC|GMT)(?:[+-]\d{1,2}(?::[0-5]\d)?)?\b|\bCST\b)(?: *[）)])?(?: *[:：] *)?/gi, "")
+    .replace(/(?<![\d:：])(\d{1,2})[:：]([0-5]\d)(?:[:：]([0-5]\d)(?:\.\d+)?)?(?![\d:：])/g,
+      (_, hour: string, minute: string, second?: string) => `${Number(hour)}点${Number(minute)}分${second ? `${Number(second)}秒` : ""}`)
+    .replaceAll("预设图像", "图像")
+    .replace(/预设(?:样图|图(?:片)?|照片)/g, "样图");
+  return report ? productionReportWording(formatted) : formatted;
+}
+
+function isProductionReply(reply?: Reply) {
+  return Boolean(reply?.ai?.structured || reply?.evidence);
 }
 
 function AssistantOrb({
@@ -443,7 +449,7 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
       replyPlaybackRef.current = settings;
       setReplyPlayback(settings);
       const speech = reply.speech;
-      const text = speech?.text ?? [reply.title, reply.text].filter(Boolean).join("。");
+      const text = formatReplyTimes(speech?.text ?? [reply.title, reply.text].filter(Boolean).join("。"), false, isProductionReply(reply));
       if (settings.engine === "system") playback.enqueueSystem(text, settings.speed);
       else playback.enqueue(text, speech?.voice);
     } catch (error) {
@@ -479,7 +485,7 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
         return;
       }
       updateBubble();
-      playback.enqueueInspection(text, settings, (played, problem) => {
+      playback.enqueueInspection(formatReplyTimes(text, false, true), settings, (played, problem) => {
         if (id) {
           queuedQualitySpeech.current.delete(id);
           if (played) {
@@ -857,7 +863,8 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
       const withCorrection = correctionNote
         ? { ...result, notes: [correctionNote, ...(result.notes ?? [])] }
         : result;
-      const speechText = withCorrection.speech?.text ?? [withCorrection.title, withCorrection.text].filter(Boolean).join("。");
+      const replyText = withCorrection.speech?.text ?? [withCorrection.title, withCorrection.text].filter(Boolean).join("。");
+      const speechText = isProductionReply(withCorrection) ? productionReportWording(replyText) : replyText;
       if (settings.engine === "system") {
         reply({ ...withCorrection, speech: withCorrection.error ? undefined : { text: speechText, systemRate: settings.speed } });
         if (play) {
@@ -1041,6 +1048,7 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
           : frame?.cycleId ? `${frame.cycleId}${stageLabel ? ` / ${stageLabel}` : ""}` : "就绪";
   const floatUserText = input.partial || activeFloatTurn?.text || floatNote?.user || "";
   const floatReply = activeFloatTurn?.reply;
+  const floatReport = isProductionReply(floatReply);
   const floatPreview = activeFloatTurn?.preview;
   const floatReplyText = floatReply?.text || floatPreview || floatNote?.reply || "";
   const floatStatusLabel = input.status === "finalizing" ? "识别中"
@@ -1073,7 +1081,7 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
                 </div>
               </div>
               <div className="assistant-float-reply quality-bubble-body">
-                <InspectionEvidenceCard key={qualityEvent.id} evidence={qualityEvent} analysis={qualityEvent.text}
+                <InspectionEvidenceCard key={qualityEvent.id} evidence={qualityEvent} analysis={qualityEvent.text && formatReplyTimes(qualityEvent.text, false, true)}
                   onPreview={openInspectionPhoto} />
                 {qualityBubble?.problem && <p className="quality-photo-caption assistant-error" role="status">{qualityBubble.problem}</p>}
               </div>
@@ -1125,14 +1133,14 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
               <div className="assistant-float-reply" data-error={floatReply?.error || undefined}>
                 {floatReply ? (
                   <>
-                    {floatReply.title && <h4>{formatReplyTimes(floatReply.title)}</h4>}
-                    {floatReply.text && <p>{formatReplyTimes(floatReply.text)}</p>}
+                    {floatReply.title && <h4>{formatReplyTimes(floatReply.title, false, floatReport)}</h4>}
+                    {floatReply.text && <p>{formatReplyTimes(floatReply.text, false, floatReport)}</p>}
                     {!!floatReply.facts?.length && (
                       <dl className="assistant-float-facts">
                         {floatReply.facts.slice(0, 3).map((fact, index) => (
                           <div key={index}>
-                            <dt>{formatReplyTimes(fact.label)}</dt>
-                            <dd>{formatReplyTimes(fact.value)}</dd>
+                            <dt>{formatReplyTimes(fact.label, false, floatReport)}</dt>
+                            <dd>{formatReplyTimes(fact.value, false, floatReport)}</dd>
                           </div>
                         ))}
                       </dl>
@@ -1331,7 +1339,7 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
                           <span className="assistant-history-copy">
                             <strong>{item.title}</strong>
                             <span className="assistant-history-meta ef-field">
-                              <span>{formatBeijingDateTime(new Date(item.updatedAt), "minute")}</span>
+                              <span>{reportDateTime(new Date(item.updatedAt), "minute")}</span>
                               <span aria-hidden="true">│</span>
                               <span>{item.turnCount} 轮对话</span>
                             </span>
@@ -1383,6 +1391,7 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
               {turns.map(turn => {
                 const animateTurn = !reduceMotion && liveTurnIds.current.has(turn.id);
                 const pending = !turn.reply && !turn.preview;
+                const report = turn.source === "inspection" || isProductionReply(turn.reply);
                 return (
                   <div className="assistant-turn" key={turn.id}>
                     {turn.source !== "inspection" && <MotionDiv className="assistant-message is-user"
@@ -1409,26 +1418,27 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
                           initial={animateTurn ? { opacity: 0, y: 4 } : false}
                           animate={{ opacity: 1, y: 0 }}
                           transition={{ duration: 0.22, ease: bubbleEase }}>
-                          {turn.inspection ? <InspectionEvidenceCard evidence={turn.inspection} analysis={turn.reply.text}
+                          {turn.inspection ? <InspectionEvidenceCard evidence={turn.inspection} analysis={formatReplyTimes(turn.reply.text, false, true)}
                             onPreview={openInspectionPhoto} /> : <>
-                            {turn.reply.title && <h3>{formatReplyTimes(turn.reply.title)}</h3>}
-                            {turn.source === "inspection" && <small>{turn.text}</small>}
-                            {turn.reply.text && <p>{formatReplyTimes(turn.reply.text)}</p>}
+                            {turn.reply.title && <h3>{formatReplyTimes(turn.reply.title, false, report)}</h3>}
+                            {turn.source === "inspection" && <small>{productionReportWording(turn.text)}</small>}
+                            {turn.reply.text && <p>{formatReplyTimes(turn.reply.text, false, report)}</p>}
                           </>}
                           {turn.reply.speech?.audioError && <small className="assistant-error">语音暂不可用，可点击「播报回复」重试。</small>}
                           {!!turn.reply.facts?.length && <dl className="assistant-facts">
                             {turn.reply.facts.map((fact, index) => (
-                              <div key={index}><dt>{formatReplyTimes(fact.label)}</dt><dd>{formatReplyTimes(fact.value)}</dd></div>
+                              <div key={index}><dt>{formatReplyTimes(fact.label, false, report)}</dt><dd>{formatReplyTimes(fact.value, false, report)}</dd></div>
                             ))}
                           </dl>}
                           {!!turn.reply.notes?.length && <ul className="assistant-notes">
-                            {turn.reply.notes.map((note, index) => <li key={index}>{formatReplyTimes(note)}</li>)}
+                            {turn.reply.notes.map((note, index) => <li key={index}>{formatReplyTimes(note, false, report)}</li>)}
                           </ul>}
                           {!!turn.reply.sources?.length && <small className="assistant-data-sources">
                             数据来源 · {turn.reply.sources.map(source => source.label + (source.truncated ? "（部分记录）" : "")).join("、")}
                           </small>}
                           {turn.reply.evidence && (
-                            <small>胶路拍照{turn.reply.evidence.at != null && " · " + fmtTime(turn.reply.evidence.at)}</small>
+                            <small>胶路拍照{turn.reply.evidence.at != null && " · " + fmtTime(turn.reply.evidence.at, false)
+                              .replace(":", "分") + "秒"}</small>
                           )}
                           {(turn.reply.evidence || turn.reply.title || turn.reply.speech) && (
                             <div className="assistant-message-actions">
@@ -1528,7 +1538,7 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
           data-resizing={isResizing || undefined}
           aria-label="调整产线助手宽度" aria-controls={threadId} aria-valuemin={minWidth} aria-valuemax={widthLimit}
           aria-valuenow={drawerWidth} aria-valuetext={`${drawerWidth} 像素（约 ${widthPercent}% 宽度）`}
-          title="拖动调整宽度（最大 50%），双击恢复默认"
+          title="拖动调整宽度（最大 90%），双击恢复默认"
           onPointerDown={startWidthDrag} onPointerMove={moveWidthDrag} onLostPointerCapture={endWidthDrag}
           onKeyDown={resizeWithKeyboard} onDoubleClick={resetWidth}>
           {isResizing && (

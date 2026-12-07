@@ -43,6 +43,7 @@ export interface Capture {
 
 export type PlcBits = Readonly<Record<string, boolean | 0 | 1>>;
 export type PlcRegisters = Readonly<Record<string, number | undefined>>;
+export type PlcReadings = { io: PlcBits | null; registers: PlcRegisters | null };
 
 interface FrameBase {
   cycleId: string;

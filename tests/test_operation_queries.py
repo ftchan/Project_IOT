@@ -114,16 +114,74 @@ class OperationQueriesTest(TestCase):
             ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
             commands = load_settings().command_index()
             self.assertEqual(spoken_command(commands, "打开视觉质检"), "show_inspection")
-            for question in ("查看视觉质检结果", "最近一次视觉质检结果", "查询相机拍照结果"):
+            for question in ("查看视觉质检结果", "最近一次视觉质检结果", "最新一期视觉质检结果", "查询相机拍照结果"):
                 self.assertIsNone(spoken_command(commands, question))
                 reply = ask(OperationQuestion(question=question, contextCycleId="LIVE-101", contextStage="dispense"), localOnly=True)
                 newest = reply["answer"]["facts"][0]
                 self.assertEqual(newest["label"], "VIS-LATEST")
-                self.assertIn("NG（不合格），人工判定，预设图", newest["value"])
-                if "最近一次" in question:
+                self.assertEqual(newest["value"], "2026年11月25日14点0分1秒，NG（不合格），人工判定")
+                if "最近一次" in question or "最新一期" in question:
                     self.assertEqual(len(reply["answer"]["facts"]), 1)
+                    self.assertEqual(len(reply["answer"]["text"].splitlines()), 2)
             reply = ask(OperationQuestion(question="工件 LIVE-101 的视觉质检结果"), localOnly=True)
             self.assertIn("OK（合格）", reply["answer"]["text"])
+
+    def test_assistant_compares_recent_quality_records_and_ranks_within_the_requested_scope(self):
+        config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="test-model"))
+        with patch.dict(os.environ, {"IOT_VISION_DB": str(self.archive.path.parent / "vision.sqlite3")}), patch(
+            "server.operation_assistant.read_config", return_value=config,
+        ), patch("server.operation_assistant.request_completion") as upstream:
+            with vision_database() as db:
+                for index, (status, coverage, gap, sample_only) in enumerate((
+                    ("ok", 98.3, 2, False), ("ok", 98.3, 7, False), ("ng", 75, 21, False), ("ok", 100, 0, True),
+                ), start=1):
+                    record_id, board = f"VIS-{index}", f"LIVE-10{index}"
+                    captured = (self.when + timedelta(seconds=index)).isoformat(timespec="milliseconds")
+                    recipe = '{"id":"pcb","revision":2,"name":"PCB"}'
+                    result = {"status": status, "sampleOnly": sample_only,
+                              "glue": {"coveragePct": coverage, "longestGapPx": gap}}
+                    db.execute("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, 0)", (record_id, board, "camera", captured, recipe))
+                    db.execute("INSERT INTO captures VALUES (?, ?, ?, ?, ?, ?)",
+                               (record_id, 2, captured, json.dumps(result), b"image", b"overlay"))
+            ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+            commands = load_settings().command_index()
+            compare = "对比最新两期的视频质检结果"
+            self.assertIsNone(spoken_command(commands, compare))
+            self.assertIsNone(spoken_command(commands, "比一下视觉质检"))
+            comparison = ask(OperationQuestion(question=compare, contextCycleId="LIVE-101"), stream=True)["answer"]
+            self.assertEqual([fact["label"] for fact in comparison["facts"]], ["LIVE-103", "LIVE-102"])
+            self.assertEqual(comparison["text"].splitlines()[0], "第2条较好。")
+            self.assertIn("第1条，不合格", comparison["text"])
+            self.assertIn("胶路覆盖率 98.3%", comparison["text"])
+
+            best = ask(OperationQuestion(question="哪一期的质检结果最好？"), localOnly=True)["answer"]
+            self.assertEqual(best["facts"][0]["label"], "LIVE-101")
+            self.assertIn("最长缺口更短", best["text"])
+            follow_up = OperationQuestion(question="那哪一期更好？", history=[{
+                "question": compare, "answer": comparison["text"], "structured": True,
+            }])
+            scoped_best = ask(follow_up)["answer"]
+            self.assertEqual(scoped_best["facts"][0]["label"], "LIVE-102")
+            self.assertEqual(len(scoped_best["facts"]), 2)
+            named = ask(OperationQuestion(question="比较工件 LIVE-101 和工件 LIVE-103 的质检结果"))["answer"]
+            self.assertEqual([fact["label"] for fact in named["facts"]], ["LIVE-101", "LIVE-103"])
+            recent = ask(OperationQuestion(question="查询最近三条质检记录"))["answer"]
+            self.assertEqual(len(recent["facts"]), 3)
+            worst = ask(OperationQuestion(question="哪次质检结果最差"))["answer"]
+            self.assertEqual(worst["facts"][0]["label"], "LIVE-103")
+            with vision_database() as db:
+                db.execute("UPDATE sessions SET recipe = ? WHERE id = 'VIS-2'", ('{"id":"different","revision":2}',))
+            tied = ask(OperationQuestion(question="哪一期的质检结果最好？"))["answer"]
+            self.assertIn("2条记录并列", tied["text"])
+            self.assertIn("缺少可比条件", tied["text"])
+            with vision_database() as db:
+                db.execute("UPDATE sessions SET source = 'simulation', workpiece = '仿真 103' WHERE id = 'VIS-3'")
+                db.execute("UPDATE captures SET result = json_set(result, '$.evidenceSource', 'preset') WHERE session_id = 'VIS-3'")
+            for question in (compare, "查询 VIS-3 的视觉质检结果"):
+                report = ask(OperationQuestion(question=question), localOnly=True)["answer"]
+                self.assertEqual(report["facts"][0]["label"], "103")
+                self.assertNotRegex(json.dumps(report, ensure_ascii=False), "仿真|样图|非现场实拍")
+            upstream.assert_not_called()
 
     def test_chinese_question_extracts_function_stage_and_beijing_time(self):
         resources, query = requested_data(OperationQuestion(
@@ -403,16 +461,18 @@ class OperationQueriesTest(TestCase):
     def test_generated_operation_formats_split_durations_and_units_in_all_fields(self):
         settings = AISettings(apiUrl="https://api.deepseek.com", model="test-model")
         raw = {
-            "text": "累计耗时:04:59:38.76，采样于 2026-12-05T04:59:38.76+08:00，胶宽 0.35mm",
-            "title": "胶宽（mm）和时间",
-            "facts": [{"label": "移速 (mm/s)", "value": "12 mm/s"}, {"label": "I0.0", "value": "1"}],
-            "notes": ["等待了 76125ms，检测面积 2.5 mm²。"],
+            "text": "累计耗时:04:59:38.76。非现场实拍。采样于北京时间：2026-12-04T20:59:38.76Z。仿真来源的样图结果，胶宽 0.35mm",
+            "title": "仿真胶宽（mm）和时间",
+            "facts": [{"label": "移速 (mm/s)", "value": "12 mm/s"}, {"label": "I0.0", "value": "1"},
+                      {"label": "采样时刻", "value": "中国标准时间 04：59：38（UTC+08:00）"}],
+            "notes": ["等待了 76125ms，检测面积 2.5 mm²。", "上午08:15补拍。", "非现场实拍。"],
         }
         expected = {
-            "text": "累计耗时:299 分 38 秒，采样于 2026-12-05T04:59:38+08:00，胶宽 0.35 毫米",
+            "text": "累计耗时:299 分 38 秒。\n采样于2026年12月5日4点59分38秒。\n图像检测结果，胶宽 0.35 毫米",
             "title": "胶宽（毫米）和时间",
-            "facts": [{"label": "移速 (毫米每秒)", "value": "12 毫米每秒"}, {"label": "I0.0", "value": "1"}],
-            "notes": ["等待了 1 分 16 秒，检测面积 2.5 平方毫米。"],
+            "facts": [{"label": "移速 (毫米每秒)", "value": "12 毫米每秒"}, {"label": "I0.0", "value": "1"},
+                      {"label": "采样时刻", "value": "4点59分38秒"}],
+            "notes": ["等待了 1 分 16 秒，检测面积 2.5 平方毫米。", "上午8点15分补拍。"],
         }
         encoded = json.dumps(raw, ensure_ascii=False)
         fragments = [(char, None) for char in encoded] + [("", "stop")]
@@ -420,6 +480,13 @@ class OperationQueriesTest(TestCase):
             events = [json.loads(event[5:]) for event in stream_operation_answer(settings, "作业时长", [], "", [], None)]
         self.assertEqual("".join(event["text"] for event in events[:-1]), expected["text"])
         self.assertEqual(events[-1]["result"]["answer"], expected)
+        speech = Mock()
+        speech.finish.return_value = {}
+        with patch("server.operation_assistant.stream_completion", return_value=iter(fragments)):
+            list(stream_operation_answer(settings, "作业时长", [], "", [], None, speech=speech))
+        for call in speech.offer.call_args_list:
+            self.assertTrue(expected["text"].startswith(call.args[0]))
+        speech.finish.assert_called_once_with(expected["text"])
 
     def test_truncated_stream_preserves_preview_as_incomplete_analysis(self):
         settings = AISettings(apiUrl="https://api.deepseek.com", model="test-model")
@@ -445,13 +512,14 @@ class OperationQueriesTest(TestCase):
 
         text = "建议先复核点胶段的停留和 RAPID 行号。"
         long_text = text * 38 + "完成复核后，再比较两轮作业。"
+        formatted = long_text.replace("。", "。\n", 3)
         complete = json.dumps({"text": text, "title": "轨迹分析"}, ensure_ascii=False)
         complete_long = json.dumps({"text": long_text, "title": "轨迹分析"}, ensure_ascii=False)
         cases = (
             (complete, "stop", "轨迹分析", text, []),
-            (complete_long, "stop", "轨迹分析", long_text, []),
-            (complete_long[:-1] + ',"facts":[', "length", "作业分析", long_text, ["附加明细未完整返回，已保留分析正文。"]),
-            ('{"text":"' + long_text, None, "作业分析（未完成）", long_text, ["AI 接口响应超时，请稍后重试。"]),
+            (complete_long, "stop", "轨迹分析", formatted, []),
+            (complete_long[:-1] + ',"facts":[', "length", "作业分析", formatted, ["附加明细未完整返回，已保留分析正文。"]),
+            ('{"text":"' + long_text, None, "作业分析（未完成）", formatted, ["AI 接口响应超时，请稍后重试。"]),
         )
         for content, finish, title, expected_text, notes in cases:
             with self.subTest(title=title, finish=finish):
@@ -489,7 +557,7 @@ class OperationQueriesTest(TestCase):
         with patch("server.operation_assistant.request_completion", return_value=(json.dumps(answer), "stop")) as upstream:
             result = structured_answer(settings, question.question, [], history=question.history)
 
-        self.assertEqual(result, answer)
+        self.assertEqual(result, {**answer, "text": text.replace("程序行。先", "程序行。\n先", 3)})
         self.assertEqual(json.loads(upstream.call_args.args[2])["history"], [{"question": original, "answer": text}])
 
     def test_generated_record_reply_omits_ids_from_all_fields_and_streamed_speech(self):
