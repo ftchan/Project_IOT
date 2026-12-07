@@ -18,6 +18,7 @@ from server.operation_assistant import (
     structured_answer,
 )
 from server.operation_queries import OperationQuery, read_operation, source_summary
+from server.speech import load_settings, spoken_command
 from server.speech_replies import AISettings, Configuration, Rule
 from server.vision_api import database as vision_database
 
@@ -95,6 +96,34 @@ class OperationQueriesTest(TestCase):
             self.assertEqual(rows[0]["glue"], {"presence": True})
             self.assertEqual(rows[0]["status"], "ng")
             self.assertNotIn("image", rows[0])
+
+    def test_assistant_queries_latest_visual_capture_and_looks_up_older_workpieces(self):
+        with patch.dict(os.environ, {"IOT_VISION_DB": str(self.archive.path.parent / "vision.sqlite3")}), patch(
+            "server.operation_assistant.read_config", return_value=Configuration(),
+        ):
+            with vision_database() as db:
+                for identifier, source, board, result in (
+                    ("VIS-OLDER", "camera", "LIVE-101", {"status": "ok"}),
+                    ("VIS-LATEST", "camera", "VIS-LATEST", {"status": "ng", "evidenceSource": "preset",
+                                                           "judgmentSource": "operator"}),
+                ):
+                    captured = (self.when + timedelta(seconds=identifier == "VIS-LATEST")).isoformat(timespec="milliseconds")
+                    db.execute("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, 0)", (identifier, board, source, captured, "{}"))
+                    db.execute("INSERT INTO captures VALUES (?, ?, ?, ?, ?, ?)",
+                               (identifier, 2, captured, json.dumps(result), b"image", b"overlay"))
+            ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+            commands = load_settings().command_index()
+            self.assertEqual(spoken_command(commands, "打开视觉质检"), "show_inspection")
+            for question in ("查看视觉质检结果", "最近一次视觉质检结果", "查询相机拍照结果"):
+                self.assertIsNone(spoken_command(commands, question))
+                reply = ask(OperationQuestion(question=question, contextCycleId="LIVE-101", contextStage="dispense"), localOnly=True)
+                newest = reply["answer"]["facts"][0]
+                self.assertEqual(newest["label"], "VIS-LATEST")
+                self.assertIn("NG（不合格），人工判定，预设图", newest["value"])
+                if "最近一次" in question:
+                    self.assertEqual(len(reply["answer"]["facts"]), 1)
+            reply = ask(OperationQuestion(question="工件 LIVE-101 的视觉质检结果"), localOnly=True)
+            self.assertIn("OK（合格）", reply["answer"]["text"])
 
     def test_chinese_question_extracts_function_stage_and_beijing_time(self):
         resources, query = requested_data(OperationQuestion(

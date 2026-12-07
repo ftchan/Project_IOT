@@ -207,14 +207,20 @@ export function VisionRecordDetails({ record, onPreview }: { record: VisionRecor
   if (!shot) return <p className="vision-message">暂无{phase(sequence)}</p>;
   const operator = shot.judgmentSource === "operator";
   const preset = shot.evidenceSource === "preset";
+  const original = shot.originalImageUrl;
   const combined = !operator && sequence === 2 && Boolean(shot.pose?.boardCornersPx && shot.pose.targetCornersPx);
   return <div className="vision-record-content">
     <p className="vision-record-metadata">{session.workpiece} · {operator ? "人工质检" : `${session.recipe.name} · v${session.recipe.revision}`}
       {preset && ` · ${shot.status.toUpperCase()} 预设照片`}
       {shot.lensCalibration && ` · 已去畸变 · ${shot.lensCalibration.name}`}</p>
     <Evidence shot={shot} annotated={!operator || shot.located} combined={combined} onPreview={onPreview}
-      legend={shot.located && <AnnotationLegend sequence={sequence} combined={combined}
-        outlineOnly={shot.pose?.method === "outline"} capacitorBoard={Boolean(shot.pose?.boardVisibleEdgesPx)} />} />
+      legend={<div>
+        {shot.located && <AnnotationLegend sequence={sequence} combined={combined}
+          outlineOnly={shot.pose?.method === "outline"} capacitorBoard={Boolean(shot.pose?.boardVisibleEdgesPx)} />}
+        {original && <Button onClick={event => onPreview({ src: original, alt: "现场实拍原图" }, event.currentTarget)}>
+          查看现场原图
+        </Button>}
+      </div>} />
     <Measurements shot={shot} grouped={sequence === 2} />
   </div>;
 }

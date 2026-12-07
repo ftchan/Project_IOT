@@ -5,7 +5,10 @@ import { visionApi, type ManualVerdict } from "./api";
 import { ManualInspection } from "./ManualInspection";
 import { useUsbCamera } from "./useUsbCamera";
 
-const CameraContext = createContext<ReturnType<typeof useUsbCamera> | null>(null);
+const CameraContext = createContext<(ReturnType<typeof useUsbCamera> & {
+  captureForReview(id: string): Promise<Blob>;
+  openTriggerReview(): void;
+}) | null>(null);
 
 interface OperatorReview {
   triggerId: string;
@@ -133,7 +136,8 @@ export function CameraSystem({ enabled, triggerId, simulationCaptureId, onAnnoun
     setReview(current => current?.triggerId === id ? null : current);
   }
 
-  return <CameraContext.Provider value={{ ...camera, snapshot: () => captureFrame() }}>
+  return <CameraContext.Provider value={{ ...camera, snapshot: () => captureFrame(),
+    captureForReview: id => captureFrame(id, true), openTriggerReview: () => setAttempt(value => value + 1) }}>
     <video ref={camera.video} muted playsInline hidden aria-hidden="true" />
     {children}
     {notice && <div className="app-notice"><Notice>{notice}</Notice></div>}

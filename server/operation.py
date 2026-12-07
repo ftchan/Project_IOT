@@ -1468,15 +1468,16 @@ class Workcell:
             now = time.monotonic()
             state = device_state(self.plc, now)
             trigger = self._active_camera_trigger(now)
+            robot_mode = self._robot_mode(now)
             if self._live_active(now) and self.inspection_token:
                 plc = self.plc[0]
-                robot_mode = self._robot_mode(now)
                 manual_review = self._camera_manual_review if self.live_capture_id else robot_mode == "manual"
                 return {"mode": "bound", "token": self.inspection_token, "cycleId": plc.cycleId, "elapsed": plc.elapsed,
                         "triggerId": trigger, "traceStartMs": self._production_started_ms,
                         "manualReview": manual_review, "automatic": robot_mode == "auto" and not manual_review}
-            if self.io_debug_enabled or self.plc is None or self._live_mode(self.plc[0], now) == "manual" or trigger:
-                return {"mode": "standalone", "token": "standalone", "cycleId": None, "elapsed": None, "triggerId": trigger}
+            if self.io_debug_enabled or self.plc is None or robot_mode == "manual" or trigger:
+                return {"mode": "standalone", "token": "standalone", "cycleId": None, "elapsed": None,
+                        "triggerId": trigger, "manualReview": robot_mode == "manual"}
             reason = "PLC 数据已超时" if state != "online" else "工件未处于运行中的质检工序"
             return {"mode": "unavailable", "token": None, "cycleId": None, "elapsed": None, "reason": reason}
 

@@ -1,5 +1,6 @@
 """Publish the inspection photo and prepare a concise voice and chat report."""
 
+from base64 import b64encode
 from datetime import datetime
 import json
 import re
@@ -131,7 +132,7 @@ def inspection_trace(archive, cycle_id, start_ms, captured_at):
             "points": [{k: p[k] for k in ("stage", "elapsedSeconds", "observedAt", "tcpM", "line")} for p in selected]}
 
 
-def _suggestions(capture, trace):
+def _suggestions(capture, trace, image=None):
     with store_lock:
         ai = read_config().ai
     endpoint = urlsplit(ai.apiUrl)
@@ -154,8 +155,23 @@ def _suggestions(capture, trace):
         )
     else:
         prompt += "只写质检建议，不提机器人、轨迹或设备运动。"
+    if image is not None:
+        ai = ai.model_copy(update={"model": "deepseek-flash"})
+        evidence["operatorVerdict"] = capture["operatorVerdict"]
+        fields.append("qualityFinding")
+        media_type = "image/png" if image.startswith(b"\x89PNG") else "image/jpeg"
+        content = [
+            {"type": "text", "text": json.dumps(evidence, ensure_ascii=False)},
+            {"type": "image_url", "image_url": {"url": f"data:{media_type};base64,{b64encode(image).decode('ascii')}"}},
+        ]
+        prompt += (
+            "附图是操作员所选判定对应的预设照片。qualityFinding 用一句最多二十六字的话描述预设图中可确认的胶路特征，"
+            "无法确认时省略。结合附图和检测数据提出复核建议，操作员的判定已提交。"
+        )
+    else:
+        content = json.dumps(evidence, ensure_ascii=False)
     raw, _ = request_completion(
-        ai, prompt + FORMAT_INSTRUCTION, json.dumps(evidence, ensure_ascii=False), request_timeout=7, max_tokens=280,
+        ai, prompt + FORMAT_INSTRUCTION, content, request_timeout=12 if image is not None else 7, max_tokens=280,
         response_format={"type": "json_object"}, thinking={"type": "disabled"},
     )
     response = json.loads(raw) if isinstance(raw, str) else None
@@ -167,12 +183,12 @@ def _suggestions(capture, trace):
         if isinstance(value, str):
             value = format_assistant_reply(value.strip().rstrip("。！"))
             if re.fullmatch(r"[\u4e00-\u9fffA-Za-z0-9%、，.＋－/ \-]{3,32}", value):
-                if field != "qualityAdvice" or not re.search(r"机器人|轨迹|TCP|关节|走位|OpenCV|放行", value, re.I):
+                if field.startswith("robot") or not re.search(r"机器人|轨迹|TCP|关节|走位|OpenCV|放行", value, re.I):
                     result[field] = value + "。"
     return result
 
 
-def announce_quality(workcell, identifier, board, capture, source, trace_start_ms=None):
+def announce_quality(workcell, identifier, board, capture, source, trace_start_ms=None, *, image=None):
     preset = capture.get("evidenceSource") == "preset"
     manual = capture.get("judgmentSource") == "operator"
     event = {
@@ -207,7 +223,15 @@ def announce_quality(workcell, identifier, board, capture, source, trace_start_m
         if sample_only:
             event["sampleOnly"] = True
             text = "相机未取得现场照片。" + text
-        workcell.publish_quality_announcement({**event, "text": text, "analysisSource": "local"})
+        ai = {}
+        if manual and image is not None:
+            workcell.publish_quality_announcement(event)
+            try:
+                ai = _suggestions({**capture, "operatorVerdict": capture["status"], **(sample or {})}, None, image)
+            except (HTTPException, OSError, ValueError):
+                pass
+        workcell.publish_quality_announcement({**event, "text": text + ai.get("qualityFinding", "") + ai.get("qualityAdvice", ""),
+                                                "analysisSource": "deepseek" if ai else "local"})
         return
 
     analysis = capture

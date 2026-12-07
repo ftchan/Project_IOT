@@ -57,7 +57,7 @@ export function InspectionPresets() {
         </Label>
         <Button tone="plain" aria-pressed={annotated} onClick={() => setAnnotated(value => !value)}>OpenCV 标注</Button>
         <p className="developer-page-desc">自动作业照常拍照。启用且两张预设图齐全时，按 NG、OK 循环判定，报告分析对应预设图。关闭或缺图时按实拍判定。</p>
-        <p className="developer-page-desc">手动作业由操作员判定。启用后，报告优先分析对应预设图。</p>
+        <p className="developer-page-desc">手动作业由操作员判定。启用后，使用对应预设图生成报告，并在已配置 DeepSeek 时发送该图分析播报。</p>
         <p role="status">{pending || feedback}</p>
       </Panel>
       <div className="vision-preset-grid">

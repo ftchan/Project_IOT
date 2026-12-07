@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "../ui/common";
 import { visionApi, type CaptureContext, type VisionSession } from "./api";
 import { useWorkcellCamera } from "./CameraSystem";
+import { ManualInspection } from "./ManualInspection";
 import { status } from "./presentation";
 import "./camera.css";
 
@@ -16,6 +17,7 @@ export function CameraCapture({ onCaptured, extraActions }: {
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; failed?: boolean }>();
   const [target, setTarget] = useState<CaptureContext>();
+  const [review, setReview] = useState<{ id: string; imageUrl: string; cycleId?: string }>();
   useEffect(() => {
     const element = video.current;
     if (!element) return;
@@ -40,8 +42,13 @@ export function CameraCapture({ onCaptured, extraActions }: {
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [camera.online]);
 
+  function showRecord(record: VisionSession, cycleId?: string | null) {
+    onCaptured(record);
+    setFeedback({ text: (cycleId ? "工件 " : "独立采图 ") + record.workpiece + " · " + status(record.captures[0]) });
+  }
+
   async function capture() {
-    if (pending.current || !camera.online || !camera.canCapture) return;
+    if (pending.current || review || !camera.online || !camera.canCapture) return;
     pending.current = true;
     setBusy(true);
     setFeedback(undefined);
@@ -52,11 +59,19 @@ export function CameraCapture({ onCaptured, extraActions }: {
         setTarget(context);
         throw new Error("当前工件已切换，请核对编号后重新拍照");
       }
-      const image = await camera.snapshot();
-      const record = await visionApi.cameraCapture(image, context.token, crypto.randomUUID());
-      onCaptured(record);
-      const shot = record.captures[0];
-      setFeedback({ text: (context.cycleId ? "工件 " : "独立采图 ") + record.workpiece + " · " + status(shot) });
+      const id = crypto.randomUUID();
+      if (context.manualReview) {
+        if (context.triggerId && !(await visionApi.manualInspection(context.triggerId)).decided) {
+          camera.openTriggerReview();
+          return;
+        }
+        const image = await camera.captureForReview(id);
+        const photo = await visionApi.stageManualInspection(id, image, undefined, context.token);
+        if (!photo.imageUrl) throw new Error("无法读取本次质检照片，请重试。");
+        setReview({ id, imageUrl: photo.imageUrl, cycleId: context.cycleId ?? undefined });
+      } else {
+        showRecord(await visionApi.cameraCapture(await camera.snapshot(), context.token, id), context.cycleId);
+      }
     } catch (error) {
       setFeedback({ text: error instanceof Error ? error.message : "拍照失败", failed: true });
     } finally {
@@ -80,7 +95,7 @@ export function CameraCapture({ onCaptured, extraActions }: {
       <div className="camera-action-status">
         {camera.online && target && <span>{target.cycleId ? "当前工件 " + target.cycleId :
           target.mode === "standalone" ? "独立采图" : target.reason}</span>}
-        {camera.online && target?.manualReview && <span>等待 PLC 请求拍照并打开人工质检。</span>}
+        {camera.online && target?.manualReview && <span>拍照后由操作员判定。</span>}
         {camera.online && camera.problem && <span role="status" className="muted">{camera.problem}</span>}
         {feedback && <span role={feedback.failed ? "alert" : "status"} className={feedback.failed ? "text-review" : "camera-feedback-ok"}>
           {feedback.text}
@@ -89,10 +104,17 @@ export function CameraCapture({ onCaptured, extraActions }: {
       <div className="camera-action-buttons">
         {extraActions}
         <Button className="camera-action" tone="accent" icon={<Camera size={17} />}
-          disabled={!camera.online || !camera.canCapture || busy || target?.manualReview} onClick={() => void capture()}>
+          disabled={!camera.online || !camera.canCapture || busy || Boolean(review)} onClick={() => void capture()}>
           {busy ? "保存中…" : "拍照"}
         </Button>
       </div>
     </div>
+    {review && <ManualInspection key={review.id} cycleId={review.cycleId} imageUrl={review.imageUrl}
+      cameraProblem={camera.problem} detectCamera={camera.detectConnection} cameraReady={camera.canCapture}
+      onDecide={async verdict => {
+        const record = await visionApi.decideManualInspection(review.id, verdict);
+        setReview(undefined);
+        showRecord(record, review.cycleId);
+      }} />}
   </div>;
 }

@@ -73,6 +73,7 @@ export interface VisionCapture {
   reason: string;
   capturedAt: string;
   imageUrl: string;
+  originalImageUrl?: string;
   overlayUrl: string;
 }
 
@@ -198,8 +199,9 @@ export const visionApi = {
   }),
   manualInspection: (triggerId: string, signal?: AbortSignal) =>
     request<ManualInspectionStatus>("/manual-inspections/" + encodeURIComponent(triggerId), { signal }),
-  stageManualInspection: (triggerId: string, image: Blob, signal: AbortSignal) =>
-    request<ManualInspectionStatus>("/manual-inspections/" + encodeURIComponent(triggerId), {
+  stageManualInspection: (triggerId: string, image: Blob, signal?: AbortSignal, binding?: string) =>
+    request<ManualInspectionStatus>("/manual-inspections/" + encodeURIComponent(triggerId) +
+      (binding ? "?" + new URLSearchParams({ binding }) : ""), {
       method: "POST", signal, headers: { "Content-Type": image.type || "image/jpeg" }, body: image,
     }),
   decideManualInspection: (triggerId: string, verdict: ManualVerdict) =>

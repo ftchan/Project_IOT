@@ -7,14 +7,14 @@ import "./manual-inspection.css";
 
 export function ManualInspection({ cycleId, imageUrl, presetImages, acquisitionError, cameraProblem, cameraReady, detectCamera,
   retryCapture, onDecide }: {
-  cycleId: string;
+  cycleId?: string;
   imageUrl?: string;
   presetImages?: Partial<Record<ManualVerdict, string>>;
   acquisitionError?: string;
   cameraProblem: string;
   cameraReady: boolean;
   detectCamera(): void;
-  retryCapture(): void;
+  retryCapture?(): void;
   onDecide(verdict: ManualVerdict): Promise<void>;
 }) {
   const title = useRef<HTMLHeadingElement>(null);
@@ -58,7 +58,7 @@ export function ManualInspection({ cycleId, imageUrl, presetImages, acquisitionE
       }}>
       <DialogHeader>
         <DialogTitle ref={title} tabIndex={-1}>人工质检</DialogTitle>
-        <DialogDescription>工件 {cycleId} · {showPresets ? "等待现场取图，可选择对应预设" : "查看现场照片，选择 OK 或 NG"}</DialogDescription>
+        <DialogDescription>{cycleId ? `工件 ${cycleId}` : "独立采图"} · {showPresets ? "等待现场取图，可选择对应预设" : "查看现场照片，选择 OK 或 NG"}</DialogDescription>
       </DialogHeader>
       <div className="manual-inspection-photo">
         {imageUrl && <img key={imageAttempt} src={imageUrl + "?attempt=" + imageAttempt} alt="当前工件的现场质检原图"
@@ -70,7 +70,7 @@ export function ManualInspection({ cycleId, imageUrl, presetImages, acquisitionE
           </figure>)}
         </div> : acquisitionError ? <div className="manual-inspection-message">
           <Notice>{acquisitionError}</Notice>
-          <Button onClick={retryCapture}>重试拍照</Button>
+          {retryCapture && <Button onClick={retryCapture}>重试拍照</Button>}
         </div> : imageState === "error" ? <div className="manual-inspection-message">
           <Notice>无法显示质检照片。</Notice>
           <Button onClick={reloadPhoto}>重新加载照片</Button>

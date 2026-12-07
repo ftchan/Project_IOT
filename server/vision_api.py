@@ -80,6 +80,13 @@ def initialize(path: Path, *, seed_presets=False):
             );
             CREATE INDEX IF NOT EXISTS captures_recorded ON captures(recorded DESC);
             CREATE INDEX IF NOT EXISTS vision_workpiece ON sessions(workpiece, source);
+            CREATE TABLE IF NOT EXISTS capture_originals (
+                session_id TEXT NOT NULL,
+                sequence INTEGER NOT NULL,
+                image BLOB NOT NULL,
+                PRIMARY KEY (session_id, sequence),
+                FOREIGN KEY (session_id, sequence) REFERENCES captures(session_id, sequence) ON DELETE CASCADE
+            );
             CREATE TABLE IF NOT EXISTS camera_requests (
                 request_id TEXT PRIMARY KEY,
                 binding TEXT NOT NULL,
@@ -90,7 +97,8 @@ def initialize(path: Path, *, seed_presets=False):
                 trigger_id TEXT PRIMARY KEY,
                 recorded TEXT NOT NULL,
                 elapsed REAL NOT NULL,
-                image BLOB NOT NULL
+                image BLOB NOT NULL,
+                capture_context TEXT
             );
             CREATE TABLE IF NOT EXISTS inspection_preset_settings (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -122,6 +130,8 @@ def initialize(path: Path, *, seed_presets=False):
             );
             CREATE UNIQUE INDEX IF NOT EXISTS active_capacitor_reference ON capacitor_references(active) WHERE active = 1;
         """)
+        if "capture_context" not in {row["name"] for row in connection.execute("PRAGMA table_info(manual_inspection_photo)")}:
+            connection.execute("ALTER TABLE manual_inspection_photo ADD COLUMN capture_context TEXT")
         if seed_presets:
             connection.execute("BEGIN IMMEDIATE")
             install_shared_presets(connection)
@@ -159,7 +169,9 @@ def get_session(connection, identifier):
 
 def capture_info(connection, identifier):
     return connection.execute("""
-        SELECT sequence, recorded, result FROM captures WHERE session_id = ? ORDER BY sequence
+        SELECT c.sequence, c.recorded, c.result, o.session_id IS NOT NULL AS has_original
+        FROM captures c LEFT JOIN capture_originals o USING (session_id, sequence)
+        WHERE c.session_id = ? ORDER BY c.sequence
     """, (identifier,)).fetchall()
 
 
@@ -173,6 +185,8 @@ def describe(connection, row):
             **result, "status": inspection_status(result["status"]), "capturedAt": shot["recorded"],
             "imageUrl": prefix + "/image", "overlayUrl": prefix + "/overlay",
         })
+        if shot["has_original"]:
+            captures[-1]["originalImageUrl"] = prefix + "/original"
     return {
         "id": row["id"], "workpiece": row["workpiece"], "source": row["source"],
         "createdAt": row["created"], "recipe": {"id": config["id"], "name": config["name"], "revision": config["revision"]},
@@ -188,13 +202,15 @@ def insert_session(connection, source: Source, workpiece, config):
     return identifier
 
 
-def put_capture(connection, identifier, sequence, result: Evaluation, recorded=None):
+def put_capture(connection, identifier, sequence, result: Evaluation, recorded=None, *, original=None):
     connection.execute("""
         INSERT INTO captures (session_id, sequence, recorded, result, image, overlay)
         VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(session_id, sequence) DO UPDATE SET
             recorded=excluded.recorded, result=excluded.result, image=excluded.image, overlay=excluded.overlay
     """, (identifier, sequence, recorded or utc_now(), json.dumps(result.result, ensure_ascii=False), result.image, result.overlay))
+    if original is not None:
+        connection.execute("INSERT INTO capture_originals VALUES (?, ?, ?)", (identifier, sequence, original))
     connection.execute("UPDATE sessions SET revision = revision + 1 WHERE id = ?", (identifier,))
 
 
@@ -509,9 +525,9 @@ def previous_capture(connection, request_id, binding, digest, *, trigger=False):
     return describe(connection, get_session(connection, row["session_id"]))
 
 
-def archive_camera_capture(connection, context, request_id, binding, digest, recorded, evaluation, config):
+def archive_camera_capture(connection, context, request_id, binding, digest, recorded, evaluation, config, *, original=None):
     identifier = insert_session(connection, "camera", context["cycleId"] or "", evaluation.matched_recipe or config)
-    put_capture(connection, identifier, 2, evaluation, recorded)
+    put_capture(connection, identifier, 2, evaluation, recorded, original=original)
     if request_id:
         connection.execute("INSERT INTO camera_requests VALUES (?, ?, ?, ?)",
                            (request_id, binding, digest, identifier))
@@ -549,7 +565,7 @@ def save_camera_capture(data: bytes, context=None, request_id=None, recorded=Non
                 evaluation = capture_preset(connection, verdict, **judgment, judgmentSource="automatic-preset",
                                             reason=f"真实自动作业按预设顺序选用 {verdict.upper()} 照片。")
                 saved = archive_camera_capture(connection, context, request_id, binding, digest, recorded,
-                                               evaluation, config)
+                                               evaluation, config, original=data)
                 connection.execute("INSERT OR REPLACE INTO automatic_preset_cursor VALUES (1, ?)",
                                    ("ok" if verdict == "ng" else "ng",))
                 return saved
@@ -560,10 +576,6 @@ def save_camera_capture(data: bytes, context=None, request_id=None, recorded=Non
         saved = previous_capture(connection, request_id, binding, digest, trigger=trigger)
         if saved:
             return saved
-        if bound and not automatic and preset_enabled(connection):
-            evaluation = capture_preset(connection, evaluation.result["status"], **{
-                **judgment, "reason": "现场判定已完成，本次报告使用对应预设图。",
-            }) or evaluation
         return archive_camera_capture(connection, context, request_id, binding, digest, recorded, evaluation, config)
 
 
@@ -645,8 +657,10 @@ def publish_camera_result(request, background, context, saved, *, camera_trigger
     cell = request.app.state.workcell
     capture = saved["captures"][0]
     if cell.reserve_quality_announcement(saved["id"]):
+        image = (capture_evidence(saved["id"], 2)["image"]
+                 if capture.get("judgmentSource") == "operator" and capture.get("evidenceSource") == "preset" else None)
         background.add_task(announce_quality, cell, saved["id"], saved["workpiece"], capture,
-                            "live", context.get("traceStartMs"))
+                            "live", context.get("traceStartMs"), image=image)
     collector = getattr(request.app.state, "plc_collector", None)
     if (collector and is_local(request) and context["mode"] == "bound" and saved["workpiece"] == context["cycleId"] and
             capture.get("inspectionVisit") == context["token"]):
@@ -705,40 +719,66 @@ def manual_inspection_status(connection, trigger):
     return status
 
 
+def pending_manual_photo(connection, trigger):
+    return connection.execute("SELECT * FROM manual_inspection_photo WHERE trigger_id = ?", (trigger,)).fetchone()
+
+
+def manual_capture_context(request, trigger, binding):
+    if binding is None:
+        return manual_inspection_context(request, trigger)
+    context = request.app.state.workcell.capture_context()
+    if not context.get("manualReview") or context["token"] != binding or context.get("triggerId") == trigger:
+        raise HTTPException(409, "机器人模式或当前工件已切换，请重新拍照。")
+    return {**context, "mode": "standalone", "traceStartMs": None}
+
+
 @router.get("/manual-inspections/{trigger_id}")
 def read_manual_inspection(request: Request, trigger_id: UUID):
     require_local(request)
     trigger = str(trigger_id)
-    manual_inspection_context(request, trigger)
     with database() as connection:
+        is_panel_capture = connection.execute("""
+            SELECT 1 FROM manual_inspection_photo WHERE trigger_id = ? AND capture_context IS NOT NULL
+            UNION ALL
+            SELECT 1 FROM camera_requests WHERE request_id = ? AND binding = ? AND digest != ''
+        """, (trigger, trigger, "trigger:" + trigger)).fetchone()
+        if not is_panel_capture:
+            manual_inspection_context(request, trigger)
         return manual_inspection_status(connection, trigger)
 
 
 @router.post("/manual-inspections/{trigger_id}")
-async def stage_manual_inspection(request: Request, trigger_id: UUID):
+async def stage_manual_inspection(request: Request, trigger_id: UUID, binding: str | None = None):
     require_local(request)
     trigger = str(trigger_id)
-    manual_inspection_context(request, trigger)
+    manual_capture_context(request, trigger, binding)
     recorded = utc_now()
     data = await read_upload(request)
-    return await run_in_threadpool(save_manual_inspection_photo, request, trigger, recorded, data)
+    return await run_in_threadpool(save_manual_inspection_photo, request, trigger, recorded, data, binding)
 
 
-def save_manual_inspection_photo(request, trigger, recorded, data):
+def save_manual_inspection_photo(request, trigger, recorded, data, binding=None):
     try:
         image_from_bytes(data)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     with database() as connection:
         connection.execute("BEGIN IMMEDIATE")
-        context = manual_inspection_context(request, trigger)
+        context = manual_capture_context(request, trigger, binding)
         status = manual_inspection_status(connection, trigger)
-        if status["decided"] or status["imageUrl"]:
+        if status["decided"]:
+            connection.execute("""
+                INSERT OR IGNORE INTO capture_originals (session_id, sequence, image)
+                SELECT c.session_id, c.sequence, ? FROM camera_requests r JOIN captures c ON c.session_id = r.session_id
+                WHERE r.request_id = ? AND c.sequence = 2 AND json_extract(c.result, '$.evidenceSource') = 'preset'
+            """, (data, trigger))
             return status
-        # There is only one live inspection in this workcell.
-        connection.execute("DELETE FROM manual_inspection_photo")
-        connection.execute("INSERT INTO manual_inspection_photo VALUES (?, ?, ?, ?)",
-                           (trigger, recorded, context["elapsed"], data))
+        if status["imageUrl"]:
+            return status
+        connection.execute("""
+            INSERT INTO manual_inspection_photo (trigger_id, recorded, elapsed, image, capture_context)
+            VALUES (?, ?, ?, ?, ?)
+        """, (trigger, recorded, context["elapsed"] or 0, data, json.dumps(context) if binding is not None else None))
         return manual_inspection_status(connection, trigger)
 
 
@@ -746,9 +786,11 @@ def save_manual_inspection_photo(request, trigger, recorded, data):
 def manual_inspection_image(request: Request, trigger_id: UUID):
     require_local(request)
     trigger = str(trigger_id)
-    manual_inspection_context(request, trigger)
     with database() as connection:
-        photo = connection.execute("SELECT image FROM manual_inspection_photo WHERE trigger_id = ?", (trigger,)).fetchone()
+        photo = connection.execute("SELECT image, capture_context FROM manual_inspection_photo WHERE trigger_id = ?",
+                                   (trigger,)).fetchone()
+        if photo is None or photo["capture_context"] is None:
+            manual_inspection_context(request, trigger)
         if photo is None:
             photo = connection.execute("""
                 SELECT c.image FROM camera_requests r JOIN captures c ON c.session_id=r.session_id
@@ -765,13 +807,15 @@ def decide_manual_inspection(request: Request, background: BackgroundTasks, trig
     trigger = str(trigger_id)
     binding = "trigger:" + trigger
     inspection = None
+    panel_context = None
     with database() as connection:
         saved = previous_capture(connection, trigger, binding, None, trigger=True)
         if saved is None:
-            manual_inspection_context(request, trigger)
-            photo = connection.execute("""
-                SELECT recorded, elapsed, image FROM manual_inspection_photo WHERE trigger_id = ?
-            """, (trigger,)).fetchone()
+            photo = pending_manual_photo(connection, trigger)
+            if photo and photo["capture_context"] is not None:
+                panel_context = json.loads(photo["capture_context"])
+            else:
+                manual_inspection_context(request, trigger)
             use_preset = preset_enabled(connection) and connection.execute(
                 "SELECT 1 FROM inspection_preset_photos WHERE verdict = ?", (body.verdict,),
             ).fetchone() is not None
@@ -798,12 +842,16 @@ def decide_manual_inspection(request: Request, background: BackgroundTasks, trig
             if context.get("triggerId") != trigger:
                 return saved
         else:
-            context = manual_inspection_context(request, trigger)
+            context = panel_context or manual_inspection_context(request, trigger)
+            if photo is None:
+                photo = pending_manual_photo(connection, trigger)
             judgment = {
                 "judgmentSource": "operator", "reason": "操作员根据现场照片判定。",
-                "bindingSource": "plc", "cycleElapsed": photo["elapsed"] if photo else context["elapsed"],
-                "inspectionVisit": context["token"],
+                "bindingSource": "standalone" if panel_context else "plc",
+                "cycleElapsed": photo["elapsed"] if photo and not panel_context else context["elapsed"],
             }
+            if not panel_context:
+                judgment["inspectionVisit"] = context["token"]
             evaluation = capture_preset(connection, body.verdict, **{
                 **judgment, "reason": "操作员提交判定，本次报告使用对应预设图。",
             }) if preset_enabled(connection) else None
@@ -814,11 +862,11 @@ def decide_manual_inspection(request: Request, background: BackgroundTasks, trig
                 if "status" in inspection.result:
                     result["liveAnalysis"] = {"status": inspection.result["status"], "reason": inspection.result["reason"]}
                 evaluation = Evaluation(result, photo["image"], inspection.overlay, inspection.matched_recipe)
-            identifier = insert_session(connection, "camera", context["cycleId"], evaluation.matched_recipe or recipe())
-            put_capture(connection, identifier, 2, evaluation, photo["recorded"] if photo else utc_now())
-            connection.execute("INSERT INTO camera_requests VALUES (?, ?, ?, ?)", (trigger, binding, "", identifier))
+            original = photo["image"] if photo and evaluation.result.get("evidenceSource") == "preset" else None
+            digest = hashlib.sha256(photo["image"]).hexdigest() if panel_context else ""
+            saved = archive_camera_capture(connection, context, trigger, binding, digest, photo["recorded"] if photo else utc_now(),
+                                           evaluation, recipe(), original=original)
             connection.execute("DELETE FROM manual_inspection_photo WHERE trigger_id = ?", (trigger,))
-            saved = describe(connection, get_session(connection, identifier))
     publish_camera_result(request, background, context, saved)
     return saved
 
@@ -881,7 +929,8 @@ def announce_simulated_capture(cell, job, data=None):
     if evaluation is not None:
         with database() as connection:
             identifier = insert_session(connection, "simulation", job["board"], evaluation.matched_recipe or recipe())
-            put_capture(connection, identifier, 2, evaluation, recorded)
+            put_capture(connection, identifier, 2, evaluation, recorded,
+                        original=data if evaluation.result.get("evidenceSource") == "preset" else None)
             capture = describe(connection, get_session(connection, identifier))["captures"][0]
     else:
         identifier = str(uuid4())
@@ -892,8 +941,15 @@ def announce_simulated_capture(cell, job, data=None):
 
 
 @router.get("/sessions/{identifier}/evidence/{sequence}/{kind}")
-def evidence(identifier: str, sequence: int, kind: Literal["image", "overlay"], combined: bool = False,
+def evidence(identifier: str, sequence: int, kind: Literal["image", "overlay", "original"], combined: bool = False,
              detail: bool = False):
+    if kind == "original":
+        with database() as connection:
+            original = connection.execute("SELECT image FROM capture_originals WHERE session_id = ? AND sequence = ?",
+                                          (identifier, sequence)).fetchone()
+        if original is None:
+            raise HTTPException(404, "该记录没有单独留存的现场原图。")
+        return photo_response(original["image"])
     row = capture_evidence(identifier, sequence)
     data = row[kind]
     if combined and kind == "overlay" and sequence == 2:

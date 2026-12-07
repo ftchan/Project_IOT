@@ -24,7 +24,7 @@ RESOURCES = {
     "program": ("机器人程序", "机器人上报的程序名称、当前 RAPID 行号和语句。"),
     "robot": ("机器人六轴", "机器人 J1–J6 角度（°）、负载（%）、夹爪开度比例和运行状态。"),
     "plc": ("PLC 点位", "PLC 实际上报的位值和运行状态。可按 address 查询单个位。"),
-    "quality": ("视觉质检", "拍摄时间、定位状态、质检结果、测量值与单位。使用工件编号关联。"),
+    "quality": ("视觉质检", "拍摄时间、OK/NG、判定方式、照片来源及测量值。可按工件编号或质检记录编号查询。"),
     "status": ("设备接入状态", "最新 PLC、机器人连接状态与 IO 调试状态，无历史过滤。"),
 }
 
@@ -170,7 +170,7 @@ def cycle_range(row):
 
 
 def quality_rows(query):
-    clauses, values = ["s.source IN ('camera', 'files')"], []
+    clauses, values = ["s.source IN ('camera', 'files', 'simulation')"], []
     if query.cycleId:
         clauses.append("(s.workpiece = ? OR s.id = ?)")
         values.extend([query.cycleId, query.cycleId])
@@ -184,7 +184,7 @@ def quality_rows(query):
         rows = db.execute(f"""
             SELECT s.id, s.workpiece, s.source, s.recipe, c.recorded, c.sequence, c.result
             FROM captures AS c JOIN sessions AS s ON s.id = c.session_id
-            WHERE {" AND ".join(clauses)} ORDER BY c.recorded DESC, s.id, c.sequence DESC LIMIT ?
+            WHERE {" AND ".join(clauses)} ORDER BY c.recorded DESC, s.rowid DESC, c.sequence DESC LIMIT ?
         """, [*values, query.limit + 1]).fetchall()
     data = []
     for row in rows:
@@ -195,7 +195,10 @@ def quality_rows(query):
         data.append({"inspectionId": row["id"], "workpiece": row["workpiece"], "source": row["source"],
                      "recipe": {key: config.get(key) for key in ("id", "revision", "name")},
                      "capturedAt": row["recorded"], "sequence": row["sequence"], "glueMeasurementUnit": "rectified-px",
-                     **{key: result[key] for key in ("status", "located", "reason", "pose", "glue", "findings", "checks", "bindingSource", "cycleElapsed") if key in result}})
+                     **{key: result[key] for key in (
+                         "status", "located", "reason", "pose", "glue", "findings", "checks", "regions", "bindingSource",
+                         "cycleElapsed", "judgmentSource", "evidenceSource", "presetAnalysis", "liveAnalysis", "sampleOnly",
+                     ) if key in result}})
     return data
 
 

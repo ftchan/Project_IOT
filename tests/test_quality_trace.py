@@ -1,4 +1,5 @@
 import asyncio
+from base64 import b64decode
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
@@ -61,6 +62,9 @@ class QualityTraceTests(unittest.TestCase):
         self.archive = OperationArchive(root / "operations.sqlite3")
         self.addCleanup(self.archive.close)
         self.cell = Workcell(root / "settings.json", self.archive)
+        config = patch("server.quality_announcement.read_config", return_value=Configuration())
+        config.start()
+        self.addCleanup(config.stop)
 
     def plc(self, board, stage, elapsed, *, robot_inspecting=True):
         if self.cell.plc is None:
@@ -213,14 +217,15 @@ class QualityTraceTests(unittest.TestCase):
             self.assertEqual(payload["inspection"]["status"], "ok")
             self.assertEqual(payload["trajectory"]["points"][0]["line"], 21)
             self.assertEqual(completion.call_count, 1)
+            automatic, = self.cell.snapshot()["qualityAnnouncements"]
 
             light(False)
-            self.cell.observe("abb", self.cell.abb[0].model_copy(update={"opMode": "MANR", "goShuchu": 0}))
+            self.cell = Workcell(self.cell.path.with_name("standalone.json"), self.archive)
             self.assertEqual(self.cell.capture_context()["mode"], "standalone")
             self.snap(self.bad, announce=True)
             payload = json.loads(completion.call_args.args[2])
             self.assertEqual(set(payload), {"inspection"})
-        automatic, manual = self.cell.snapshot()["qualityAnnouncements"]
+        manual, = self.cell.snapshot()["qualityAnnouncements"]
         self.assertIn("现场图像检测显示，胶路覆盖率", automatic["text"])
         self.assertIn("拍照前已记录点胶轨迹", automatic["text"])
         self.assertIn("复核0.35 毫米胶宽", automatic["text"])
@@ -229,6 +234,60 @@ class QualityTraceTests(unittest.TestCase):
         self.assertTrue(manual["imageUrl"].endswith("/2/image"))
         self.assertTrue(manual["annotationUrl"].endswith("/2/overlay?combined=true"))
         self.assertEqual(manual["analysisSource"], "deepseek")
+
+    def test_manual_panel_capture_archives_both_photos_and_sends_the_selected_preset(self):
+        self.cell.observe("abb", AbbObservation(running=False, joints=[0] * 6, tcpM=[0, 1, 0], opMode="MANR", goShuchu=0))
+        context = self.cell.capture_context()
+        self.assertTrue(context["manualReview"])
+        self.assertIsNone(context["triggerId"])
+        with self.assertRaises(HTTPException) as direct:
+            self.snap(self.good)
+        self.assertEqual(direct.exception.status_code, 409)
+
+        presets = {"ok": self.good, "ng": self.bad}
+        for verdict, photo in presets.items():
+            asyncio.run(upload_preset_photo(self.camera_request(photo), verdict))
+        set_presets(self.camera_request(), PresetSettings(enabled=True))
+        config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="deepseek-v4-pro"))
+        with patch("server.quality_announcement.read_config", return_value=config), patch(
+            "server.quality_announcement.request_completion",
+            return_value=('{"qualityFinding":"样图可见胶路边缘","qualityAdvice":"核对胶路边界"}', "stop"),
+        ) as completion:
+            for verdict, original in (("ok", self.bad), ("ng", self.good)):
+                with self.subTest(verdict=verdict):
+                    request = self.camera_request(original)
+                    inspection = uuid4()
+                    pending = asyncio.run(stage_manual_inspection(request, inspection, context["token"]))
+                    self.assertEqual(read_manual_inspection(request, inspection), pending)
+                    self.assertEqual(manual_inspection_image(request, inspection).body, original)
+                    background = BackgroundTasks()
+                    saved = decide_manual_inspection(request, background, inspection, ManualVerdict(verdict=verdict))
+                    self.assertEqual(decide_manual_inspection(request, background, inspection, ManualVerdict(verdict=verdict)), saved)
+                    shot, = read_session(saved["id"])["captures"]
+                    self.assertEqual((shot["status"], shot["judgmentSource"], shot["bindingSource"]),
+                                     (verdict, "operator", "standalone"))
+                    self.assertTrue(shot["originalImageUrl"].endswith("/2/original"))
+                    self.assertEqual(evidence(saved["id"], 2, "original").body, original)
+                    self.assertEqual(evidence(saved["id"], 2, "image").body, presets[verdict])
+                    asyncio.run(background())
+                    settings, _, content = completion.call_args.args
+                    self.assertEqual(settings.model, "deepseek-flash")
+                    self.assertEqual(json.loads(content[0]["text"])["operatorVerdict"], verdict)
+                    self.assertEqual(b64decode(content[1]["image_url"]["url"].split(",", 1)[1]), presets[verdict])
+                    event = self.cell.snapshot()["qualityAnnouncements"][-1]
+                    self.assertEqual(event["analysisSource"], "deepseek")
+                    self.assertIn("样图可见胶路边缘", event["text"])
+                    self.assertIn("核对胶路边界", event["text"])
+        self.assertEqual(completion.call_count, 2)
+
+        set_presets(self.camera_request(), PresetSettings(enabled=False))
+        request = self.camera_request(self.good)
+        inspection = uuid4()
+        asyncio.run(stage_manual_inspection(request, inspection, context["token"]))
+        saved = decide_manual_inspection(request, BackgroundTasks(), inspection, ManualVerdict(verdict="ng"))
+        shot, = saved["captures"]
+        self.assertEqual((shot["status"], shot["liveAnalysis"]["status"]), ("ng", "ok"))
+        self.assertEqual(evidence(saved["id"], 2, "image").body, self.good)
 
     def test_inspection_trace_keeps_statistics_and_stage_boundaries_at_higher_density(self):
         start_ms = 1_800_000_000_000
@@ -485,6 +544,7 @@ class QualityTraceTests(unittest.TestCase):
                 self.assertEqual(capture["presetAnalysis"]["status"], verdict)
                 self.assertTrue(capture["checks"])
                 self.assertEqual(evidence(first["id"], 2, "image").body, preset_photo)
+                self.assertEqual(evidence(first["id"], 2, "original").body, live_photo)
                 self.assertEqual(collector.vision_write_status()["verdict"], verdict)
                 self.assertEqual(plc_handoff(self.camera_request(collector=collector))["verdict"], verdict)
                 finish_visit(verdict)
