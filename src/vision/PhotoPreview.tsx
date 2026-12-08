@@ -217,7 +217,9 @@ export function PhotoPreviewTrigger({ src, alt, onPreview, imageProps }: Inspect
   </button>;
 }
 
-export function PhotoViewerDialog({ selection, onClose }: { selection?: PhotoPreviewSelection; onClose(): void }) {
+export function PhotoViewerDialog({ selection, onClose, title = "质检照片大图" }: {
+  selection?: PhotoPreviewSelection; onClose(): void; title?: string;
+}) {
   const trigger = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
     if (selection) trigger.current = selection.trigger;
@@ -230,7 +232,7 @@ export function PhotoViewerDialog({ selection, onClose }: { selection?: PhotoPre
         event.preventDefault();
         trigger.current?.focus({ preventScroll: true });
       }}>
-      <DialogTitle className="sr-only">质检照片大图</DialogTitle>
+      <DialogTitle className="sr-only">{title}</DialogTitle>
       {selection && <PhotoViewer src={selection.src} alt={selection.alt} onClose={onClose} />}
     </DialogContent>
   </Dialog>;

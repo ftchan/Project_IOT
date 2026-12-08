@@ -1,25 +1,31 @@
-import { Camera, CameraOff } from "lucide-react";
+import { Camera, CameraOff, Image as ImageIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "../ui/common";
 import { visionApi, type CaptureContext, type ManualInspectionStatus, type VisionSession } from "./api";
 import { useWorkcellCamera } from "./CameraSystem";
 import { ManualInspection } from "./ManualInspection";
+import { PhotoViewerDialog, type PhotoPreviewSelection } from "./PhotoPreview";
 import { status } from "./presentation";
 import "./camera.css";
 
-export function CameraCapture({ onCaptured, extraActions, reviewOnCapture = false }: {
+export function CameraCapture({ onCaptured, extraActions, reviewOnCapture = false, showImageCapture = false }: {
   onCaptured(record: VisionSession): void;
   extraActions?: ReactNode;
   reviewOnCapture?: boolean;
+  showImageCapture?: boolean;
 }) {
   const camera = useWorkcellCamera();
   const video = useRef<HTMLVideoElement>(null);
   const pending = useRef(false);
-  const [busy, setBusy] = useState(false);
+  const [action, setAction] = useState<"inspection" | "image">();
   const [feedback, setFeedback] = useState<{ text: string; failed?: boolean }>();
+  const [imageProblem, setImageProblem] = useState("");
   const [target, setTarget] = useState<CaptureContext>();
   const [review, setReview] = useState<{ id: string; photo: ManualInspectionStatus; cycleId?: string; error?: string }>();
+  const [frame, setFrame] = useState<{ image: Blob; trigger: HTMLButtonElement }>();
+  const [framePreview, setFramePreview] = useState<PhotoPreviewSelection>();
   const canCapture = camera.canCapture || Boolean(target?.presetAvailable && (reviewOnCapture || target.manualReview));
+  const busy = Boolean(action || review || frame);
   useEffect(() => {
     const element = video.current;
     if (!element) return;
@@ -44,16 +50,24 @@ export function CameraCapture({ onCaptured, extraActions, reviewOnCapture = fals
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [camera.online, reviewOnCapture]);
 
+  useEffect(() => {
+    if (!frame) return;
+    const src = URL.createObjectURL(frame.image);
+    setFramePreview({ src, alt: "当前相机画面", trigger: frame.trigger });
+    return () => URL.revokeObjectURL(src);
+  }, [frame]);
+
   function showRecord(record: VisionSession, cycleId?: string | null) {
     onCaptured(record);
     setFeedback({ text: (cycleId ? "工件 " : "独立采图 ") + record.workpiece + " · " + status(record.captures[0]) });
   }
 
   async function capture() {
-    if (pending.current || review || !canCapture) return;
+    if (pending.current || busy || !canCapture) return;
     pending.current = true;
-    setBusy(true);
+    setAction("inspection");
     setFeedback(undefined);
+    setImageProblem("");
     try {
       const context = await visionApi.captureContext();
       const binding = context.token ?? (reviewOnCapture ? "standalone" : null);
@@ -75,13 +89,28 @@ export function CameraCapture({ onCaptured, extraActions, reviewOnCapture = fals
         const photo = await visionApi.stageManualInspection(id, image, undefined, binding);
         setReview({ id, photo, cycleId: context.cycleId ?? undefined, error: image ? undefined : "相机未取得现场照片。" });
       } else {
-        showRecord(await visionApi.cameraCapture(await camera.snapshot(), binding, id), context.cycleId);
+        showRecord(await visionApi.cameraCapture(await camera.captureForInspection(), binding, id), context.cycleId);
       }
     } catch (error) {
       setFeedback({ text: error instanceof Error ? error.message : "拍照失败", failed: true });
     } finally {
       pending.current = false;
-      setBusy(false);
+      setAction(undefined);
+    }
+  }
+
+  async function captureImage(trigger: HTMLButtonElement) {
+    if (pending.current || busy || !camera.canCapture) return;
+    pending.current = true;
+    setAction("image");
+    setImageProblem("");
+    try {
+      setFrame({ image: await camera.snapshot(), trigger });
+    } catch (error) {
+      setImageProblem(error instanceof Error ? error.message : "图像采集失败");
+    } finally {
+      pending.current = false;
+      setAction(undefined);
     }
   }
 
@@ -105,12 +134,17 @@ export function CameraCapture({ onCaptured, extraActions, reviewOnCapture = fals
         {feedback && <span role={feedback.failed ? "alert" : "status"} className={feedback.failed ? "text-review" : "camera-feedback-ok"}>
           {feedback.text}
         </span>}
+        {imageProblem && <span role="alert" className="text-review">{imageProblem}</span>}
       </div>
       <div className="camera-action-buttons">
         {extraActions}
+        {showImageCapture && <Button className="camera-action" icon={<ImageIcon size={17} aria-hidden="true" />}
+          disabled={!camera.canCapture || busy} onClick={event => void captureImage(event.currentTarget)}>
+          {action === "image" ? "采集中…" : "图像采集"}
+        </Button>}
         <Button className="camera-action" tone="accent" icon={<Camera size={17} />}
-          disabled={!canCapture || busy || Boolean(review)} onClick={() => void capture()}>
-          {busy ? "保存中…" : "拍照"}
+          disabled={!canCapture || busy} onClick={() => void capture()}>
+          {action === "inspection" ? "保存中…" : "拍照"}
         </Button>
       </div>
     </div>
@@ -122,5 +156,9 @@ export function CameraCapture({ onCaptured, extraActions, reviewOnCapture = fals
         setReview(undefined);
         showRecord(record, review.cycleId);
       }} />}
+    {showImageCapture && <PhotoViewerDialog title="图像采集" selection={framePreview} onClose={() => {
+      setFramePreview(undefined);
+      setFrame(undefined);
+    }} />}
   </div>;
 }

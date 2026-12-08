@@ -400,7 +400,7 @@ export function InspectionPanel({
           </Button>
         </div>
       )}
-      {selection.kind === "latest" && <CameraCapture reviewOnCapture onCaptured={session => {
+      {selection.kind === "latest" && <CameraCapture reviewOnCapture showImageCapture onCaptured={session => {
         captureVersion.current++;
         setLatest(session);
         setLatestError(false);
