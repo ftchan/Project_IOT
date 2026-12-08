@@ -39,9 +39,13 @@ type StreamMessage<T> =
   | { type: "complete"; result: T }
   | { type: "error"; message: string };
 
+class ReplyHttpError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
+
 export async function replyError(response: Response, fallback: string) {
   const body = await response.json().catch(() => null);
-  return new Error(typeof body?.detail === "string" ? body.detail : fallback);
+  return new ReplyHttpError(typeof body?.detail === "string" ? body.detail : fallback, response.status);
 }
 
 export function ruleUrl(rule: RuleMatch) {
@@ -115,11 +119,15 @@ export function loadRuleAnswer(rule: RuleMatch, text: string, signal: AbortSigna
   );
 }
 
-export function askOperationData(question: string,
+type OperationReply = ({
+  answer: OperationAnswer | Pick<OperationAnswer, "text">;
+  sources: OperationSource[]; voice: string | null; usage?: TokenUsage; local?: boolean;
+} & ReplyAudioResult) | { answer: null };
+
+export async function askOperationData(question: string,
   context: { contextCycleId?: string; contextStage?: string; history: ConversationTurn[] },
   signal: AbortSignal, { engine, onDelta, voice = "3", localOnly = false }: ReplyOptions & { voice?: string; localOnly?: boolean }) {
   const query = new URLSearchParams({ stream: "true", audio: String(engine === "backend"), voice });
-  if (localOnly) query.set("localOnly", "true");
   const cycleId = context.contextCycleId?.trim();
   const contextCycleId = cycleId && Array.from(cycleId).length <= 80 ? cycleId : undefined;
   const contextStage = STEPS.find(step => step.id === context.contextStage)?.id;
@@ -127,13 +135,23 @@ export function askOperationData(question: string,
     .map(turn => ({ question: turn.question.trim(), answer: turn.answer.trim(), structured: turn.structured }))
     .filter(turn => turn.question && turn.answer && Array.from(turn.question).length <= 2000)
     .slice(-4);
-  return requestReply<({
-    answer: OperationAnswer | Pick<OperationAnswer, "text">;
-    sources: OperationSource[]; voice: string | null; usage?: TokenUsage; local?: boolean;
-  } & ReplyAudioResult) | { answer: null }>(
-    LINE_API + "/operations/ask?" + query,
-    { question, contextCycleId, contextStage, history },
-    signal,
-    "无法取得产线助手回复，请重试。", onDelta,
-  );
+  const body = { question, contextCycleId, contextStage, history };
+  const url = LINE_API + "/operations/ask?";
+  const unavailable = "无法取得产线助手回复，请重试。";
+  const readLocal = () => requestReply<OperationReply>(url + new URLSearchParams({ localOnly: "true" }), body, signal, unavailable);
+  if (localOnly) return readLocal();
+  try {
+    return await requestReply<OperationReply>(url + query, body, signal, unavailable, onDelta);
+  } catch (error) {
+    if (signal.aborted || (error instanceof ReplyHttpError && error.status < 500)) throw error;
+    try {
+      const local = await readLocal();
+      signal.throwIfAborted();
+      if (local.answer) return local;
+    } catch (localError) {
+      signal.throwIfAborted();
+      if (localError instanceof ReplyHttpError && localError.message !== unavailable) throw localError;
+    }
+    throw error;
+  }
 }

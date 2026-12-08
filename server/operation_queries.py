@@ -3,7 +3,7 @@
 from contextlib import nullcontext
 import json
 import time
-from math import ceil
+from math import ceil, isfinite
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -255,10 +255,18 @@ def read_operation(archive, workcell, resource, scope, *, full_trajectory=False)
                 else:
                     raw = db.execute(f"""
                         SELECT * FROM operation_samples WHERE {where}
-                        AND json_extract(payload,'$.tcpValid') IS NOT 0
+                        AND CASE WHEN json_valid(payload) THEN
+                            json_extract(payload,'$.tcpValid') IS NOT 0
+                            AND json_type(payload,'$.tcpM') = 'array'
+                            AND json_array_length(payload,'$.tcpM') = 3
+                            AND json_type(payload,'$.tcpM[0]') IN ('integer','real')
+                            AND json_type(payload,'$.tcpM[1]') IN ('integer','real')
+                            AND json_type(payload,'$.tcpM[2]') IN ('integer','real')
+                        ELSE 0 END
                         ORDER BY observed_ms DESC, id DESC LIMIT ?
                     """, [*values, limit]).fetchall()
-                    rows = [sample_fields(resource, row, query) for row in raw]
+                    points = (sample_fields(resource, row, query) for row in raw)
+                    rows = [point for point in points if all(isfinite(value) for value in point["tcpM"])]
         else:
             with archive.database() as db:
                 raw = db.execute(f"""

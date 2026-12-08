@@ -69,6 +69,50 @@ test("operation queries omit invalid page context and keep four valid history tu
   }
 });
 
+test("operation queries retry against local records after a failed or interrupted AI reply", async t => {
+  const vite = await createServer({
+    configFile: false, appType: "custom", optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, ws: false, hmr: false, watch: null },
+  });
+  t.after(() => vite.close());
+  const { askOperationData } = await vite.ssrLoadModule("/src/ui/speechReplies.ts");
+  const context = { contextCycleId: "LIVE-101", history: [] };
+  const signal = new AbortController().signal;
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const [phrase, failure] of [
+      ["请分析轨迹点云的数据", new Response("Internal Server Error", { status: 500 })],
+      ["分析上一次作业情况", new Response('data: {"type":"delta","text":"读取中"}\n\n', {
+        headers: { "Content-Type": "text/event-stream" },
+      })],
+    ]) {
+      const calls = [];
+      globalThis.fetch = async (url, options) => {
+        calls.push([new URL(url, "http://localhost").searchParams, JSON.parse(options.body)]);
+        if (calls.length === 1) return failure;
+        return Response.json({ local: true, answer: { text: "本机记录已读取。" } });
+      };
+      const answer = await askOperationData(phrase, context, signal, { engine: "backend" });
+      assert.equal(answer.local, true);
+      assert.equal(answer.answer.text, "本机记录已读取。");
+      assert.equal(calls.length, 2);
+      assert.equal(calls[0][0].get("localOnly"), null);
+      assert.equal(calls[1][0].get("localOnly"), "true");
+      assert.equal(calls[1][0].get("audio"), null);
+      assert.deepEqual(calls[1][1], calls[0][1]);
+    }
+    let attempts = 0;
+    globalThis.fetch = async () => {
+      attempts++;
+      return Response.json({ detail: "无法识别查询范围。" }, { status: 422 });
+    };
+    await assert.rejects(askOperationData("请分析轨迹点云的数据", context, signal, { engine: "system" }), /无法识别查询范围/);
+    assert.equal(attempts, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 function installPlaybackDom(dom, fetch) {
   const { window } = dom;
   const globals = {

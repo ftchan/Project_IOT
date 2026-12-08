@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+from sqlite3 import OperationalError
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -83,6 +84,64 @@ class OperationQueriesTest(TestCase):
                     self.assertTrue(any("合格" in fact["value"] for fact in result["answer"]["facts"]))
                     self.assertTrue(any("57" in fact["value"] for fact in result["answer"]["facts"]))
             upstream.assert_not_called()
+
+    def test_trajectory_and_previous_overview_skip_legacy_samples_without_a_tcp_vector(self):
+        cycle = "LIVE-102"
+        stamp = round(self.when.timestamp() * 1000) + 10_000
+        plc = self.plc.model_copy(update={"cycleId": cycle, "stage": "dispense", "elapsed": 8})
+        self.archive.record("plc", plc, plc, 8, stamp)
+        positions = ([0, 0, 0], None, [0.01, 0, 0], [1, 2], [1, "2", 3])
+        with self.archive.database() as db:
+            for index, point in enumerate(positions):
+                payload = {"program": "PCB", "line": 20 + index}
+                if point is not None:
+                    payload["tcpM"] = point
+                db.execute("""
+                    INSERT INTO operation_samples(device, observed_ms, cycle_id, stage, elapsed, payload)
+                    VALUES ('abb', ?, ?, 'dispense', ?, ?)
+                """, (stamp + index * 50, cycle, 8 + index / 20, json.dumps(payload)))
+
+        ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+        config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="test-model"))
+
+        async def finish(response):
+            return [json.loads(event[5:]) async for event in response.body_iterator][-1]["result"]
+
+        with patch.dict(os.environ, {"IOT_VISION_DB": str(self.archive.path.parent / "vision.sqlite3")}), patch(
+            "server.operation_assistant.read_config", return_value=config,
+        ), patch("server.operation_assistant.stream_completion", side_effect=HTTPException(504, "AI 接口响应超时。")):
+            self.assertIsNone(spoken_command(load_settings().command_index(), "请分析轨迹点云的数据"))
+            trajectory = asyncio.run(finish(ask(OperationQuestion(question="请分析轨迹点云的数据"), stream=True)))
+            self.assertTrue(trajectory["local"])
+            self.assertEqual(trajectory["answer"]["title"], "本机轨迹分析")
+            self.assertIn("2 个 TCP 采样点", trajectory["answer"]["text"])
+            self.assertIn("10.0 毫米", trajectory["answer"]["text"])
+            self.assertIn("坐标范围", trajectory["answer"]["facts"][0]["value"])
+            self.assertIn("AI 接口响应超时", trajectory["answer"]["notes"][0])
+            self.assertEqual(trajectory["sources"][0]["rowCount"], 2)
+
+            overview = asyncio.run(finish(ask(OperationQuestion(question="分析上一次作业情况"), stream=True)))
+            self.assertTrue(overview["local"])
+            self.assertIn("累计时长 8", overview["answer"]["text"])
+            self.assertTrue(any("已采到行号" in fact["value"] for fact in overview["answer"]["facts"]))
+
+            empty = ask(OperationQuestion(question="请分析固化工序的轨迹点云数据"), localOnly=True)
+            self.assertIn("没有可用的 TCP 轨迹采样", empty["answer"]["text"])
+
+    def test_previous_operation_report_keeps_other_sources_if_vision_records_cannot_be_read(self):
+        def read_resource(archive, workcell, resource, query, **options):
+            if resource == "quality":
+                raise OperationalError("database is locked")
+            return read_operation(archive, workcell, resource, query, **options)
+
+        ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+        with patch("server.operation_assistant.read_config", return_value=Configuration()), patch(
+            "server.operation_assistant.read_operation", side_effect=read_resource,
+        ), self.assertLogs("server.operation_assistant", level="WARNING"):
+            reply = ask(OperationQuestion(question="分析上一次作业情况"))
+        self.assertIn("累计时长 7", reply["answer"]["text"])
+        self.assertIn("视觉质检记录暂时无法读取。", reply["answer"]["notes"])
+        self.assertFalse(any(source["label"] == "视觉质检" for source in reply["sources"]))
 
     def test_workcell_records_without_a_websocket_and_requires_a_fresh_plc_context(self):
         test_path = self.archive.path.parent / "incoming.sqlite3"

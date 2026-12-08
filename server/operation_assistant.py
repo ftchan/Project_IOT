@@ -3,7 +3,9 @@
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 import json
+import logging
 import re
+from sqlite3 import Error as DatabaseError
 from typing import Annotated
 from unicodedata import normalize
 from uuid import UUID
@@ -624,9 +626,28 @@ def stream_plain_answer(settings, question, instruction, voice, speech=None, *, 
     yield reply_event("complete", result=result)
 
 
-def local_record_answer(data, sources, query, *, omit_ids=False, analysis_error=None):
+def local_trajectory_report(item, labels):
+    summaries = item["localTrajectorySummary"]
+    stages = dict.fromkeys(labels.get(row["stage"], "未识别工序") for row in item["rows"])
+    scope = "当前提取的记录" if item["truncated"] else "当前范围的记录"
+    lines = [f"{scope}包含 {len(item['rows'])} 个 TCP 采样点，覆盖 {'、'.join(stages)}。"]
+    largest = max((row["maxAdjacentDistanceM"] for row in summaries if row["maxAdjacentDistanceM"] is not None), default=None)
+    if largest is None:
+        lines.append("当前采样不足以核对连续位移。")
+    else:
+        lines.append(f"已汇总工序中，间隔一秒以内的相邻采样点最大直线位移为 {largest * 1000:.1f} 毫米。")
     facts = []
-    quality_lines = []
+    for row in summaries[-5:]:
+        ranges = "、".join(f"{axis} {lower * 1000:.1f} 至 {upper * 1000:.1f}"
+                          for axis, lower, upper in zip("XYZ", row["tcpMinM"], row["tcpMaxM"], strict=True))
+        facts.append({"label": f"{row['cycleId']} · {labels.get(row['stage'], '未识别工序')}",
+                      "value": f"{row['sampleCount']} 个采样点，坐标范围（毫米）{ranges}"})
+    return lines, facts
+
+
+def local_record_answer(data, sources, query, *, omit_ids=False, analysis_error=None, analyze_trajectory=False):
+    facts = []
+    report = []
     labels = {step["id"]: step["label"] for step in PROCESS["steps"]}
     for item in data:
         rows = item["rows"]
@@ -635,7 +656,7 @@ def local_record_answer(data, sources, query, *, omit_ids=False, analysis_error=
         if item["resource"] == "duration":
             first = rows[0]
             if first.get("maxObservedCycleElapsedSeconds") is not None:
-                stage_names = list(dict.fromkeys(labels[row["stage"]] for row in rows if row["cycleId"] == first["cycleId"]))
+                stage_names = dict.fromkeys(labels.get(row["stage"], "未识别工序") for row in rows if row["cycleId"] == first["cycleId"])
                 facts.append({
                     "label": f"{first['cycleId']} │ 作业概况",
                     "value": f"累计时长 {first['maxObservedCycleElapsedSeconds']:g} s，已记录工序：{'、'.join(stage_names)}",
@@ -646,7 +667,7 @@ def local_record_answer(data, sources, query, *, omit_ids=False, analysis_error=
                 value = f"PLC 起止事件耗时 {measured:g} s" if measured is not None else "起止事件未齐"
                 if span is not None:
                     value += f"，采样跨度 {span:g} s"
-                facts.append({"label": row["cycleId"] + " │ " + labels[row["stage"]], "value": value})
+                facts.append({"label": row["cycleId"] + " │ " + labels.get(row["stage"], "未识别工序"), "value": value})
         elif item["resource"] == "program":
             programs = {}
             for row in rows:
@@ -654,7 +675,8 @@ def local_record_answer(data, sources, query, *, omit_ids=False, analysis_error=
                     key = (row["cycleId"], row["stage"], row["program"] or "RAPID")
                     programs.setdefault(key, {})[row["line"]] = None
             for (board, stage, program), lines in list(programs.items())[:5]:
-                facts.append({"label": f"{board} · {labels[stage]} · {program}", "value": "已采到行号 " + "、".join(map(str, list(lines)[:25]))})
+                facts.append({"label": f"{board} · {labels.get(stage, '未识别工序')} · {program}",
+                              "value": "已采到行号 " + "、".join(map(str, list(lines)[:25]))})
             if not programs:
                 facts.append({"label": "RAPID 程序", "value": "采样中没有控制器行号"})
         elif item["resource"] == "quality":
@@ -668,17 +690,20 @@ def local_record_answer(data, sources, query, *, omit_ids=False, analysis_error=
                 values = [row["capturedAt"], verdict, judgment, reason]
                 facts.append({"label": row["workpiece"], "value": "，".join(value for value in values if value)})
                 if len(data) == len(rows) == 1:
-                    quality_lines = [f"{row['workpiece']}，{verdict}。", f"记录时间{row['capturedAt']}。"]
+                    report = [f"{row['workpiece']}，{verdict}。", f"记录时间{row['capturedAt']}。"]
                     if metric := metric_text(row):
-                        quality_lines.append(metric + "。")
+                        report.append(metric + "。")
         elif item["resource"] == "status":
             row = rows[-1]
             states = {"online": "在线", "waiting": "等待接入", "stale": "超时"}
             facts.append({"label": "最新设备状态", "value": "PLC " + states.get(row["plc"], row["plc"]) +
                           "，机器人" + states.get(row["abb"], row["abb"])})
+        elif item["resource"] == "trajectory" and analyze_trajectory:
+            report, trajectory_facts = local_trajectory_report(item, labels)
+            facts.extend(trajectory_facts)
         else:
             latest = rows[-1]
-            label = f'{latest["cycleId"]} · {labels[latest["stage"]]} · {latest["elapsedSeconds"]:g} s'
+            label = f'{latest["cycleId"]} · {labels.get(latest["stage"], "未识别工序")} · {latest["elapsedSeconds"]:g} s'
             if item["resource"] == "trajectory":
                 value = "TCP（mm） " + " / ".join(f"{n * 1000:.1f}" for n in latest["tcpM"])
             elif item["resource"] == "robot":
@@ -693,19 +718,25 @@ def local_record_answer(data, sources, query, *, omit_ids=False, analysis_error=
     if omit_ids:
         scope = without_job_ids(scope)
         facts = [{key: without_job_ids(value) for key, value in fact.items()} for fact in facts]
-        quality_lines = [without_job_ids(line) for line in quality_lines]
+        report = [without_job_ids(line) for line in report]
     facts = [{key: format_report_text(value).strip() for key, value in fact.items()} for fact in facts]
-    lines = [format_report_text(line) for line in quality_lines] or [
+    lines = [format_report_text(line) for line in report] or [
         f"{fact['label']}，{fact['value'].rstrip('。')}。" for fact in facts[:4]
     ]
     text = "\n".join(lines)
-    if not text:
+    unavailable = [item["unavailable"] for item in data if item.get("unavailable")]
+    if not text and unavailable:
+        text = "\n".join(unavailable[:3])
+    elif not text and analyze_trajectory:
+        text = "所选作业或工序没有可用的 TCP 轨迹采样。"
+    elif not text:
         text = format_report_text(f"{scope}在所选范围内没有对应生产记录。")
     facts = [{"label": fact["label"][:60], "value": fact["value"][:180]} for fact in facts[:12]]
-    notes = ["数据由本机数据库直接查询。"]
+    notes = ["数据由本机数据库直接查询。", *(message for message in unavailable if message not in text)]
     if analysis_error:
-        notes.insert(0, f"AI 分析未完成。{analysis_error}")
-    return {"answer": {"title": "本机生产记录", "text": text[:500].rstrip(), "facts": facts, "notes": notes},
+        notes.insert(0, f"AI 分析未完成。{analysis_error}"[:240])
+    title = "本机轨迹分析" if analyze_trajectory else "本机生产记录"
+    return {"answer": {"title": title, "text": text[:500].rstrip(), "facts": facts, "notes": notes[:6]},
             "sources": sources, "voice": None, "local": True}
 
 
@@ -786,7 +817,10 @@ def assistant_router(archive, workcell):
         if resources != ["quality"] and not (query.start or query.end or query.cycleId) and (
             "integration" in intents or ANY_RECENCY_REF.search(normalized_question) or WORKPIECE_OVERVIEW.search(normalized_question)
         ):
-            resolved = resolve_recency_cycle(archive, normalized_question, body.contextCycleId)
+            try:
+                resolved = resolve_recency_cycle(archive, normalized_question, body.contextCycleId)
+            except DatabaseError as error:
+                raise HTTPException(503, "本机作业记录暂时无法读取，请稍后重试。") from error
             if resolved:
                 query = query.model_copy(update={"cycleId": resolved})
         data = []
@@ -812,17 +846,28 @@ def assistant_router(archive, workcell):
                     scope = scope.model_copy(update={"limit": 1})
                 elif resource == "quality" and ("quality" in intents or "integration" in intents):
                     scope = scope.model_copy(update={"limit": 100})
-            item = read_operation(archive, workcell, resource, scope, full_trajectory="limit" not in explicit_filters)
-            if resource == "status" and scope.cycleId:
-                item["rows"] = [row for row in item["rows"] if row["cycleId"] == scope.cycleId]
-            if resource == "trajectory":
-                item["localTrajectorySummary"] = trajectory_summary(item["rows"])
-            elif resource == "quality" and ("quality" in intents or "integration" in intents):
-                item["localQualitySummary"] = quality_summary(item["rows"])
+            try:
+                item = read_operation(archive, workcell, resource, scope, full_trajectory="limit" not in explicit_filters)
+                if resource == "status" and scope.cycleId:
+                    item["rows"] = [row for row in item["rows"] if row["cycleId"] == scope.cycleId]
+                if resource == "trajectory":
+                    item["localTrajectorySummary"] = trajectory_summary(item["rows"])
+                elif resource == "quality" and ("quality" in intents or "integration" in intents):
+                    item["localQualitySummary"] = quality_summary(item["rows"])
+            except (DatabaseError, KeyError, TypeError, ValueError, OverflowError):
+                logging.getLogger(__name__).warning("Could not read operation resource %s", resource, exc_info=True)
+                item = {"resource": resource, "filters": scope.model_dump(mode="json", exclude_none=True),
+                        "truncated": False, "rows": [], "unavailable": f"{RESOURCES[resource][0]}记录暂时无法读取。"}
             data.append(item)
         sources = [source_summary(item) for item in data if not item.get("unavailable")]
+        analyze_trajectory = resources == ["trajectory"] and bool(re.search(r"分析|解读|评估", normalized_question))
+
+        def local_answer(error=None):
+            return local_record_answer(data, sources, query, omit_ids=ai_enabled, analysis_error=error,
+                                       analyze_trajectory=analyze_trajectory)
+
         if not remote or not any(item["rows"] for item in data):
-            return local_record_answer(data, sources, query, omit_ids=ai_enabled)
+            return local_answer()
         if stream:
             def events():
                 try:
@@ -831,7 +876,7 @@ def assistant_router(archive, workcell):
                 except HTTPException as error:
                     if error.status_code < 500:
                         raise
-                    answer = local_record_answer(data, sources, query, omit_ids=True, analysis_error=error.detail)
+                    answer = local_answer(error.detail)
                     if speech is not None:
                         answer.update(speech.finish(answer["answer"]["text"]))
                     yield reply_event("complete", result=answer)
@@ -842,7 +887,7 @@ def assistant_router(archive, workcell):
         except HTTPException as error:
             if error.status_code < 500:
                 raise
-            return local_record_answer(data, sources, query, omit_ids=True, analysis_error=error.detail)
+            return local_answer(error.detail)
         result = {"answer": answer, "sources": sources, "voice": None}
         if usage:
             result["usage"] = usage
