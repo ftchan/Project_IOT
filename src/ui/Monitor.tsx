@@ -1449,7 +1449,7 @@ function MonitorCard({ props }: { props: Props }) {
 }
 
 const minMonitorWidth = 356;
-const maxMonitorWidth = 720;
+const minMonitorSceneWidth = 240;
 const monitorWidthKey = "iot.monitor.panel-width";
 
 function monitorWidthBounds() {
@@ -1461,14 +1461,14 @@ function monitorWidthBounds() {
         : 432,
     max: Math.max(
       minMonitorWidth,
-      Math.min(maxMonitorWidth, Math.floor(innerWidth * 0.6)),
+      Math.min(Math.floor(innerWidth * 0.8), innerWidth - minMonitorSceneWidth),
     ),
   };
 }
 
 function MonitorRail({ props, open }: { props: Props; open: boolean }) {
   const { width, handleProps } = useRightRailWidth({
-    min: minMonitorWidth, max: maxMonitorWidth, storageKey: monitorWidthKey, viewportBounds: monitorWidthBounds,
+    min: minMonitorWidth, storageKey: monitorWidthKey, viewportBounds: monitorWidthBounds,
   });
 
   return (
@@ -1485,6 +1485,7 @@ function MonitorRail({ props, open }: { props: Props; open: boolean }) {
         className="right-rail-resize monitor-resize"
         aria-label="调整监控面板宽度"
         aria-controls="monitor-card"
+        title="拖动调整面板宽度"
       />
       <MonitorCard props={props} />
     </aside>

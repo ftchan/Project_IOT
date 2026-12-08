@@ -3,12 +3,12 @@ import { clamp } from "../sim/types";
 
 interface RailSizing {
   min: number;
-  max: number;
+  max?: number;
   storageKey: string;
   viewportBounds(): { initial: number; max: number };
 }
 
-export function useRightRailWidth({ min, max, storageKey, viewportBounds }: RailSizing) {
+export function useRightRailWidth({ min, max = Number.MAX_SAFE_INTEGER, storageKey, viewportBounds }: RailSizing) {
   const [bounds, setBounds] = useState(viewportBounds);
   const [preferredWidth, setPreferredWidth] = useState(() => {
     try {
