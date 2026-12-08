@@ -30,6 +30,45 @@ test("microphone worklet sends complete 20 ms frames without dropping samples be
   assert.deepEqual(Array.from(frames[1]), Array.from(samples.subarray(960, 1920)));
 });
 
+test("operation queries omit invalid page context and keep four valid history turns", async t => {
+  const vite = await createServer({
+    configFile: false, appType: "custom", optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, ws: false, hmr: false, watch: null },
+  });
+  t.after(() => vite.close());
+  const { askOperationData } = await vite.ssrLoadModule("/src/ui/speechReplies.ts");
+  const originalFetch = globalThis.fetch;
+  const bodies = [];
+  globalThis.fetch = async (url, options) => {
+    assert.match(String(url), /\/operations\/ask\?/);
+    bodies.push(JSON.parse(options.body));
+    return Response.json({ answer: { text: "已查到作业数据。" } });
+  };
+  try {
+    const signal = new AbortController().signal;
+    const context = {
+      contextCycleId: "X".repeat(81), contextStage: "legacy-stage",
+      history: [
+        ...Array.from({ length: 5 }, (_, index) => ({ question: `第 ${index + 1} 问`, answer: " 已查到记录。 ", structured: true })),
+        { question: "上一问没有正文", answer: "  ", structured: true },
+        { question: "X".repeat(2001), answer: "有回复。", structured: false },
+      ],
+    };
+    const reply = await askOperationData("作业数据", context, signal, { engine: "system" });
+    assert.equal(reply.answer.text, "已查到作业数据。");
+    assert.equal(bodies[0].question, "作业数据");
+    assert.equal(bodies[0].contextCycleId, undefined);
+    assert.equal(bodies[0].contextStage, undefined);
+    assert.deepEqual(bodies[0].history.map(turn => turn.question), ["第 2 问", "第 3 问", "第 4 问", "第 5 问"]);
+    assert.equal(bodies[0].history[0].answer, "已查到记录。");
+
+    await askOperationData("作业数据", { contextCycleId: " LIVE-101 ", contextStage: "inspect", history: [] }, signal, { engine: "system" });
+    assert.deepEqual(bodies[1], { question: "作业数据", contextCycleId: "LIVE-101", contextStage: "inspect", history: [] });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 function installPlaybackDom(dom, fetch) {
   const { window } = dom;
   const globals = {

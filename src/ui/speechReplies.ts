@@ -1,4 +1,4 @@
-import { LINE_API } from "../sim/types";
+import { LINE_API, STEPS } from "../sim/types";
 
 export const replyApi = "/api/v1/speech/replies";
 export type ReplyMode = "fixed" | "ai";
@@ -120,12 +120,19 @@ export function askOperationData(question: string,
   signal: AbortSignal, { engine, onDelta, voice = "3", localOnly = false }: ReplyOptions & { voice?: string; localOnly?: boolean }) {
   const query = new URLSearchParams({ stream: "true", audio: String(engine === "backend"), voice });
   if (localOnly) query.set("localOnly", "true");
+  const cycleId = context.contextCycleId?.trim();
+  const contextCycleId = cycleId && Array.from(cycleId).length <= 80 ? cycleId : undefined;
+  const contextStage = STEPS.find(step => step.id === context.contextStage)?.id;
+  const history = context.history
+    .map(turn => ({ question: turn.question.trim(), answer: turn.answer.trim(), structured: turn.structured }))
+    .filter(turn => turn.question && turn.answer && Array.from(turn.question).length <= 2000)
+    .slice(-4);
   return requestReply<({
     answer: OperationAnswer | Pick<OperationAnswer, "text">;
     sources: OperationSource[]; voice: string | null; usage?: TokenUsage; local?: boolean;
   } & ReplyAudioResult) | { answer: null }>(
     LINE_API + "/operations/ask?" + query,
-    { question, ...context },
+    { question, contextCycleId, contextStage, history },
     signal,
     "无法取得产线助手回复，请重试。", onDelta,
   );

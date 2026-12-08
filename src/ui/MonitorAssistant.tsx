@@ -956,8 +956,8 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
         }
       }
       const history = getAssistantHistory().turns.flatMap(turn => turn.reply?.ai
-        ? [{ question: turn.text, answer: turn.reply.speech?.text ?? turn.reply.text, structured: turn.reply.ai.structured }]
-        : []).slice(-4);
+        ? [{ question: turn.text, answer: turn.reply.speech?.text.trim() || turn.reply.text, structured: turn.reply.ai.structured }]
+        : []);
       const operation = (!replyRule || localOnly) && (analyze || !commandId)
         ? await askOperationData(effectiveText, { contextCycleId: (contextCycleId ?? frame?.cycleId) || undefined, contextStage, history }, signal,
           { engine, onDelta, voice: playback.voice?.id, localOnly })

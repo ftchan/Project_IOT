@@ -65,6 +65,25 @@ class OperationQueriesTest(TestCase):
         self.assertEqual(self.query("robot", limit=1)["rows"][0]["joints"], [1, 2, 3, 4, 5, 6])
         self.assertEqual(self.query("program", cycleId="LIVE-NOTFOUND")["rows"], [])
 
+    def test_short_operation_data_query_uses_local_records_with_ai_enabled(self):
+        config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="test-model"))
+        with patch.dict(os.environ, {"IOT_VISION_DB": str(self.archive.path.parent / "vision.sqlite3")}), patch(
+            "server.operation_assistant.read_config", return_value=config,
+        ), patch("server.operation_assistant.stream_completion") as upstream:
+            with vision_database() as db:
+                recorded = self.when.isoformat(timespec="milliseconds")
+                db.execute("INSERT INTO sessions VALUES ('VIS-DATA', 'LIVE-101', 'camera', ?, '{}', 0)", (recorded,))
+                db.execute("INSERT INTO captures VALUES ('VIS-DATA', 2, ?, '{\"status\":\"ok\"}', ?, ?)", (recorded, b"image", b"overlay"))
+            ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+            for question in ("作业数据", "作业数据？"):
+                with self.subTest(question=question):
+                    result = ask(OperationQuestion(question=question), stream=True, audio=True)
+                    self.assertTrue(result["local"])
+                    self.assertIn("累计时长 7", result["answer"]["text"])
+                    self.assertTrue(any("合格" in fact["value"] for fact in result["answer"]["facts"]))
+                    self.assertTrue(any("57" in fact["value"] for fact in result["answer"]["facts"]))
+            upstream.assert_not_called()
+
     def test_workcell_records_without_a_websocket_and_requires_a_fresh_plc_context(self):
         test_path = self.archive.path.parent / "incoming.sqlite3"
         archive = OperationArchive(test_path)

@@ -742,7 +742,10 @@ def assistant_router(archive, workcell):
                 rule = None
         if rule and rule.mode == "fixed":
             return plain_result(rule.text, rule.voice)
-        remote = bool(config.ai.apiUrl and config.ai.model) and not localOnly
+        normalized_question = normalize("NFKC", body.question)
+        quick_overview = not rule and re.fullmatch(r"作业数据[。.!?]*", normalized_question) is not None
+        ai_enabled = bool(config.ai.apiUrl and config.ai.model) and not localOnly
+        remote = ai_enabled and not quick_overview
         speech = ReplyAudio(rule.voice if rule else voice, config.playback.speed) if remote and stream and audio else None
         intents = [] if rule else requested_intents(body)
         resources, query = ([], None) if rule else requested_data(body, intents=intents)
@@ -769,7 +772,6 @@ def assistant_router(archive, workcell):
             text = text_answer(config.ai, ai_prompt(instruction), body.question, usage=usage,
                                history=messages, known_ids=known_ids)
             return plain_result(text, rule_voice, usage)
-        normalized_question = normalize("NFKC", body.question)
         explicit_filters = body.filters.model_fields_set if body.filters else set()
         if resources == ["quality"] and (review := quality_review_request(
             normalized_question, previous_workcell_question(body, normalized_question),
@@ -820,7 +822,7 @@ def assistant_router(archive, workcell):
             data.append(item)
         sources = [source_summary(item) for item in data if not item.get("unavailable")]
         if not remote or not any(item["rows"] for item in data):
-            return local_record_answer(data, sources, query, omit_ids=remote)
+            return local_record_answer(data, sources, query, omit_ids=ai_enabled)
         if stream:
             def events():
                 try:
