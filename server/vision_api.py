@@ -41,6 +41,18 @@ Source = Literal["camera", "files", "samples", "simulation"]
 Verdict = Literal["ok", "ng"]
 EvidenceKind = Literal["image", "overlay"]
 _schema_lock = Lock()
+PRESET_PHOTOS_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS inspection_preset_photos (
+        revision TEXT PRIMARY KEY,
+        verdict TEXT NOT NULL CHECK (verdict IN ('ok', 'ng')),
+        position INTEGER NOT NULL,
+        filename TEXT NOT NULL,
+        recipe TEXT NOT NULL,
+        result TEXT NOT NULL,
+        image BLOB NOT NULL,
+        overlay BLOB NOT NULL
+    )
+"""
 
 
 class ManualVerdict(BaseModel):
@@ -49,6 +61,10 @@ class ManualVerdict(BaseModel):
 
 class PresetSettings(BaseModel):
     enabled: bool
+
+
+class PresetOrder(BaseModel):
+    ids: list[str]
 
 
 def utc_now():
@@ -108,17 +124,15 @@ def initialize(path: Path, *, seed_presets=False):
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 enabled INTEGER NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS inspection_preset_photos (
-                verdict TEXT PRIMARY KEY CHECK (verdict IN ('ok', 'ng')),
-                revision TEXT NOT NULL,
-                recipe TEXT NOT NULL,
-                result TEXT NOT NULL,
-                image BLOB NOT NULL,
-                overlay BLOB NOT NULL
-            );
             CREATE TABLE IF NOT EXISTS automatic_preset_cursor (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 next_verdict TEXT NOT NULL CHECK (next_verdict IN ('ok', 'ng'))
+            );
+            CREATE TABLE IF NOT EXISTS inspection_preset_photo_cursor (
+                scope TEXT NOT NULL CHECK (scope IN ('live', 'simulation')),
+                verdict TEXT NOT NULL CHECK (verdict IN ('ok', 'ng')),
+                last_revision TEXT NOT NULL,
+                PRIMARY KEY (scope, verdict)
             );
             CREATE TABLE IF NOT EXISTS capacitor_references (
                 id TEXT PRIMARY KEY,
@@ -130,12 +144,28 @@ def initialize(path: Path, *, seed_presets=False):
             );
             CREATE UNIQUE INDEX IF NOT EXISTS active_capacitor_reference ON capacitor_references(active) WHERE active = 1;
         """)
+        connection.execute("BEGIN IMMEDIATE")
         if "capture_context" not in {row["name"] for row in connection.execute("PRAGMA table_info(manual_inspection_photo)")}:
             connection.execute("ALTER TABLE manual_inspection_photo ADD COLUMN capture_context TEXT")
+        migrate_preset_photos(connection)
         if seed_presets:
-            connection.execute("BEGIN IMMEDIATE")
             install_shared_presets(connection)
             synchronize_shared_preset_setting(connection)
+
+
+def migrate_preset_photos(connection):
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(inspection_preset_photos)")}
+    if not columns:
+        connection.execute(PRESET_PHOTOS_SCHEMA)
+    elif "position" not in columns:
+        connection.execute("ALTER TABLE inspection_preset_photos RENAME TO inspection_preset_photos_legacy")
+        connection.execute(PRESET_PHOTOS_SCHEMA)
+        connection.execute("""
+            INSERT INTO inspection_preset_photos (revision, verdict, position, filename, recipe, result, image, overlay)
+            SELECT revision, verdict, 0, '', recipe, result, image, overlay FROM inspection_preset_photos_legacy
+        """)
+        connection.execute("DROP TABLE inspection_preset_photos_legacy")
+    connection.execute("CREATE INDEX IF NOT EXISTS preset_gallery_order ON inspection_preset_photos(verdict, position)")
 
 
 @contextmanager
@@ -355,6 +385,7 @@ def save_preset_setting(connection, enabled):
     connection.execute("INSERT OR REPLACE INTO inspection_preset_settings VALUES (1, ?)", (enabled,))
     if not enabled:
         connection.execute("DELETE FROM automatic_preset_cursor WHERE id = 1")
+        connection.execute("DELETE FROM inspection_preset_photo_cursor WHERE scope = 'live'")
 
 
 def synchronize_shared_preset_setting(connection):
@@ -367,15 +398,32 @@ def synchronize_shared_preset_setting(connection):
 
 def automatic_presets_enabled(connection):
     return preset_enabled(connection) and connection.execute(
-        "SELECT COUNT(*) FROM inspection_preset_photos WHERE length(image) > 0",
+        "SELECT COUNT(DISTINCT verdict) FROM inspection_preset_photos WHERE length(image) > 0",
     ).fetchone()[0] == 2
 
 
-def preset_photo(connection, verdict):
-    row = connection.execute("SELECT * FROM inspection_preset_photos WHERE verdict = ?", (verdict,)).fetchone()
+def preset_photo(connection, verdict, revision=None):
+    if revision is None:
+        row = connection.execute("SELECT * FROM inspection_preset_photos WHERE verdict = ? ORDER BY position LIMIT 1",
+                                 (verdict,)).fetchone()
+    else:
+        row = connection.execute("SELECT * FROM inspection_preset_photos WHERE verdict = ? AND revision = ?",
+                                 (verdict, revision)).fetchone()
     if row:
         return Evaluation(json.loads(row["result"]), row["image"], row["overlay"], json.loads(row["recipe"]))
     return None
+
+
+def next_preset_revision(connection, verdict, scope="live"):
+    row = connection.execute("""
+        SELECT photo.revision FROM inspection_preset_photos AS photo
+        LEFT JOIN inspection_preset_photo_cursor AS cursor ON cursor.scope = ? AND cursor.verdict = photo.verdict
+        LEFT JOIN inspection_preset_photos AS previous ON previous.revision = cursor.last_revision
+        WHERE photo.verdict = ? AND length(photo.image) > 0
+        ORDER BY (photo.position > COALESCE(previous.position, -1)) DESC, photo.position
+        LIMIT 1
+    """, (scope, verdict)).fetchone()
+    return row["revision"] if row else None
 
 
 def describe_preset(result, url, revision=None):
@@ -392,12 +440,14 @@ def describe_presets(connection):
     reference = describe_preset(json.loads(row["result"]) if row else preset_reference().result,
                                 f"{BASE}/inspection-presets/reference", row["id"] if row else "builtin")
     reference["custom"] = row is not None
-    photos = {"ok": None, "ng": None}
-    rows = connection.execute("SELECT verdict, revision, result FROM inspection_preset_photos")
+    galleries = {"ok": [], "ng": []}
+    rows = connection.execute("SELECT verdict, revision, filename, result FROM inspection_preset_photos ORDER BY position")
     for row in rows:
         url = f"{BASE}/inspection-presets/{row['verdict']}"
-        photos[row["verdict"]] = describe_preset(json.loads(row["result"]), url, row["revision"])
-    return {"enabled": preset_enabled(connection), "reference": reference, "photos": photos}
+        galleries[row["verdict"]].append({**describe_preset(json.loads(row["result"]), url, row["revision"]),
+                                           "id": row["revision"], "filename": row["filename"]})
+    photos = {verdict: entries[0] if entries else None for verdict, entries in galleries.items()}
+    return {"enabled": preset_enabled(connection), "reference": reference, "photos": photos, "galleries": galleries}
 
 
 @router.get("/inspection-presets")
@@ -417,11 +467,22 @@ def set_presets(request: Request, settings: PresetSettings):
         return describe_presets(connection)
 
 
-def write_preset_photo(connection, verdict, config, evaluation):
+def write_preset_photo(connection, verdict, config, evaluation, filename="", *, replace=False):
+    if replace:
+        row = connection.execute("""SELECT revision, position FROM inspection_preset_photos
+                                    WHERE verdict = ? ORDER BY position LIMIT 1""", (verdict,)).fetchone()
+        if row:
+            connection.execute("DELETE FROM inspection_preset_photos WHERE revision = ?", (row["revision"],))
+            connection.execute("DELETE FROM inspection_preset_photo_cursor WHERE last_revision = ?", (row["revision"],))
+    else:
+        row = None
+    position = row["position"] if row else connection.execute("""
+        SELECT COALESCE(MAX(position) + 1, 0) FROM inspection_preset_photos WHERE verdict = ?
+    """, (verdict,)).fetchone()[0]
     connection.execute("""
-        INSERT OR REPLACE INTO inspection_preset_photos (verdict, revision, recipe, result, image, overlay)
-        VALUES (?, ?, ?, ?, ?, ?)
-    """, (verdict, uuid4().hex, json.dumps(evaluation.matched_recipe or config, ensure_ascii=False),
+        INSERT INTO inspection_preset_photos (revision, verdict, position, filename, recipe, result, image, overlay)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    """, (uuid4().hex, verdict, position, filename, json.dumps(evaluation.matched_recipe or config, ensure_ascii=False),
           json.dumps(evaluation.result, ensure_ascii=False), evaluation.image, evaluation.overlay))
 
 
@@ -436,14 +497,15 @@ def install_shared_presets(connection):
 
     config = recipe()
     for verdict, path in SHARED_PRESET_PHOTOS.items():
-        write_preset_photo(connection, verdict, config, analyze(path.read_bytes(), config))
+        write_preset_photo(connection, verdict, config, analyze(path.read_bytes(), config), path.name)
 
 
-def save_preset_photo(verdict, data):
+def save_preset_photo(verdict, data, filename="", *, replace=False):
     config = recipe()
     evaluation = analyze(data, config, capacitor_reference=current_capacitor_reference())
     with database() as connection:
-        write_preset_photo(connection, verdict, config, evaluation)
+        connection.execute("BEGIN IMMEDIATE")
+        write_preset_photo(connection, verdict, config, evaluation, filename, replace=replace)
         return describe_presets(connection)
 
 
@@ -465,7 +527,41 @@ def restore_builtin_reference(request: Request):
 @router.put("/inspection-presets/{verdict}")
 async def upload_preset_photo(request: Request, verdict: Verdict):
     require_local(request)
-    return await run_in_threadpool(save_preset_photo, verdict, await read_upload(request))
+    return await run_in_threadpool(save_preset_photo, verdict, await read_upload(request), replace=True)
+
+
+@router.post("/inspection-presets/{verdict}", status_code=201)
+async def append_preset_photo(request: Request, verdict: Verdict, filename: str = Query(default="", max_length=255)):
+    require_local(request)
+    return await run_in_threadpool(save_preset_photo, verdict, await read_upload(request), filename)
+
+
+@router.put("/inspection-presets/{verdict}/order")
+def order_preset_photos(request: Request, verdict: Verdict, order: PresetOrder):
+    require_local(request)
+    with database() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        existing = [row["revision"] for row in connection.execute("""
+            SELECT revision FROM inspection_preset_photos WHERE verdict = ? ORDER BY position
+        """, (verdict,))]
+        if len(order.ids) != len(existing) or set(order.ids) != set(existing):
+            raise HTTPException(409, "预设照片列表已更新，请刷新后重新排序。")
+        if order.ids != existing:
+            connection.executemany("UPDATE inspection_preset_photos SET position = ? WHERE revision = ?",
+                                   enumerate(order.ids))
+            connection.execute("DELETE FROM inspection_preset_photo_cursor WHERE verdict = ?", (verdict,))
+        return describe_presets(connection)
+
+
+@router.delete("/inspection-presets/{verdict}/photos/{revision}")
+def delete_preset_photo(request: Request, verdict: Verdict, revision: str):
+    require_local(request)
+    with database() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute("DELETE FROM inspection_preset_photos WHERE verdict = ? AND revision = ?", (verdict, revision))
+        connection.execute("DELETE FROM inspection_preset_photo_cursor WHERE verdict = ? AND last_revision = ?",
+                           (verdict, revision))
+        return describe_presets(connection)
 
 
 @router.get("/inspection-presets/{verdict}/{kind}")
@@ -485,19 +581,23 @@ def preset_photo_evidence(request: Request, verdict: Literal["ok", "ng", "refere
         photo = Evaluation(json.loads(row["result"]), row["image"], row["overlay"]) if row else preset_reference()
     else:
         with database() as connection:
-            photo = preset_photo(connection, verdict)
+            photo = preset_photo(connection, verdict, v)
     if photo is None:
         raise HTTPException(404, "尚未设置该预设照片。")
     data = photo.image if kind == "image" else combined_overlay(photo.image, photo.overlay, photo.result["pose"])
     return photo_response(data)
 
 
-def capture_preset(connection, verdict, **judgment):
-    photo = preset_photo(connection, verdict)
-    if photo is None:
+def capture_preset(connection, verdict, *, scope=None, **judgment):
+    revision = next_preset_revision(connection, verdict, scope or "live")
+    if revision is None:
         return None
+    photo = preset_photo(connection, verdict, revision)
+    if scope is not None:
+        connection.execute("INSERT OR REPLACE INTO inspection_preset_photo_cursor VALUES (?, ?, ?)",
+                           (scope, verdict, revision))
     result = {
-        **photo.result, **judgment, "status": verdict, "evidenceSource": "preset",
+        **photo.result, **judgment, "status": verdict, "evidenceSource": "preset", "presetPhotoId": revision,
         "presetAnalysis": {"status": photo.result["status"], "reason": photo.result["reason"]},
     }
     return Evaluation(result, photo.image, photo.overlay, photo.matched_recipe)
@@ -562,7 +662,7 @@ def save_camera_capture(data: bytes, context=None, request_id=None, recorded=Non
                     raise HTTPException(422, str(error)) from error
                 cursor = connection.execute("SELECT next_verdict FROM automatic_preset_cursor WHERE id = 1").fetchone()
                 verdict = cursor["next_verdict"] if cursor else "ng"
-                evaluation = capture_preset(connection, verdict, **judgment, judgmentSource="automatic-preset",
+                evaluation = capture_preset(connection, verdict, scope="live", **judgment, judgmentSource="automatic-preset",
                                             reason=f"真实自动作业按预设顺序选用 {verdict.upper()} 照片。")
                 saved = archive_camera_capture(connection, context, request_id, binding, digest, recorded,
                                                evaluation, config, original=data)
@@ -581,7 +681,17 @@ def save_camera_capture(data: bytes, context=None, request_id=None, recorded=Non
 
 @router.get("/capture-context")
 def capture_context(request: Request):
-    return request.app.state.workcell.capture_context()
+    context = request.app.state.workcell.capture_context()
+    if is_local(request):
+        with database() as connection:
+            context = {**context, "presetAvailable": has_enabled_preset(connection)}
+    return context
+
+
+def has_enabled_preset(connection):
+    return preset_enabled(connection) and connection.execute(
+        "SELECT 1 FROM inspection_preset_photos WHERE length(image) > 0 LIMIT 1",
+    ).fetchone() is not None
 
 
 @router.get("/plc-handoff")
@@ -600,8 +710,8 @@ def plc_handoff(request: Request):
                 ORDER BY (s.id = ?) DESC, c.recorded DESC, s.rowid DESC LIMIT 1
             """, (context["cycleId"], context["token"], transmission["inspectionId"] if transmission else "")).fetchone()
             pending = bool(context.get("manualReview") and context["triggerId"] and not shot and (
-                db.execute("SELECT 1 FROM manual_inspection_photo WHERE trigger_id = ?", (context["triggerId"],)).fetchone()
-                or (preset_enabled(db) and db.execute("SELECT 1 FROM inspection_preset_photos LIMIT 1").fetchone())))
+                db.execute("SELECT 1 FROM manual_inspection_photo WHERE trigger_id = ? AND length(image) > 0",
+                           (context["triggerId"],)).fetchone() or has_enabled_preset(db)))
     else:
         pending = False
     snapshot = cell.snapshot()
@@ -711,11 +821,12 @@ def manual_inspection_context(request, trigger):
 
 def manual_inspection_status(connection, trigger):
     decided = connection.execute("SELECT 1 FROM camera_requests WHERE request_id = ?", (trigger,)).fetchone()
-    pending = connection.execute("SELECT 1 FROM manual_inspection_photo WHERE trigger_id = ?", (trigger,)).fetchone()
+    pending = connection.execute("SELECT 1 FROM manual_inspection_photo WHERE trigger_id = ? AND length(image) > 0",
+                                 (trigger,)).fetchone()
     status = {"decided": bool(decided), "imageUrl": f"{BASE}/manual-inspections/{trigger}/image" if pending else None}
     if not decided and preset_enabled(connection):
-        status["presetImages"] = {row["verdict"]: f"{BASE}/inspection-presets/{row['verdict']}/image?v={row['revision']}"
-                                  for row in connection.execute("SELECT verdict, revision FROM inspection_preset_photos")}
+        status["presetImages"] = {verdict: f"{BASE}/inspection-presets/{verdict}/image?v={revision}"
+                                  for verdict in ("ok", "ng") if (revision := next_preset_revision(connection, verdict))}
     return status
 
 
@@ -727,8 +838,8 @@ def manual_capture_context(request, trigger, binding):
     if binding is None:
         return manual_inspection_context(request, trigger)
     context = request.app.state.workcell.capture_context()
-    if not context.get("manualReview") or context["token"] != binding or context.get("triggerId") == trigger:
-        raise HTTPException(409, "机器人模式或当前工件已切换，请重新拍照。")
+    if (context["token"] or "standalone") != binding or context.get("triggerId") == trigger:
+        raise HTTPException(409, "当前工件已切换，请重新拍照。")
     return {**context, "mode": "standalone", "traceStartMs": None}
 
 
@@ -737,6 +848,7 @@ def read_manual_inspection(request: Request, trigger_id: UUID):
     require_local(request)
     trigger = str(trigger_id)
     with database() as connection:
+        connection.execute("BEGIN")
         is_panel_capture = connection.execute("""
             SELECT 1 FROM manual_inspection_photo WHERE trigger_id = ? AND capture_context IS NOT NULL
             UNION ALL
@@ -753,32 +865,37 @@ async def stage_manual_inspection(request: Request, trigger_id: UUID, binding: s
     trigger = str(trigger_id)
     manual_capture_context(request, trigger, binding)
     recorded = utc_now()
-    data = await read_upload(request)
+    data = await read_upload(request) if binding is None or request.headers.get("content-type") else None
     return await run_in_threadpool(save_manual_inspection_photo, request, trigger, recorded, data, binding)
 
 
 def save_manual_inspection_photo(request, trigger, recorded, data, binding=None):
-    try:
-        image_from_bytes(data)
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    if data is not None:
+        try:
+            image_from_bytes(data)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
     with database() as connection:
         connection.execute("BEGIN IMMEDIATE")
         context = manual_capture_context(request, trigger, binding)
         status = manual_inspection_status(connection, trigger)
         if status["decided"]:
-            connection.execute("""
-                INSERT OR IGNORE INTO capture_originals (session_id, sequence, image)
-                SELECT c.session_id, c.sequence, ? FROM camera_requests r JOIN captures c ON c.session_id = r.session_id
-                WHERE r.request_id = ? AND c.sequence = 2 AND json_extract(c.result, '$.evidenceSource') = 'preset'
-            """, (data, trigger))
+            if data is not None:
+                connection.execute("""
+                    INSERT OR IGNORE INTO capture_originals (session_id, sequence, image)
+                    SELECT c.session_id, c.sequence, ? FROM camera_requests r JOIN captures c ON c.session_id = r.session_id
+                    WHERE r.request_id = ? AND c.sequence = 2 AND json_extract(c.result, '$.evidenceSource') = 'preset'
+                """, (data, trigger))
             return status
         if status["imageUrl"]:
             return status
+        if data is None and not status.get("presetImages"):
+            raise HTTPException(409, "请连接 USB 相机，或启用已上传的质检预设。")
         connection.execute("""
             INSERT INTO manual_inspection_photo (trigger_id, recorded, elapsed, image, capture_context)
             VALUES (?, ?, ?, ?, ?)
-        """, (trigger, recorded, context["elapsed"] or 0, data, json.dumps(context) if binding is not None else None))
+            ON CONFLICT(trigger_id) DO UPDATE SET image = excluded.image WHERE length(manual_inspection_photo.image) = 0
+        """, (trigger, recorded, context["elapsed"] or 0, data or b"", json.dumps(context) if binding is not None else None))
         return manual_inspection_status(connection, trigger)
 
 
@@ -796,7 +913,7 @@ def manual_inspection_image(request: Request, trigger_id: UUID):
                 SELECT c.image FROM camera_requests r JOIN captures c ON c.session_id=r.session_id
                 WHERE r.request_id=? AND c.sequence=2
             """, (trigger,)).fetchone()
-    if photo is None:
+    if photo is None or not photo["image"]:
         raise HTTPException(404, "尚未取得质检照片。")
     return photo_response(photo["image"])
 
@@ -819,7 +936,7 @@ def decide_manual_inspection(request: Request, background: BackgroundTasks, trig
             use_preset = preset_enabled(connection) and connection.execute(
                 "SELECT 1 FROM inspection_preset_photos WHERE verdict = ?", (body.verdict,),
             ).fetchone() is not None
-            if photo is None and not use_preset:
+            if (photo is None or not photo["image"]) and not use_preset:
                 raise HTTPException(409, "请先取得本次质检照片。")
     if saved is None and not use_preset:
         config = recipe()
@@ -852,7 +969,7 @@ def decide_manual_inspection(request: Request, background: BackgroundTasks, trig
             }
             if not panel_context:
                 judgment["inspectionVisit"] = context["token"]
-            evaluation = capture_preset(connection, body.verdict, **{
+            evaluation = capture_preset(connection, body.verdict, scope="live", **{
                 **judgment, "reason": "操作员提交判定，本次报告使用对应预设图。",
             }) if preset_enabled(connection) else None
             if evaluation is None:
@@ -862,7 +979,7 @@ def decide_manual_inspection(request: Request, background: BackgroundTasks, trig
                 if "status" in inspection.result:
                     result["liveAnalysis"] = {"status": inspection.result["status"], "reason": inspection.result["reason"]}
                 evaluation = Evaluation(result, photo["image"], inspection.overlay, inspection.matched_recipe)
-            original = photo["image"] if photo and evaluation.result.get("evidenceSource") == "preset" else None
+            original = (photo["image"] or None) if photo and evaluation.result.get("evidenceSource") == "preset" else None
             digest = hashlib.sha256(photo["image"]).hexdigest() if panel_context else ""
             saved = archive_camera_capture(connection, context, trigger, binding, digest, photo["recorded"] if photo else utc_now(),
                                            evaluation, recipe(), original=original)
@@ -917,7 +1034,10 @@ def announce_simulated_capture(cell, job, data=None):
     verdict = job["decision"]
     recorded = utc_stamp(job["capturedMs"])
     with database() as connection:
-        evaluation = capture_preset(connection, verdict, reason="按仿真蓝图的质检结果选用预设照片。")
+        connection.execute("BEGIN IMMEDIATE")
+        evaluation = capture_preset(connection, verdict, scope="simulation", reason="按仿真蓝图的质检结果选用预设照片。")
+        if evaluation:
+            identifier, capture = archive_simulation_photo(connection, job["board"], evaluation, recorded, original=data)
     if evaluation is None and data is not None:
         try:
             result = analyze(data, recipe(), workstation_lens(), capacitor_reference=current_capacitor_reference())
@@ -926,18 +1046,21 @@ def announce_simulated_capture(cell, job, data=None):
                                     result.image, result.overlay, result.matched_recipe)
         except HTTPException:
             pass
-    if evaluation is not None:
-        with database() as connection:
-            identifier = insert_session(connection, "simulation", job["board"], evaluation.matched_recipe or recipe())
-            put_capture(connection, identifier, 2, evaluation, recorded,
-                        original=data if evaluation.result.get("evidenceSource") == "preset" else None)
-            capture = describe(connection, get_session(connection, identifier))["captures"][0]
-    else:
+        if evaluation:
+            with database() as connection:
+                identifier, capture = archive_simulation_photo(connection, job["board"], evaluation, recorded)
+    if evaluation is None:
         identifier = str(uuid4())
         capture = {"status": verdict, "capturedAt": recorded, "imageUrl": "",
                    "reason": "本次仿真未取得可用的实拍照片，也没有对应预设图。"}
     if cell.reserve_quality_announcement(identifier):
         announce_quality(cell, identifier, job["board"], capture, "simulation")
+
+
+def archive_simulation_photo(connection, board, evaluation, recorded, *, original=None):
+    identifier = insert_session(connection, "simulation", board, evaluation.matched_recipe or recipe())
+    put_capture(connection, identifier, 2, evaluation, recorded, original=original)
+    return identifier, describe(connection, get_session(connection, identifier))["captures"][0]
 
 
 @router.get("/sessions/{identifier}/evidence/{sequence}/{kind}")

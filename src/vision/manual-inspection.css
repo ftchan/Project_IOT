@@ -66,6 +66,9 @@
   align-items: center;
   gap: 12px;
 }
+.manual-inspection-actions:has(.manual-inspection-cancel) {
+  grid-template-columns: minmax(0, 1fr) auto repeat(2, minmax(120px, 180px));
+}
 
 .manual-inspection-actions button {
   min-height: 48px;
@@ -78,9 +81,10 @@
 }
 
 @media (max-width: 560px) {
-  .manual-inspection-actions {
+  .manual-inspection-actions, .manual-inspection-actions:has(.manual-inspection-cancel) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .manual-inspection-actions .manual-inspection-cancel { grid-column: 1 / -1; justify-self: start; }
 
   .manual-inspection-actions > div {
     grid-column: 1 / -1;

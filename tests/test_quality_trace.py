@@ -28,9 +28,10 @@ from server.quality_announcement import inspection_trace
 from server.speech_reply_config import AISettings, Configuration
 from server.vision import COATED_CAPACITOR_REFERENCE, MAX_EDGE, SAMPLES, image_from_bytes, locate, recipe, resized
 from server.vision_api import (
-    ManualVerdict, PresetSettings, analyze, announce_simulated_capture, camera_capture, database, decide_manual_inspection,
-    evidence, list_sessions, manual_inspection_image, plc_handoff, preset_photo_evidence, read_manual_inspection,
-    read_presets, read_session, report_preset_without_camera, set_presets, simulation_evidence, stage_manual_inspection,
+    ManualVerdict, PresetOrder, PresetSettings, analyze, announce_simulated_capture, append_preset_photo, camera_capture,
+    database, decide_manual_inspection, delete_preset_photo, evidence, list_sessions, manual_inspection_image, order_preset_photos,
+    plc_handoff, preset_photo_evidence, read_manual_inspection, read_presets, read_session, report_preset_without_camera,
+    set_presets, simulation_evidence, stage_manual_inspection,
     submit_simulation_photo, upload_preset_photo,
 )
 
@@ -88,12 +89,14 @@ class QualityTraceTests(unittest.TestCase):
         async def receive():
             if during_upload:
                 during_upload()
-            return {"type": "http.request", "body": image, "more_body": False}
+            return {"type": "http.request", "body": image or b"", "more_body": False}
 
+        headers = [(b"host", b"localhost")]
+        if image is not None:
+            headers.append((b"content-type", b"image/png" if image.startswith(b"\x89PNG") else b"image/jpeg"))
         scope = {"type": "http", "client": ("127.0.0.1" if local else "192.0.2.1", 5000),
                  "app": SimpleNamespace(state=SimpleNamespace(workcell=self.cell, plc_collector=collector)),
-                 "headers": [(b"host", b"localhost"),
-                             (b"content-type", b"image/png" if image.startswith(b"\x89PNG") else b"image/jpeg")]}
+                 "headers": headers}
         return Request(scope, receive)
 
     def snap(self, image, binding=None, request_id=None, during_upload=None, trigger_id=None, announce=False,
@@ -290,6 +293,70 @@ class QualityTraceTests(unittest.TestCase):
         shot, = saved["captures"]
         self.assertEqual((shot["status"], shot["liveAnalysis"]["status"]), ("ng", "ok"))
         self.assertEqual(evidence(saved["id"], 2, "image").body, self.good)
+
+    def test_ordered_preset_galleries_are_shared_by_panel_and_plc_captures(self):
+        request = self.camera_request(None)
+        second_ok = COATED_CAPACITOR_REFERENCE.read_bytes()
+        second_ng = (SAMPLES[2].parent / "inspection-preset-ng.png").read_bytes()
+        groups = {"ok": (self.good, second_ok), "ng": (self.bad, second_ng)}
+        for verdict, images in groups.items():
+            for position, image in enumerate(images, 1):
+                asyncio.run(append_preset_photo(self.camera_request(image), verdict, f"{verdict}-{position}.png"))
+        settings = set_presets(request, PresetSettings(enabled=True))
+        ok_a, ok_b = (item["id"] for item in settings["galleries"]["ok"])
+        ng_a, ng_b = (item["id"] for item in settings["galleries"]["ng"])
+        reordered = order_preset_photos(request, "ok", PresetOrder(ids=[ok_b, ok_a]))
+        self.assertEqual([item["filename"] for item in reordered["galleries"]["ok"]], ["ok-2.png", "ok-1.png"])
+        with self.assertRaises(HTTPException) as incomplete:
+            order_preset_photos(request, "ok", PresetOrder(ids=[ok_b, ok_b]))
+        self.assertEqual(incomplete.exception.status_code, 409)
+        self.assertEqual(preset_photo_evidence(request, "ok", "image", ok_a).body, self.good)
+
+        panel = {"mode": "standalone", "token": "standalone", "cycleId": None, "elapsed": None, "manualReview": False}
+        plc = {"mode": "bound", "token": "work-visit", "cycleId": "gallery-board", "elapsed": 4}
+
+        def choose_panel(expected_id, verdict):
+            trigger = uuid4()
+            with patch.object(self.cell, "capture_context", return_value=panel):
+                pending = asyncio.run(stage_manual_inspection(request, trigger, "standalone"))
+                self.assertIsNone(pending["imageUrl"])
+                self.assertTrue(pending["presetImages"][verdict].endswith(expected_id))
+                self.assertEqual(read_manual_inspection(request, trigger), pending)
+                result = decide_manual_inspection(request, BackgroundTasks(), trigger, ManualVerdict(verdict=verdict))
+                self.assertEqual(decide_manual_inspection(request, BackgroundTasks(), trigger, ManualVerdict(verdict=verdict)), result)
+                self.assertTrue(read_manual_inspection(request, trigger)["decided"])
+                self.assertNotIn("originalImageUrl", result["captures"][0])
+                self.assertEqual(result["captures"][0]["presetPhotoId"], expected_id)
+                return result["id"]
+
+        first = choose_panel(ok_b, "ok")
+        self.assertEqual(evidence(first, 2, "image").body, second_ok)
+        announce_simulated_capture(self.cell, {"board": "gallery-simulation", "decision": "ok", "capturedMs": 1700000001000})
+        self.assertEqual(read_session(list_sessions("gallery-simulation")["sessions"][0]["id"])["captures"][0]["presetPhotoId"], ok_b)
+
+        trigger = uuid4()
+        with patch.object(self.cell, "capture_context", return_value={**plc, "manualReview": True, "triggerId": str(trigger)}):
+            photo = asyncio.run(stage_manual_inspection(self.camera_request(self.good), trigger))
+            self.assertTrue(photo["presetImages"]["ng"].endswith(ng_a))
+            picked = decide_manual_inspection(request, BackgroundTasks(), trigger, ManualVerdict(verdict="ng"))
+        self.assertEqual(picked["captures"][0]["presetPhotoId"], ng_a)
+        self.assertEqual(evidence(picked["id"], 2, "original").body, self.good)
+
+        for verdict, revision, image in (("ng", ng_b, second_ng), ("ok", ok_a, self.good), ("ng", ng_a, self.bad)):
+            trigger = uuid4()
+            with patch.object(self.cell, "capture_context", return_value={**plc, "automatic": True, "triggerId": str(trigger)}):
+                result = self.snap(self.good, trigger_id=trigger)
+            shot, = result["captures"]
+            self.assertEqual((shot["status"], shot["presetPhotoId"]), (verdict, revision))
+            self.assertEqual(evidence(result["id"], 2, "image").body, image)
+            self.assertEqual(evidence(result["id"], 2, "original").body, self.good)
+
+        choose_panel(ok_b, "ok")
+        order_preset_photos(request, "ok", PresetOrder(ids=[ok_a, ok_b]))
+        choose_panel(ok_a, "ok")
+        delete_preset_photo(request, "ok", ok_b)
+        self.assertEqual(evidence(first, 2, "image").body, second_ok)
+        self.assertEqual([item["id"] for item in read_presets(request)["galleries"]["ok"]], [ok_a])
 
     def test_inspection_trace_keeps_statistics_and_stage_boundaries_at_higher_density(self):
         start_ms = 1_800_000_000_000

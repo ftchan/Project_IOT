@@ -82,6 +82,21 @@ class CapacitorVisionTests(unittest.TestCase):
             with open_db(path) as db:
                 self.assertFalse(describe_presets(db)["enabled"])
 
+    def test_legacy_preset_migration_keeps_image_and_revision(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "vision.sqlite3"
+            with open_db(path) as db:
+                db.execute("""CREATE TABLE inspection_preset_photos (
+                    verdict TEXT PRIMARY KEY, revision TEXT, recipe TEXT, result TEXT, image BLOB, overlay BLOB
+                )""")
+                result = {"status": "ok", "reason": "原有照片", "located": False}
+                db.execute("INSERT INTO inspection_preset_photos VALUES ('ok', 'retained-id', '{}', ?, ?, ?)",
+                           (json.dumps(result), self.data, self.data))
+            initialize(path)
+            with open_db(path) as db:
+                self.assertEqual(preset_photo(db, "ok", "retained-id").image, self.data)
+                self.assertEqual([photo["id"] for photo in describe_presets(db)["galleries"]["ok"]], ["retained-id"])
+
     def test_reference_and_transformed_capture_follow_the_board(self):
         matrix = cv2.getRotationMatrix2D((960, 540), 4, .90)
         matrix[:, 2] += (37, -18)

@@ -6,7 +6,7 @@ import type { ManualVerdict } from "./api";
 import "./manual-inspection.css";
 
 export function ManualInspection({ cycleId, imageUrl, presetImages, acquisitionError, cameraProblem, cameraReady, detectCamera,
-  retryCapture, onDecide }: {
+  retryCapture, onDecide, onCancel }: {
   cycleId?: string;
   imageUrl?: string;
   presetImages?: Partial<Record<ManualVerdict, string>>;
@@ -15,6 +15,7 @@ export function ManualInspection({ cycleId, imageUrl, presetImages, acquisitionE
   cameraReady: boolean;
   detectCamera(): void;
   retryCapture?(): void;
+  onCancel?(): void;
   onDecide(verdict: ManualVerdict): Promise<void>;
 }) {
   const title = useRef<HTMLHeadingElement>(null);
@@ -51,14 +52,17 @@ export function ManualInspection({ cycleId, imageUrl, presetImages, acquisitionE
   const canDecide = (verdict: ManualVerdict) => !saving && hasEvidence(verdict);
   return <Dialog open>
     <DialogContent className="manual-inspection" overlayClassName="manual-inspection-overlay" showCloseButton={false}
-      onInteractOutside={event => event.preventDefault()} onEscapeKeyDown={event => event.preventDefault()}
+      onInteractOutside={event => event.preventDefault()} onEscapeKeyDown={event => {
+        event.preventDefault();
+        if (!submitting.current) onCancel?.();
+      }}
       onOpenAutoFocus={event => {
         event.preventDefault();
         title.current?.focus({ preventScroll: true });
       }}>
       <DialogHeader>
         <DialogTitle ref={title} tabIndex={-1}>人工质检</DialogTitle>
-        <DialogDescription>{cycleId ? `工件 ${cycleId}` : "独立采图"} · {showPresets ? "等待现场取图，可选择对应预设" : "查看现场照片，选择 OK 或 NG"}</DialogDescription>
+        <DialogDescription>{cycleId ? `工件 ${cycleId}` : "独立采图"} · {showPresets ? "选择 OK 或 NG，使用对应的下一张照片" : "查看现场照片，选择 OK 或 NG"}</DialogDescription>
       </DialogHeader>
       <div className="manual-inspection-photo">
         {imageUrl && <img key={imageAttempt} src={imageUrl + "?attempt=" + imageAttempt} alt="当前工件的现场质检原图"
@@ -81,6 +85,7 @@ export function ManualInspection({ cycleId, imageUrl, presetImages, acquisitionE
       </div>
       <footer className="manual-inspection-actions">
         <div aria-live="polite">{submissionError ? <Notice>{submissionError}</Notice> : saving ? "正在提交判定…" : null}</div>
+        {onCancel && <Button className="manual-inspection-cancel" tone="plain" disabled={saving} onClick={onCancel}>取消</Button>}
         <Button className="manual-inspection-ng" icon={<X size={19} aria-hidden="true" />}
           disabled={!canDecide("ng")} onClick={() => void choose("ng")}>NG 不合格</Button>
         <Button tone="accent" icon={<Check size={19} aria-hidden="true" />}

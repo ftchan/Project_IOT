@@ -260,6 +260,9 @@ export function InspectionPanel({
   onReplay(cycleId: string): void;
 }) {
   const [latest, setLatest] = useState<VisionSession | null>();
+  const [standaloneSimulationCapture, setStandaloneSimulationCapture] = useState<{
+    session: VisionSession; simulationId?: string;
+  }>();
   const [latestError, setLatestError] = useState(false);
   const [records, setRecords] = useState<VisionSessionSummary[]>();
   const [listError, setListError] = useState(false);
@@ -337,7 +340,9 @@ export function InspectionPanel({
   const archiveResult =
     selectedId && archive?.id === selectedId ? archive : undefined;
   const showLiveLatest = selection.kind === "latest" && !simulation;
-  const saved = showLiveLatest ? latest : archiveResult?.session;
+  const manualInSimulation = simulation && standaloneSimulationCapture?.simulationId === simulatedInspection?.id
+    ? standaloneSimulationCapture?.session : undefined;
+  const saved = selection.kind === "latest" ? (simulation ? manualInSimulation : latest) : archiveResult?.session;
   const operation = selection.kind === "operation";
   const requestedCycle = operation ? selection.cycleId : undefined;
   const operationFrame =
@@ -353,7 +358,7 @@ export function InspectionPanel({
   const savedShot = saved?.captures.at(-1);
   const archivedShot = selection.kind === "saved" ? savedShot : undefined;
   const archivedRows = measurements(archivedShot, true);
-  const showLatestCard = showLiveLatest && Boolean(saved && savedShot);
+  const showLatestCard = selection.kind === "latest" && Boolean(saved && savedShot);
   const plcBound = Boolean(saved?.captures.some(shot => shot.bindingSource === "plc"));
   const missing = saved
     ? "该次采图缺失"
@@ -373,7 +378,7 @@ export function InspectionPanel({
           onSelect(value);
         }} />
       {historicalCycleId && <ArchivedOperationInspection key={historicalCycleId} cycleId={historicalCycleId} onReplay={onReplay} />}
-      {selection.kind === "latest" && simulation && (
+      {selection.kind === "latest" && simulation && !manualInSimulation && (
         simulatedInspection ? <SimulatedInspection key={simulatedInspection.id} event={simulatedInspection} />
           : <p className="inspection-connection" role="status">等待质检结果</p>
       )}
@@ -395,11 +400,12 @@ export function InspectionPanel({
           </Button>
         </div>
       )}
-      {selection.kind === "latest" && <CameraCapture onCaptured={session => {
+      {selection.kind === "latest" && <CameraCapture reviewOnCapture onCaptured={session => {
         captureVersion.current++;
         setLatest(session);
         setLatestError(false);
-        if (simulation) setListAttempt(value => value + 1);
+        if (simulation) setStandaloneSimulationCapture({ session, simulationId: simulatedInspection?.id });
+        setListAttempt(value => value + 1);
       }} />}
       {showLatestCard && saved && savedShot && (
         <article className="inspection-record-card" aria-label="最近一次质检记录">
@@ -415,6 +421,9 @@ export function InspectionPanel({
               />
             </div>
           </header>
+          <div className="inspection-photo">
+            <PhotoPreviewDialog src={savedShot.imageUrl} alt="本次质检照片" />
+          </div>
           <dl className="inspection-record-meta">
             {savedShot.evidenceSource === "preset" && <div className="inspection-record-meta-row">
               <dt>照片来源</dt>

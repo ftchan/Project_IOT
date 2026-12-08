@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { ArrowDown, ArrowUp } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button, Notice, Panel, StatusBadge } from "../ui/common";
@@ -13,6 +14,7 @@ export function InspectionPresets() {
   const [feedback, setFeedback] = useState("");
   const [pending, setPending] = useState("");
   const [annotated, setAnnotated] = useState(true);
+  const saving = useRef(false);
   const busy = Boolean(pending);
 
   useEffect(() => {
@@ -24,6 +26,8 @@ export function InspectionPresets() {
   }, []);
 
   async function save(action: () => Promise<InspectionPresetSettings>, message: string, progress = "正在保存设置…") {
+    if (saving.current) return;
+    saving.current = true;
     setPending(progress);
     setProblem("");
     setFeedback("");
@@ -34,14 +38,40 @@ export function InspectionPresets() {
       setProblem(error instanceof Error ? error.message : "无法保存质检预设");
     } finally {
       setPending("");
+      saving.current = false;
     }
+  }
+
+  function upload(verdict: ManualVerdict, files: File[]) {
+    if (!settings || !files.length) return;
+    void save(async () => {
+      let current = settings;
+      for (const [index, file] of files.entries()) {
+        setPending(`正在上传并检测 ${verdict.toUpperCase()} 照片 ${index + 1}/${files.length}…`);
+        try {
+          current = await visionApi.uploadPreset(verdict, file);
+          setSettings(current);
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : "上传失败";
+          throw new Error(`${file.name}：${detail}。已保存 ${index}/${files.length} 张。`);
+        }
+      }
+      return current;
+    }, `已追加 ${files.length} 张 ${verdict.toUpperCase()} 照片。`);
+  }
+
+  function move(verdict: ManualVerdict, index: number, offset: number) {
+    if (!settings) return;
+    const ids = settings.galleries[verdict].map(photo => photo.id);
+    const other = index + offset;
+    [ids[index], ids[other]] = [ids[other], ids[index]];
+    void save(() => visionApi.orderPresets(verdict, ids), `${verdict.toUpperCase()} 照片顺序已保存。`);
   }
 
   return <section className="vision-workbench" aria-labelledby="vision-presets-title">
     <header className="vision-title">
       <div className="vision-title-copy">
         <h1 id="vision-presets-title">质检结果预设</h1>
-        <p className="developer-page-desc">仿真作业按蓝图的 OK／NG 判定，优先使用已上传的对应照片生成报告。</p>
       </div>
     </header>
     {problem && <Notice>{problem}</Notice>}
@@ -56,30 +86,52 @@ export function InspectionPresets() {
           真实作业使用质检预设
         </Label>
         <Button tone="plain" aria-pressed={annotated} onClick={() => setAnnotated(value => !value)}>OpenCV 标注</Button>
-        <p className="developer-page-desc">自动作业照常拍照。启用且两张预设图齐全时，按 NG、OK 循环判定，报告分析对应预设图。关闭或缺图时按实拍判定。</p>
-        <p className="developer-page-desc">手动作业由操作员判定。启用后，使用对应预设图生成报告，并在已配置 DeepSeek 时发送该图分析播报。</p>
+        <p className="developer-page-desc">OK、NG 各按列表从上到下循环，页面拍照和现场触发共用顺序。重新排序后，该组从第一张开始。</p>
+        <p className="developer-page-desc">两组都有照片时，自动作业收到有效相机画面后按 NG、OK 交替判定，再取对应组的下一张。</p>
         <p role="status">{pending || feedback}</p>
       </Panel>
       <div className="vision-preset-grid">
         {verdicts.map(verdict => {
-          const photo = settings.photos[verdict];
+          const photos = settings.galleries[verdict];
           const title = verdict.toUpperCase() + " 预设";
           return <Panel key={verdict} className="vision-preset-photo">
-            <h2>{title}</h2>
-            {photo
-              ? <PresetImage photo={photo} title={title} annotated={annotated} />
-              : <p className="vision-preset-empty">尚未上传 {verdict.toUpperCase()} 照片</p>}
+            <h2>{title} <span className="developer-page-desc">{photos.length} 张</span></h2>
             <div className="vision-field">
-              <Label htmlFor={"vision-preset-" + verdict}>上传并识别 {verdict.toUpperCase()} 照片</Label>
-              <Input id={"vision-preset-" + verdict} type="file" accept="image/jpeg,image/png" disabled={busy}
+              <Label htmlFor={"vision-preset-" + verdict}>追加 {verdict.toUpperCase()} 照片</Label>
+              <Input id={"vision-preset-" + verdict} type="file" accept="image/jpeg,image/png" multiple disabled={busy}
                 onChange={event => {
-                  const file = event.currentTarget.files?.[0];
+                  const files = Array.from(event.currentTarget.files ?? []);
                   event.currentTarget.value = "";
-                  if (file) void save(() => visionApi.uploadPreset(verdict, file), title + "照片已保存并完成 OpenCV 分析。",
-                    "正在上传并用 OpenCV 检测 " + title + "照片…");
+                  upload(verdict, files);
                 }} />
             </div>
-            {photo && <PresetResult key={photo.imageUrl} photo={photo} verdict={verdict} />}
+            {photos.length === 0 ? <p className="vision-preset-empty">尚未上传 {verdict.toUpperCase()} 照片</p> :
+              <ol className="vision-preset-gallery" aria-label={`${title}照片顺序`}>
+                {photos.map((photo, index) => {
+                  const label = `${title}第 ${index + 1} 张`;
+                  return <li key={photo.id} className="vision-preset-entry">
+                    <div className="vision-preset-entry-header">
+                      <strong title={photo.filename}>{index + 1}. {photo.filename || "原有照片"}</strong>
+                      <div className="vision-preset-entry-actions">
+                        <Button tone="plain" icon={<ArrowUp size={16} />} disabled={busy || index === 0}
+                          aria-label={`上移${label}`} title="上移" onClick={() => move(verdict, index, -1)} />
+                        <Button tone="plain" icon={<ArrowDown size={16} />} disabled={busy || index === photos.length - 1}
+                          aria-label={`下移${label}`} title="下移" onClick={() => move(verdict, index, 1)} />
+                        <Button tone="plain" disabled={busy} aria-label={`移除${label}`} onClick={() => {
+                          if (window.confirm(`移除${label}？`)) {
+                            void save(() => visionApi.removePreset(verdict, photo.id), "已移除该预设照片。");
+                          }
+                        }}>移除</Button>
+                      </div>
+                    </div>
+                    <PresetImage photo={photo} title={label} annotated={annotated} />
+                    <details>
+                      <summary>OpenCV 检测 · {photo.status.toUpperCase()}</summary>
+                      <PresetResult photo={photo} verdict={verdict} />
+                    </details>
+                  </li>;
+                })}
+              </ol>}
           </Panel>;
         })}
         <Panel className="vision-preset-photo">
@@ -107,7 +159,7 @@ export function InspectionPresets() {
 }
 
 function PresetImage({ photo, title, annotated }: { photo: PresetPhoto; title: string; annotated: boolean }) {
-  return <img src={annotated ? photo.overlayUrl : photo.imageUrl} alt={title + (annotated ? " OpenCV 标注" : "原图")} />;
+  return <img src={annotated ? photo.overlayUrl : photo.imageUrl} alt={title + (annotated ? " OpenCV 标注" : "原图")} loading="lazy" />;
 }
 
 const keyChecks = ["coverage", "gap", "thick"];

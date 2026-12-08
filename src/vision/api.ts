@@ -67,6 +67,7 @@ export interface VisionCapture {
   judgmentSource?: "operator" | "automatic-preset";
   evidenceSource?: "preset";
   presetAnalysis?: { status: ManualVerdict; reason: string };
+  presetPhotoId?: string;
   liveAnalysis?: { status: ManualVerdict; reason: string; checks?: QualityCheck[] };
   bindingSource?: "plc" | "standalone";
   cycleElapsed?: number | null;
@@ -109,10 +110,11 @@ export interface CaptureContext {
   token: string | null;
   triggerId?: string | null;
   manualReview?: boolean;
+  presetAvailable?: boolean;
   reason?: string;
 }
 
-interface ManualInspectionStatus {
+export interface ManualInspectionStatus {
   decided: boolean;
   imageUrl: string | null;
   presetImages?: Partial<Record<ManualVerdict, string>>;
@@ -130,8 +132,10 @@ export interface PresetPhoto extends Pick<VisionCapture, "checks" | "regions"> {
 export interface InspectionPresetSettings {
   enabled: boolean;
   reference: PresetPhoto & { custom: boolean };
-  photos: Record<ManualVerdict, PresetPhoto | null>;
+  galleries: Record<ManualVerdict, GalleryPhoto[]>;
 }
+
+export type GalleryPhoto = PresetPhoto & { id: string; filename: string };
 
 export type SegmentationParameter = "minSaturation" | "minRedDifference";
 export interface PhotoComparison {
@@ -165,9 +169,14 @@ export const visionApi = {
     method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled }),
   }),
   uploadPreset: (verdict: ManualVerdict, image: File) =>
-    request<InspectionPresetSettings>("/inspection-presets/" + verdict, {
-      method: "PUT", headers: { "Content-Type": image.type }, body: image,
+    request<InspectionPresetSettings>(`/inspection-presets/${verdict}?` + new URLSearchParams({ filename: image.name.slice(0, 255) }), {
+      method: "POST", headers: { "Content-Type": image.type }, body: image,
     }),
+  orderPresets: (verdict: ManualVerdict, ids: string[]) => request<InspectionPresetSettings>(`/inspection-presets/${verdict}/order`, {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids }),
+  }),
+  removePreset: (verdict: ManualVerdict, id: string) => request<InspectionPresetSettings>(
+    `/inspection-presets/${verdict}/photos/${encodeURIComponent(id)}`, { method: "DELETE" }),
   uploadReference: (image: File) => request<InspectionPresetSettings>("/inspection-presets/reference", {
     method: "PUT", headers: { "Content-Type": image.type }, body: image,
   }),
@@ -199,10 +208,10 @@ export const visionApi = {
   }),
   manualInspection: (triggerId: string, signal?: AbortSignal) =>
     request<ManualInspectionStatus>("/manual-inspections/" + encodeURIComponent(triggerId), { signal }),
-  stageManualInspection: (triggerId: string, image: Blob, signal?: AbortSignal, binding?: string) =>
+  stageManualInspection: (triggerId: string, image?: Blob, signal?: AbortSignal, binding?: string) =>
     request<ManualInspectionStatus>("/manual-inspections/" + encodeURIComponent(triggerId) +
       (binding ? "?" + new URLSearchParams({ binding }) : ""), {
-      method: "POST", signal, headers: { "Content-Type": image.type || "image/jpeg" }, body: image,
+      method: "POST", signal, headers: image ? { "Content-Type": image.type || "image/jpeg" } : undefined, body: image,
     }),
   decideManualInspection: (triggerId: string, verdict: ManualVerdict) =>
     request<VisionSession>("/manual-inspections/" + encodeURIComponent(triggerId) + "/verdict", {

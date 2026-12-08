@@ -12,7 +12,7 @@ const CameraContext = createContext<(ReturnType<typeof useUsbCamera> & {
 
 interface OperatorReview {
   triggerId: string;
-  cycleId: string;
+  cycleId?: string;
   imageUrl?: string;
   presetImages?: Partial<Record<ManualVerdict, string>>;
   error?: string;
@@ -68,8 +68,8 @@ export function CameraSystem({ enabled, triggerId, simulationCaptureId, onAnnoun
       try {
         const context = await visionApi.captureContext(controller.signal);
         if (controller.signal.aborted || !context.token || context.triggerId !== triggerId) return;
-        if (context.manualReview && context.cycleId) {
-          pending = { triggerId, cycleId: context.cycleId };
+        if (context.manualReview) {
+          pending = { triggerId, cycleId: context.cycleId ?? undefined };
           setReview(pending);
           let photo = await visionApi.manualInspection(triggerId, controller.signal);
           if (controller.signal.aborted) return;
@@ -82,7 +82,7 @@ export function CameraSystem({ enabled, triggerId, simulationCaptureId, onAnnoun
             if (controller.signal.aborted) return;
           }
           if (photo.decided || photo.imageUrl) submitted.current = triggerId;
-          setReview(photo.decided ? null : { ...pending, imageUrl: photo.imageUrl ?? undefined });
+          setReview(photo.decided ? null : { ...pending, presetImages: photo.presetImages, imageUrl: photo.imageUrl ?? undefined });
           return;
         }
         const reportMissingPhoto = async () => {
@@ -102,8 +102,8 @@ export function CameraSystem({ enabled, triggerId, simulationCaptureId, onAnnoun
           return;
         }
         if (controller.signal.aborted) return;
-        submitted.current = triggerId;
         await visionApi.cameraCapture(image, context.token, triggerId, triggerId);
+        submitted.current = triggerId;
         setNotice("");
       } catch (error) {
         if (!controller.signal.aborted) {
