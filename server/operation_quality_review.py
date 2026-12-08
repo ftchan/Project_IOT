@@ -1,5 +1,6 @@
 """Compare completed visual inspections using archived verdicts and measurements."""
 
+from collections import Counter
 from math import isfinite
 
 from .assistant_reply_format import format_report_text
@@ -62,7 +63,7 @@ def describe_record(row, *, detailed=True):
     return "，".join(filter(None, (VERDICTS[row["status"]], metric_text(row, detailed=detailed))))
 
 
-def quality_review_answer(query, mode, recent, identifiers, *, explicit_limit=False):
+def quality_review_answer(query, mode, recent, identifiers, *, explicit_limit=False, verdict=None, filter_before_limit=False):
     notes = []
     expected = recent or (len(identifiers) if identifiers else 2)
     limit = recent or (2 if mode == "compare" else 500)
@@ -85,19 +86,39 @@ def quality_review_answer(query, mode, recent, identifiers, *, explicit_limit=Fa
                 notes.append(format_report_text(f"{identifier} 在所选范围内没有已完成的质检记录。"))
         truncated = False
     else:
-        matches = quality_rows(query.model_copy(update={"limit": limit}), final_only=True)
+        selected_verdict = verdict if filter_before_limit or recent is None else None
+        matches = quality_rows(query.model_copy(update={"limit": limit}), final_only=True, verdict=selected_verdict)
         rows = matches[:limit]
-        truncated = mode in ("best", "worst") and not (recent or explicit_limit) and len(matches) > limit
+        truncated = not (recent or explicit_limit) and len(matches) > limit
 
-    title = {"compare": "视觉质检对比", "best": "较好的质检结果", "worst": "较差的质检结果", "list": "最近的视觉质检结果"}[mode]
-    ranked, reason = rank_records(rows, mode) if rows and mode != "list" else ([], "")
+    if verdict:
+        rows = [row for row in rows if row["status"] == verdict]
+    title = {"compare": "视觉质检对比", "best": "较好的质检结果", "worst": "较差的质检结果",
+             "list": "视觉质检记录", "stats": "视觉质检统计"}[mode]
+    ranked, reason = rank_records(rows, mode) if rows and mode not in ("list", "stats") else ([], "")
     if not rows:
-        lines = ["所选范围内没有已完成的质检记录。", *notes[:1]]
+        kind = VERDICTS[verdict] if verdict else "已完成的"
+        lines = [f"所选范围内没有{kind}质检记录。", *notes[:1]]
     elif mode == "list":
-        lines = [f"找到{len(rows)}条质检记录。"]
-        lines.extend(f"第{index}条，{describe_record(row, detailed=False)}。" for index, row in enumerate(rows[:3], 1))
+        kind = VERDICTS[verdict] if verdict else ""
+        scope = "最新保存的" if truncated else ""
+        lines = [f"找到{scope}{len(rows)}条{kind}质检记录。"]
+        if len(rows) == 1:
+            row = rows[0]
+            lines = [f"{format_report_text(row['capturedAt'])}，{VERDICTS[row['status']]}。"]
+            if metrics := metric_text(row, detailed=True):
+                lines.append(metrics + "。")
+        else:
+            lines.extend(f"第{index}条，{describe_record(row, detailed=False)}。" for index, row in enumerate(rows[:3], 1))
+    elif mode == "stats":
+        counts = Counter(row["status"] for row in rows)
+        scope = f"所选范围内最近{len(rows)}条" if truncated else f"共{len(rows)}条"
+        lines = [f"{scope}已完成的质检记录。", f"合格{counts['ok']}条，不合格{counts['ng']}条。",
+                 f"合格占比 {counts['ok'] / len(rows):.1%}。"]
     else:
         lines = comparison_lines(rows, mode, expected, truncated, ranked, reason)
+    if truncated and mode in ("list", "stats"):
+        notes.append(f"查询按时间取最近 {limit} 条记录。")
     if len(rows) > 12:
         notes.append("明细显示其中 12 条记录。")
     ranked_ids = {row["inspectionId"] for row in ranked} if mode in ("best", "worst") else set()

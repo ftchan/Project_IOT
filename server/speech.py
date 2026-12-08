@@ -13,6 +13,7 @@ from uuid import uuid4
 import numpy as np
 from pydantic import BaseModel, Field
 
+from .operation_analysis import QUALITY_COUNTS, QUALITY_RANKING, QUALITY_SUBJECT, RECENT_INSPECTIONS, RECORD_ACTION
 from .speech_correction import correct_speech_text
 
 from .speech_models import ASR, KWS, model_directory
@@ -85,7 +86,7 @@ _FUZZY_KEYWORDS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("show_exchange", ("导入导出", "导入场景", "导出场景"), ()),
     ("show_overview", ("全景监控", "产线总览", "监控主页", "工站视图", "工作站视图", "首页", "主界面"), ()),
     ("show_production", ("产品监控", "生产监控", "工序监控", "六轴状态", "六轴角度"), ()),
-    ("show_inspection", ("视觉质检", "胶路质检", "质检面板"), ()),
+    ("show_inspection", ("视觉质检", "胶路质检", "视觉检测", "质检面板"), ()),
     ("show_program_monitor", ("程序监控", "RAPID程序", "机器人程序"), ()),
     ("show_io_debug", ("IO调试", "点位调试"), ()),
     ("focus_robot", ("聚焦机器人", "查看机器人", "定位机器人", "聚焦机械臂", "查看机械臂", "靠近机器人", "看机器人", "看机械臂"), ()),
@@ -113,7 +114,8 @@ _FUZZY_KEYWORDS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
 _QUERY_BLOCK_WORDS = (
     "原因", "为什么", "怎么样", "如何", "异常", "故障", "报错", "诊断", "报告", "汇报", "总结", "复盘",
     "区别", "差异", "解释", "说明", "上一次", "上次", "上一轮", "上上次", "最近一次", "最新一次",
-    "最近", "最新", "作业情况", "生产情况", "今天", "昨天", "多少", "几个", "几条",
+    "最近", "最新", "刚才那次", "刚拍完", "刚做完", "刚完成", "作业情况", "生产情况", "今天", "今日", "昨天", "昨日", "前天",
+    "多少", "几个", "几条", "第几行",
 )
 
 
@@ -179,13 +181,15 @@ def strip_wake_prefix(text: str, wake_word: str) -> str:
 def _fuzzy_keyword_match(text_norm: str) -> str | None:
     if not text_norm or len(text_norm) > 22:
         return None
-    if any(word in text_norm for word in _QUERY_BLOCK_WORDS):
+    if any(word in text_norm for word in _QUERY_BLOCK_WORDS) or RECORD_ACTION.search(text_norm) or RECENT_INSPECTIONS.search(text_norm):
         return None
-    if re.search(r"质检|视觉检测|拍照", text_norm) and re.search(
-        r"结果|记录|对比|比较|比一比|比一下|最好|最佳|最优|更好|较好|最差|更差", text_norm,
+    if (QUALITY_SUBJECT.search(text_norm) or "拍照" in text_norm) and (
+        re.search(r"结果|记录|判定|合格|未通过|没(?:有)?通过|达标|缺口|覆盖率|有问题", text_norm) or
+        QUALITY_COUNTS.search(text_norm) or any(pattern.search(text_norm) for pattern in QUALITY_RANKING.values())
     ):
         return None
-    if re.search(r"分析|优化", text_norm) and re.search(r"轨迹|点云", text_norm):
+    if re.search(r"优化|采样|坐标|走位|时长|节拍|行号|连上|联机|离线|掉线|点位值|读数|数值|"
+                 r"(?:六轴|关节|PLC|机器人程序|TCP|轨迹|点云|后端通信).{0,8}记录", text_norm):
         return None
 
     # 1. Exact/substring keyword match (longest target keyword wins)

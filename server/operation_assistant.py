@@ -1,5 +1,6 @@
 """Resolve a question locally, then send the question and selected data to DeepSeek."""
 
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 import json
 import re
@@ -16,7 +17,8 @@ from .assistant_reply_format import (
 from .local_access import require_local
 from .operation import PROCESS
 from .operation_analysis import (
-    ANALYSES, analysis_intents, integration_summary, quality_summary, select_trajectory_points, trajectory_summary,
+    ANALYSES, QUALITY_COUNTS, QUALITY_RANKING, QUALITY_SUBJECT, RECENT_INSPECTIONS, RECORD_ACTION, analysis_intents,
+    integration_summary, quality_summary, select_trajectory_points, trajectory_summary,
 )
 from .operation_queries import BASE, RESOURCES, OperationQuery, Resource, Stage, read_operation, source_summary
 from .operation_quality_review import metric_text, quality_review_answer
@@ -42,20 +44,19 @@ CYCLE_ID = re.compile(
     r"作业\s*[:：#]?\s*([A-Za-z][A-Za-z0-9_.-]*-[A-Za-z0-9_.-]+)", re.I,
 )
 IO_ADDRESS = re.compile(r"(?<![A-Za-z0-9_])[IQMV]\d{1,5}\.[0-7](?![A-Za-z0-9_])", re.I)
-FOLLOW_UP = re.compile(r"^(?:那|同一|上一|刚才|该工序|这个工件|换成|再看看|哪(?:一)?[期次条轮个块])")
-FOLLOW_UP_SCOPE = re.compile(r"(?:工序|工件|累计|时长|结果|状态|数据|记录|轨迹|报告|原因|今天|昨天|前天|最近|最好|更好|最差|更差|\d+[秒分小时])")
-QUALITY_SUBJECT = re.compile(r"质检|品控|检验结果|视觉检测|质量检测|胶路质量|拍照(?:的)?(?:结果|记录)")
-RECENT_INSPECTIONS = re.compile(r"(?:最新|最近|刚做完|最后|近)(?:的)?\s*(\d{1,3}|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])\s*(?:期|次|条|轮|笔|张|个)")
-LATEST_INSPECTION = re.compile(r"上一次|上一期|上次|前一次|前一期|刚才那次")
-QUALITY_RANKING = (
-    ("worst", re.compile(r"最差|更差|较差|最不好")),
-    ("best", re.compile(r"最好|更好|较好|最佳|最优|更优")),
-    ("compare", re.compile(r"对比|比较|比一比|比一下|区别|差别|差异")),
-)
+FOLLOW_UP = re.compile(r"^(?:那|同一|上一|刚才|该工序|这个工件|换成|再看看|其中|这(?:几|两|三)[次条期]|哪(?:一)?[期次条轮个块])")
+FOLLOW_UP_SCOPE = re.compile(r"(?:工序|工件|累计|时长|结果|状态|数据|记录|轨迹|报告|原因|今天|昨天|前天|最近|\d+[秒分小时])")
+LATEST_INSPECTION = re.compile(r"上一次|上一期|上次|前一次|前一期|刚才(?:那次|的)|刚(?:做完|完成|拍完)的|最新的|最后(?:那次|一张)")
+QUALITY_VERDICT = re.compile(r"不合格|未通过|没(?:有)?通过|未达标|失败|合格|通过|达标|(?<![A-Za-z0-9_-])(?:NG|OK)(?![A-Za-z0-9_-])", re.I)
+VERDICT_NG = {"不合格", "未通过", "没通过", "没有通过", "未达标", "失败", "ng"}
+VERDICT_LIST = re.compile(r"哪些|哪(?:几|一)?[次条期张轮]|列出|筛选|只看|找出|不合格记录|合格记录|未通过记录|(?:NG|OK)\s*记录", re.I)
+LATEST_VERDICT = re.compile(r"(?:最近|最新|最后|刚拍完)(?:的)?\s*$")
+SCOPED_VERDICT = re.compile(r"(?:今天|今日|昨天|昨日|前天).{0,8}(?:几|多少)(?:次|条)\s*(?:不合格|未通过|合格|NG|OK)(?:[。？?！!]|[了呢吗])*$", re.I)
+VERDICT_CODE = re.compile(r"(?:NG|OK)(?![A-Za-z0-9_-])", re.I)
 WORKCELL_TERMS = re.compile(
-    r"产线|生产|工件|作业|工序|设备|传送带|进料|点胶|涂胶|质检|质控|品控|红胶|胶路|胶宽|断胶|漏胶|良率|"
-    r"视觉检测|拍照(?:的)?(?:结果|记录)|相机(?:的)?(?:质检|记录)|"
-    r"龙门|滑台|固化|六轴|关节|机器人|红外|点位|位地址|轨迹|点云|"
+    r"产线|生产|工件|作业|工序|设备|后端通[信讯]|传送带|进料|上料|点胶|涂胶|施胶|红胶|胶路|良率|"
+    + QUALITY_SUBJECT.pattern + r"|"
+    r"龙门|滑台|固化|六轴|关节|夹爪|机械臂|机器人|红外|点位|位地址|轨迹|点云|节拍|"
     r"(?<![A-Za-z0-9])(?:j\s*[1-6]|plc|abb|rapid|tcp|uv|i/o|infeed|dispense|gantry)(?![A-Za-z0-9])",
     re.I,
 )
@@ -66,13 +67,13 @@ GENERAL_QUESTION = re.compile(
     re.I,
 )
 RECORD_REQUEST = re.compile(
-    r"查|看看|统计|列出|调出|汇报|报告|播报|通报|汇总|总结|复盘|回顾|本机|当前|刚才|刚刚|本次|这批|这台|所选|"
+    RECORD_ACTION.pattern + r"|查|看看|报告|总结|本机|当前|刚才|刚刚|本次|这批|这台|所选|"
     r"上一次|上次|上一轮|上一批|上一个|上个|前一次|上上次|最近|最新|最后一次"
 )
 WORKPIECE_OVERVIEW = re.compile(
     r"本机(?:生成|保存)的?(?:生产|作业)?记录|分析当前工件|查看当前工件分析|播报(?:当前工件(?:分析)?|分析)|"
     r"(?:作业|生产|点胶|涂胶|加工|工件|产线)(?:情况|概况|总览|报告|汇报|总结|复盘|结果|详情|记录|数据|进度|进展|表现|怎么样|如何)|"
-    r"(?:汇报|报告|播报|通报|汇总|总结|复盘|回顾|说说|讲讲).{0,10}(?:作业|生产|点胶|涂胶|加工|工件|产线)|"
+    r"(?:汇报|报告|播报|通报|汇总|总结|复盘|回顾|盘点|回放|简报|说说|讲讲).{0,10}(?:作业|生产|点胶|涂胶|加工|工件|产线)|"
     r"(?:上一次|上次|上一轮|上一批|上一个|上个|前一次|上上次|倒数第[一二两12](?:次|轮|批|个)|"
     r"最近一次|最近一轮|最近一批|最近一个|最近|最新一次|最新一轮|最新一批|最新一个|最新|"
     r"最后一次|最后一轮|最后一批|最后一个|刚才(?:那次|那批|那个|的)?|刚刚(?:那次|的)?|刚完成|刚结束)"
@@ -90,18 +91,18 @@ ANY_RECENCY_REF = re.compile(
     f"(?:{PREV_SECOND_CYCLE_REF.pattern})|(?:{PREVIOUS_CYCLE_REF.pattern})|(?:{LATEST_CYCLE_REF.pattern})"
 )
 STAGE_TERMS = {
-    "infeed": r"进料|infeed", "dispense": r"点胶|涂胶|抓取|dispense",
-    "inspect": r"拍照|检测与上带|(?:检测|质检)(?:工序|阶段)|inspect",
+    "infeed": r"进料|上料|infeed", "dispense": r"点胶|涂胶|施胶|抓取|dispense",
+    "inspect": r"拍照|拍摄|检测与上带|(?:检测|质检)(?:工序|阶段)|inspect",
     "cure": r"固化|(?<![A-Za-z0-9_])(?:UV|cure)(?![A-Za-z0-9_])", "gantry": r"龙门|滑台|取料|gantry",
 }
 RESOURCE_TERMS = {
     "trajectory": r"轨迹|点云|路径|坐标|采样|\btcp\b|trajectory",
-    "duration": r"时长|耗时|用时|多久|多少秒|多少时间|多长时间|节拍|累计|结束时间|开始时间|duration",
-    "program": r"程序|行号|语句|代码|\brapid\b|program",
-    "robot": r"六轴|关节|角度|负载|力矩|开度|夹爪|[一二三四五六1-6]轴|(?<![A-Za-z0-9])j\s*[1-6](?![A-Za-z0-9])",
+    "duration": r"时长|耗时|用时|多久|多少秒|多少时间|多长时间|花了多长|节拍|累计|结束时间|开始时间|duration",
+    "program": r"程序|行号|第几行|语句|指令行|代码|\brapid\b|program",
+    "robot": r"机械臂|六轴|关节|角度|负载|力矩|开度|夹爪|[一二三四五六1-6]轴|(?<![A-Za-z0-9])j\s*[1-6](?![A-Za-z0-9])",
     "plc": r"(?<![A-Za-z0-9_])(?:plc|i/o)(?![A-Za-z0-9_])|点位|位地址|红外|" + IO_ADDRESS.pattern,
-    "quality": r"质检|质控|良率|检验|判定|红胶|胶路|胶宽|断胶|品控|合格|图像|照片|缺陷|视觉检测|拍照(?:的)?(?:结果|记录)|相机(?:的)?记录",
-    "status": r"状态|设备|是否在线|连接|调试|status",
+    "quality": QUALITY_SUBJECT.pattern + r"|良率|检验|判定|红胶|胶路|合格|图像|照片|缺陷",
+    "status": r"状态|设备|在线|离线|连接|掉线|联机|调试|status",
 }
 JSON_OUTPUT = {"response_format": {"type": "json_object"}, "thinking": {"type": "disabled"}}
 JSON_DECODER = json.JSONDecoder()
@@ -192,8 +193,8 @@ def question_time(text, now):
         return now - timedelta(**{{"分钟": "minutes", "小时": "hours", "天": "days"}[unit]: size}), now
     days = [date(int(year), int(month), int(day)) for year, month, day in CALENDAR.findall(text)]
     if not days:
-        days = [now.date() - timedelta(days=offset) for word, offset in (("前天", 2), ("昨天", 1), ("今天", 0))
-                if word in text]
+        days = [now.date() - timedelta(days=offset) for word, offset in ((r"前天", 2), (r"昨天|昨日", 1), (r"今天|今日", 0))
+                if re.search(word, text)]
     clocks = list(CLOCK.finditer(CALENDAR.sub("", text)))
     if clocks:
         first, precise = clock_value(clocks[0], days[0] if days else now.date())
@@ -214,28 +215,66 @@ def resource_keywords(question):
     return [name for name, pattern in RESOURCE_TERMS.items() if re.search(pattern, question, re.I)]
 
 
+def has_quality_subject(question):
+    if QUALITY_SUBJECT.search(question) or re.search(r"良率|不良率", question) or SCOPED_VERDICT.search(question):
+        return True
+    count = RECENT_INSPECTIONS.search(question)
+    return bool(count and VERDICT_CODE.match(question[count.end():].lstrip(" 的")))
+
+
+@dataclass(frozen=True)
+class QualityReview:
+    mode: str
+    recent: int | None
+    identifiers: tuple[str, ...] = ()
+    verdict: str | None = None
+    filter_before_limit: bool = False
+
+
 def quality_review_request(question, previous=""):
-    if not any(QUALITY_SUBJECT.search(value) for value in (question, previous)):
+    if not (has_quality_subject(question) or has_quality_subject(previous)):
         return None
     if GENERAL_QUESTION.search(question) or set(resource_keywords(question)) - {"quality", "status"}:
         return None
+    question_terms = CYCLE_ID.sub("", question)
     count = RECENT_INSPECTIONS.search(question)
-    mode = next((name for name, pattern in QUALITY_RANKING if pattern.search(question)), None)
-    if mode is None and (count is None or clock_number(count[1]) < 2):
-        return None
+    recent = min(500, max(1, clock_number(count[1]))) if count else None
+    mode = next((name for name, pattern in QUALITY_RANKING.items() if pattern.search(question_terms)), None)
+    count_requested = bool(QUALITY_COUNTS.search(question_terms))
+    filter_before_limit = False
+    verdict = None
+    if mode is None:
+        verdicts = {"ng" if match[0].lower() in VERDICT_NG else "ok" for match in QUALITY_VERDICT.finditer(question_terms)}
+        if len(verdicts) == 1 and not count_requested:
+            adjacent = QUALITY_VERDICT.match(question[count.end():].lstrip(" 的")) if count else None
+            latest = any(LATEST_VERDICT.search(question_terms[:match.start()]) for match in QUALITY_VERDICT.finditer(question_terms))
+            if adjacent or latest or VERDICT_LIST.search(question_terms):
+                verdict = verdicts.pop()
+                filter_before_limit = bool(adjacent or latest)
+                if latest and recent is None:
+                    recent = 1
+        if count_requested:
+            mode = "stats"
+        elif verdict or (recent and recent > 1):
+            mode = "compare" if not verdict and re.search(r"分析|核对差异|解读|评估", question_terms) else "list"
+        else:
+            return None
     identifiers = list(CYCLE_ID.finditer(question))
-    if not count and not identifiers and QUALITY_SUBJECT.search(previous) and FOLLOW_UP.match(question):
-        count = RECENT_INSPECTIONS.search(previous)
+    if recent is None and not identifiers and has_quality_subject(previous) and FOLLOW_UP.match(question):
+        previous_count = RECENT_INSPECTIONS.search(previous)
+        if previous_count:
+            recent = min(500, max(1, clock_number(previous_count[1])))
         identifiers = list(CYCLE_ID.finditer(previous))
     names = tuple(dict.fromkeys(next(value for value in match.groups() if value is not None).rstrip(".")
                                 for match in identifiers))
-    return mode or "list", min(500, max(1, clock_number(count[1]))) if count else None, names if len(names) > 1 else ()
+    return QualityReview(mode, recent, names if len(names) > 1 else (), verdict, filter_before_limit)
 
 
 def workcell_query_text(question):
     if CYCLE_ID.search(question):
         return question
-    if not (WORKCELL_TERMS.search(question) or IO_ADDRESS.search(question) or WORKPIECE_OVERVIEW.search(question)):
+    if not (WORKCELL_TERMS.search(question) or IO_ADDRESS.search(question) or WORKPIECE_OVERVIEW.search(question) or
+            has_quality_subject(question)):
         return ""
     if not GENERAL_QUESTION.search(question):
         return question
@@ -248,7 +287,9 @@ def previous_workcell_question(body, question):
         return ""
     if ANY_RECENCY_REF.search(question) and workcell_query_text(question):
         return ""
-    if not (mentioned_stages(question) or FOLLOW_UP_SCOPE.search(question) or workcell_query_text(question)):
+    if not (mentioned_stages(question) or FOLLOW_UP_SCOPE.search(question) or workcell_query_text(question) or
+            QUALITY_COUNTS.search(question) or QUALITY_VERDICT.search(question) or
+            any(pattern.search(question) for pattern in QUALITY_RANKING.values())):
         return ""
     previous = normalize("NFKC", correct_speech_text(body.history[-1].question))
     return workcell_query_text(previous)
@@ -281,7 +322,7 @@ def requested_data(body, now=None, *, intents=None):
             return [], None
         question = wording or question
     review = quality_review_request(question, previous)
-    if review and not QUALITY_SUBJECT.search(previous):
+    if review and not has_quality_subject(previous):
         previous = ""
     resources = list(dict.fromkeys(body.resources)) or resource_keywords(question)
     if review and not body.resources:
@@ -733,12 +774,12 @@ def assistant_router(archive, workcell):
         if resources == ["quality"] and (review := quality_review_request(
             normalized_question, previous_workcell_question(body, normalized_question),
         )):
-            mode, recent, identifiers = review
-            if "cycleId" in explicit_filters:
-                identifiers = ()
             if "stage" not in explicit_filters:
                 query = query.model_copy(update={"stage": []})
-            return quality_review_answer(query, mode, recent, identifiers, explicit_limit="limit" in explicit_filters)
+            return quality_review_answer(
+                query, review.mode, review.recent, () if "cycleId" in explicit_filters else review.identifiers,
+                explicit_limit="limit" in explicit_filters, verdict=review.verdict, filter_before_limit=review.filter_before_limit,
+            )
         explicit_stage = mentioned_stages(normalized_question) or "stage" in explicit_filters
         if resources != ["quality"] and not (query.start or query.end or query.cycleId) and (
             "integration" in intents or ANY_RECENCY_REF.search(normalized_question) or WORKPIECE_OVERVIEW.search(normalized_question)

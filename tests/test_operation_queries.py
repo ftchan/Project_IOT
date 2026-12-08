@@ -154,6 +154,18 @@ class OperationQueriesTest(TestCase):
             self.assertIn("第1条，不合格", comparison["text"])
             self.assertIn("胶路覆盖率 98.3%", comparison["text"])
 
+            for question in ("分析前两次的视觉质检", "分析上两次视觉质检", "分析最近2次视频质检", "看看前两次胶路质检"):
+                with self.subTest(question=question):
+                    self.assertIsNone(spoken_command(commands, question))
+                    reply = ask(OperationQuestion(question=question, contextCycleId="LIVE-101", contextStage="dispense"))["answer"]
+                    self.assertEqual([fact["label"] for fact in reply["facts"]], ["LIVE-103", "LIVE-102"])
+                    self.assertIn("胶路覆盖率 98.3%", reply["text"])
+                    if question.startswith("分析"):
+                        self.assertIn("第2条较好", reply["text"])
+            self.assertIsNone(spoken_command(commands, "分析视觉质检"))
+            self.assertEqual(spoken_command(commands, "打开视觉质检"), "show_inspection")
+            self.assertEqual(spoken_command(commands, "请打开视觉质检页面"), "show_inspection")
+
             best = ask(OperationQuestion(question="哪一期的质检结果最好？"), localOnly=True)["answer"]
             self.assertEqual(best["facts"][0]["label"], "LIVE-101")
             self.assertIn("最长缺口更短", best["text"])
@@ -182,6 +194,71 @@ class OperationQueriesTest(TestCase):
                 self.assertEqual(report["facts"][0]["label"], "103")
                 self.assertNotRegex(json.dumps(report, ensure_ascii=False), "仿真|样图|非现场实拍")
             upstream.assert_not_called()
+
+    def test_extended_quality_phrases_select_the_intended_records(self):
+        with patch.dict(os.environ, {"IOT_VISION_DB": str(self.archive.path.parent / "vision.sqlite3")}), patch(
+            "server.operation_assistant.read_config", return_value=Configuration(),
+        ):
+            with vision_database() as db:
+                for index, status, sequence in ((1, "review", 2), (2, "ng", 2), (3, "ok", 2), (4, "located", 1)):
+                    identifier = f"VIS-{index}"
+                    recorded = (self.when + timedelta(seconds=index)).isoformat(timespec="milliseconds")
+                    db.execute("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, 0)", (identifier, identifier, "camera", recorded, "{}"))
+                    db.execute("INSERT INTO captures VALUES (?, ?, ?, ?, ?, ?)",
+                               (identifier, sequence, recorded, json.dumps({"status": status}), b"image", b"overlay"))
+
+            ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+            commands = load_settings().command_index()
+            for question, title, expected in (
+                ("解读前面两次的视觉检测", "视觉质检对比", ["VIS-3", "VIS-2"]),
+                ("比比过去三次的相机检测", "视觉质检对比", ["VIS-3", "VIS-2", "VIS-1"]),
+                ("最近一次 NG 是什么时候", "视觉质检记录", ["VIS-2"]),
+                ("前两张拍照记录里面哪些没有通过", "视觉质检记录", ["VIS-2"]),
+                ("前两次视觉质检哪几条未通过", "视觉质检记录", ["VIS-2"]),
+                ("2026年11月25日有哪些不合格的视觉质检记录", "视觉质检记录", ["VIS-2", "VIS-1"]),
+                ("2026年11月25日拍照质检哪次表现最不理想", "较差的质检结果", ["VIS-2", "VIS-1", "VIS-3"]),
+            ):
+                with self.subTest(question=question):
+                    self.assertIsNone(spoken_command(commands, question))
+                    reply = ask(OperationQuestion(question=question), localOnly=True)["answer"]
+                    self.assertEqual(reply["title"], title)
+                    self.assertEqual([fact["label"] for fact in reply["facts"]], expected)
+
+            question = "统计最近三次相机检测的合格率"
+            summary = ask(OperationQuestion(question=question), localOnly=True)["answer"]
+            self.assertEqual(summary["title"], "视觉质检统计")
+            self.assertIn("合格1条，不合格2条。", summary["text"])
+            self.assertIn("33.3%", summary["text"])
+            follow_up = OperationQuestion(question="其中哪条通过了", history=[{
+                "question": question, "answer": summary["text"],
+            }])
+            result = ask(follow_up, localOnly=True)["answer"]
+            self.assertEqual([fact["label"] for fact in result["facts"]], ["VIS-3"])
+            dated = ask(OperationQuestion(question="2026年11月24日有几条视觉质检记录"), localOnly=True)["answer"]
+            self.assertEqual(dated["facts"], [])
+
+    def test_extended_workcell_keywords_leave_navigation_and_queries_distinct(self):
+        commands = load_settings().command_index()
+        for question, resource in (
+            ("上料工序花了多长时间", "duration"), ("查 PLC 的 Q0.0", "plc"),
+            ("机器人程序走到第几行了", "program"), ("查昨日的六轴角度记录", "robot"),
+            ("看六轴状态记录", "robot"),
+            ("后端通信掉线了吗", "status"), ("最近一次机械臂的 TCP 路径", "trajectory"),
+            ("刚拍完的视觉检测", "quality"), ("今天有几次不合格", "quality"),
+        ):
+            with self.subTest(question=question):
+                self.assertIsNone(spoken_command(commands, question))
+                resources, query = requested_data(OperationQuestion(question=question), now=self.when)
+                self.assertIn(resource, resources)
+                if "昨日" in question:
+                    self.assertEqual(query.start.date().isoformat(), "2026-11-24")
+        for command, expected in (
+            ("帮我打开视觉检测页面", "show_inspection"), ("打开质检历史", "show_dev_history"),
+            ("打开六轴状态", "show_production"), ("查看机器人程序", "show_program_monitor"),
+            ("打开后端通信", "show_communication"),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(spoken_command(commands, command), expected)
 
     def test_chinese_question_extracts_function_stage_and_beijing_time(self):
         resources, query = requested_data(OperationQuestion(
