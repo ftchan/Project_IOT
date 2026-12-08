@@ -919,7 +919,7 @@ export class Conveyor {
     }
   }
 
-  advanceWorkpiece(pcbGroup: Object3D, meters: number) {
+  advanceWorkpiece(pcbGroup: Object3D, meters: number, reverse = false) {
     const box = this.beltBox;
     const parent = pcbGroup.parent;
     if (!box || !parent) return { travel: 0, atSensor: false };
@@ -947,15 +947,15 @@ export class Conveyor {
     // At the UV loading end the PCB may extend over the roller while its center is supported.
     const loading = this.ultraviolet && this.localProbe.x > maxX && this.localProbe.x <= box.max.x;
     const previous = loading ? this.localProbe.x : clamp(this.localProbe.x, minX, maxX);
-    const stop = clamp(this.infraredLocalX, minX, maxX);
+    const stop = reverse ? Math.max(previous, maxX) : clamp(this.infraredLocalX, minX, maxX);
     const remaining = stop - previous;
     const travel = Math.sign(remaining) * Math.min(meters / axisXScale, Math.abs(remaining));
-    const atSensor = Math.abs(remaining - travel) < 1e-6;
-    this.localProbe.x = atSensor ? stop : previous + travel;
+    const atStop = Math.abs(remaining - travel) < 1e-6;
+    this.localProbe.x = atStop ? stop : previous + travel;
     this.root.localToWorld(this.localProbe);
     parent.worldToLocal(this.localProbe);
     pcbGroup.position.copy(this.localProbe);
-    return { travel: travel * axisXScale, atSensor };
+    return { travel: travel * axisXScale, atSensor: !reverse && atStop };
   }
 
   setGuideOpening(ratio: number) {

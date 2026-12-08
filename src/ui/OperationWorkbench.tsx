@@ -823,7 +823,8 @@ export function OperationWorkbench({
         <header className="operation-conveyor-header">
           <h2 id="conveyor-direction-heading">传送带方向</h2>
           <p className="operation-note">
-            控制全景监控中普通传送带与 UV 灯传送带的运转及工件输送方向。
+            设置真实作业在三维监控中的输送方向。现场电机由 PLC 控制。
+            {debugEnabled && "当前开启 I/O 调试，请在作业蓝图中调整仿真方向。"}
           </p>
         </header>
         <div className="operation-conveyor-grid">

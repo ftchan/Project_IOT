@@ -132,9 +132,10 @@ test("each live PCB waits at the infeed sensor before the robot and UV handoffs"
   });
   const uv = Object.assign(Object.create(Conveyor.prototype), {
     setDirection() {}, setInfrared() {}, setTravel() {},
-    advanceWorkpiece(board, distance) {
-      board.position.x -= distance;
-      return { atSensor: false, travel: -distance };
+    advanceWorkpiece(board, distance, reverse) {
+      const travel = reverse ? distance : -distance;
+      board.position.x += travel;
+      return { atSensor: false, travel };
     },
   });
   const devices = {
@@ -143,8 +144,9 @@ test("each live PCB waits at the infeed sensor before the robot and UV handoffs"
   const pickup = new Vector3(.3, .1, 0), uvDwell = new Vector3(.5, .1, 0), uvExit = new Vector3(-.8, .1, 0);
   const finished = new Vector3(.9, .16, 0);
   let liveCycleId = "first-board";
+  let uvDirection = "forward";
   const runtime = Object.assign(Object.create(Runtime.prototype), {
-    handlers: { readWorkcell: () => ({ liveCycleId }) },
+    handlers: { readWorkcell: () => ({ liveCycleId }), readConveyorDirections: () => ({ uv: uvDirection }) },
     device: kind => devices[kind], ioActions: new Map(), ioTickAt: 0,
     ioTravel: { belt: 0, uv: 0 },
     position: new Vector3(), boardDirection: new Vector3(), hudPosition: new Vector3(),
@@ -162,7 +164,7 @@ test("each live PCB waits at the infeed sensor before the robot and UV handoffs"
   };
 
   sample({ "Q8.6": 1, "I1.7": 1 });
-  assert.ok(runtime.ioTravel.belt > 0);
+  assert.ok(runtime.ioTravel.belt < 0);
   assert.ok(group.position.equals(pickup));
   sample({ "Q8.6": 0, "I1.7": 0 });
   assert.ok(group.position.equals(pickup));
@@ -182,6 +184,13 @@ test("each live PCB waits at the infeed sensor before the robot and UV handoffs"
   assert.ok(group.position.equals(uvDwell));
   sample({ "I3.6": 0, "Q8.7": 1 });
   assert.ok(group.position.x < uvDwell.x);
+  const beforeReverse = group.position.x;
+  uvDirection = "reverse";
+  sample({});
+  assert.ok(group.position.x > beforeReverse);
+  assert.equal(runtime.livePart.atSensor, false);
+  uvDirection = "forward";
+  sample({});
   const uvTravel = runtime.ioTravel.uv;
   assert.ok(uvTravel < 0);
   sample({ "I1.7": 1 });
@@ -228,31 +237,36 @@ test("each live PCB waits at the infeed sensor before the robot and UV handoffs"
   gantry.dispose();
 });
 
-test("the empty UV belt uses the selected direction while Q8.7 is active", () => {
+test("both running belts reverse their texture travel without restarting or bypassing the arrival sensors", () => {
   let direction = "forward";
-  const uv = Object.assign(Object.create(Conveyor.prototype), {
+  const beltModel = () => Object.assign(Object.create(Conveyor.prototype), {
     setInfrared() {},
     setDirection(reversed) { this.reversed = reversed; },
     setTravel(distance) { this.travel = distance; },
   });
+  const belt = beltModel(), uv = beltModel();
   const runtime = Object.assign(Object.create(Runtime.prototype), {
-    handlers: { readConveyorDirections: () => ({ uv: direction }) },
-    device: kind => kind === "uv" ? { action: uv } : undefined,
+    handlers: { readConveyorDirections: () => ({ infeed: direction, uv: direction }) },
+    device: kind => kind === "uv" ? { action: uv } : kind === "belt" ? { action: belt } : undefined,
     ioActions: new Map(), ioTravel: { belt: 0, uv: 0 }, ioTickAt: 0, invalidate() {}, editorPoseChanged() {},
   });
-  const update = (time, arrived) => runtime.applyMonitorIo(time, null, null, false, false, [], { "Q8.7": 1, "I1.7": arrived });
+  const update = (time, arrived) => runtime.applyMonitorIo(time, null, null, false, false, [],
+    { "Q8.6": 1, "Q8.7": 1, "I2.2": arrived, "I1.7": arrived });
 
   update(50, 0);
   assert.equal(uv.reversed, false);
   assert.ok(uv.travel < 0);
+  assert.equal(belt.travel, uv.travel);
   const position = uv.travel;
   update(100, 1);
   assert.equal(uv.travel, position);
+  assert.equal(belt.travel, position);
 
   direction = "reverse";
   update(150, 0);
   assert.equal(uv.reversed, true);
   assert.ok(uv.travel > position);
+  assert.equal(belt.travel, uv.travel);
 });
 
 for (const path of ["../models/六轴机器人.glb", "../models/monitor/六轴机器人.glb"]) {

@@ -569,17 +569,21 @@ function evaluateStep(
     case "uv_convey_to_infrared": {
       if (prev.pcbCarrier !== "uv") break;
       const move = segment(t, 0, BELT_ARRIVAL_PROGRESS);
+      const sensorOverride = points?.find(point => point.address === CONVEYOR_ARRIVAL.uv)?.override;
+      const arrived = t >= 1 || sensorOverride === true || (!uvReverse && sensorOverride !== false && move >= 1);
       const startPos = prev.pcbPos;
-      const distance = startPos.distanceTo(anchors.uvExit);
+      const destination = uvReverse && !arrived ? anchors.uvEntry : anchors.uvExit;
+      const distance = startPos.distanceTo(destination);
       s.pcbCarrier = "uv";
-      s.pcbPos.lerpVectors(startPos, anchors.uvExit, move);
+      s.pcbPos.lerpVectors(startPos, destination, arrived ? 1 : move);
       s.pcbYaw = anchors.uvYaw;
       s.uvLampOn = false;
-      s.uvBeltOn = distance > 0 && t < BELT_ARRIVAL_PROGRESS;
-      s.uvTravel = prev.uvTravel + distance * move * uvSign;
-      s.uvInfrared = !s.uvBeltOn;
+      s.uvBeltOn = !arrived && (uvReverse || distance > 0);
+      const travel = uvReverse && !arrived ? INFEED_SPEED * step.duration * t : distance * (arrived ? 1 : move);
+      s.uvTravel = prev.uvTravel + travel * uvSign;
+      s.uvInfrared = arrived;
       if (s.uvBeltOn) signals.push((step.outputAddress ?? "Q8.7") + " UV 传送带运转");
-      else signals.push(step.inputAddress ?? CONVEYOR_ARRIVAL.uv, "I1.7 UV 红外到料");
+      if (arrived) signals.push(step.inputAddress ?? CONVEYOR_ARRIVAL.uv, "I1.7 UV 红外到料");
       break;
     }
 
@@ -752,11 +756,12 @@ function evaluateStep(
   if (infeedRuns(s.infeedBeltOn, s.infeedInfrared)) s.infeedTravel += INFEED_SPEED * step.duration * t * infeedSign;
   const uvRunning = s.uvBeltOn && !s.uvInfrared && !step.kind.startsWith("uv_convey");
   if (s.pcbCarrier === "uv" && uvRunning) {
-    const remaining = s.pcbPos.distanceTo(anchors.uvExit);
+    const destination = uvReverse ? anchors.uvEntry : anchors.uvExit;
+    const remaining = s.pcbPos.distanceTo(destination);
     const travel = Math.min(remaining, INFEED_SPEED * step.duration * t);
-    if (remaining > 0) s.pcbPos.lerp(anchors.uvExit, travel / remaining);
+    if (remaining > 0) s.pcbPos.lerp(destination, travel / remaining);
     s.uvTravel += travel * uvSign;
-    s.uvInfrared = travel === remaining;
+    s.uvInfrared = !uvReverse && travel === remaining;
   } else if (uvRunning) {
     s.uvTravel += INFEED_SPEED * step.duration * t * uvSign;
   }
@@ -787,6 +792,7 @@ export class BlueprintRunner {
     runId: number; step: number; at: number;
     position: Partial<Record<"y" | "z", number>>;
     travel: { infeed: number; uv: number };
+    uvBoardTravel: number;
   };
 
   getTelemetry(): BlueprintLiveTelemetry | null {
@@ -897,10 +903,10 @@ export class BlueprintRunner {
       if (this.liveInfeed?.key !== key) this.liveInfeed = { key, at: nowMs, distance: 0 };
       const motion = this.liveInfeed;
       if (infeedRuns(infeed.requested, infeed.infeedArrived)) {
-        motion.distance += INFEED_SPEED * Math.max(0, nowMs - motion.at) / 1000;
+        motion.distance += INFEED_SPEED * Math.max(0, nowMs - motion.at) / 1000 * (infeedReverse ? 1 : -1);
       }
       motion.at = nowMs;
-      state.infeedTravel = motion.distance * (infeedReverse ? 1 : -1);
+      state.infeedTravel = motion.distance;
       state.infeedBeltOn = infeed.requested;
       state.infeedInfrared = infeed.infeedArrived;
       state.uvInfrared = infeed.uvArrived;
@@ -922,7 +928,7 @@ export class BlueprintRunner {
 
       io = readSimulatedIo(state, anchors, overrides);
       if (this.debugMotion?.runId !== run.runId) {
-        this.debugMotion = { runId: run.runId, step: activeStepIndex, at: nowMs, position: {}, travel: { infeed: 0, uv: 0 } };
+        this.debugMotion = { runId: run.runId, step: activeStepIndex, at: nowMs, position: {}, travel: { infeed: 0, uv: 0 }, uvBoardTravel: 0 };
       }
       const motion = this.debugMotion;
       const seconds = clamp((nowMs - motion.at) / 1000, 0, .1);
@@ -930,6 +936,7 @@ export class BlueprintRunner {
       if (motion.step !== activeStepIndex) {
         motion.step = activeStepIndex;
         motion.travel = { infeed: 0, uv: 0 };
+        motion.uvBoardTravel = 0;
       }
       const stopped = io[PROCESS.stopSignal] === false;
       if (!stopped && overrides["Q8.6"] === true && !io[CONVEYOR_ARRIVAL.infeed]) {
@@ -937,17 +944,24 @@ export class BlueprintRunner {
       }
       if (activeStep.kind !== "uv_convey_to_infrared") {
         const sensor = CONVEYOR_ARRIVAL.uv;
-        let distance = Math.abs(motion.travel.uv);
-        if (!stopped && overrides["Q8.7"] === true && !io[sensor]) distance += seconds * INFEED_SPEED;
-        if (distance > 0 && state.pcbCarrier === "uv") {
-          const remaining = state.pcbPos.distanceTo(anchors.uvExit);
-          if (remaining > 0) state.pcbPos.lerp(anchors.uvExit, clamp(distance / remaining));
-          if (distance >= remaining && overrides[sensor] !== false) {
-            io[sensor] = state.uvInfrared = true;
-            if (remaining > 0) distance = remaining;
-          }
+        if (!stopped && overrides["Q8.7"] === true && !io[sensor]) {
+          const distance = seconds * INFEED_SPEED * (uvReverse ? 1 : -1);
+          motion.travel.uv += distance;
+          if (state.pcbCarrier === "uv") motion.uvBoardTravel += distance;
         }
-        motion.travel.uv = distance * (uvReverse ? 1 : -1);
+        const boardTravel = motion.uvBoardTravel;
+        if (boardTravel !== 0 && state.pcbCarrier === "uv" && !io[sensor]) {
+          const destination = boardTravel > 0 ? anchors.uvEntry : anchors.uvExit;
+          const remaining = state.pcbPos.distanceTo(destination);
+          const distance = Math.min(Math.abs(boardTravel), remaining);
+          if (remaining > 0) state.pcbPos.lerp(destination, distance / remaining);
+          if (boardTravel < 0 && distance === remaining && overrides[sensor] !== false) {
+            io[sensor] = state.uvInfrared = true;
+          }
+          motion.uvBoardTravel = Math.sign(boardTravel) * distance;
+        }
+      } else if (uvReverse && run.waitingFor && !stopped && state.uvBeltOn && !io[CONVEYOR_ARRIVAL.uv]) {
+        motion.travel.uv += seconds * INFEED_SPEED;
       }
       state.infeedTravel += motion.travel.infeed;
       state.uvTravel += motion.travel.uv;

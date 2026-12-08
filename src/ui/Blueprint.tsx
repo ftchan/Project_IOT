@@ -611,6 +611,7 @@ export function Blueprint({
               <div className="blueprint-section-head">
                 <h3>传送带方向</h3>
               </div>
+              <p className="operation-note">用于 I/O 调试和蓝图仿真。</p>
               <div className="blueprint-direction-list">
                 {conveyorRows.map(row => {
                   const current = directions[row.key];

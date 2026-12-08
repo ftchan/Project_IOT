@@ -1716,6 +1716,7 @@ export class Runtime {
     this.ioPoseDirty = false;
     const infeedRunning = infeedRuns(infeed.requested, infeed.infeedArrived);
     const uvRunning = signals.get("uv-belt") === true && !infeed.uvArrived;
+    const infeedTravel = elapsed * INFEED_SPEED * (infeedNegativeAxis ? -1 : 1);
     const uvTravel = elapsed * INFEED_SPEED * (uvReverse ? 1 : -1);
     const stopped = this.monitorWorkcell?.liveStopped || plc?.[PLC_STOP_SIGNAL] != null && Number(plc[PLC_STOP_SIGNAL]) === PROCESS.stopActiveLevel;
     const halted = stopped;
@@ -1737,7 +1738,7 @@ export class Runtime {
         this.invalidate();
       }
       if (!productionActive || stopped) this.processingLiveWorkpiece = false;
-      if (!halted && infeedRunning) this.moveIoBelt("belt", elapsed * INFEED_SPEED);
+      if (!halted && infeedRunning) this.moveIoBelt("belt", infeedTravel);
       if (!halted && uvRunning) this.moveIoBelt("uv", uvTravel);
       return;
     }
@@ -1785,11 +1786,13 @@ export class Runtime {
       belt.setGuideOpening(this.ioInfeedRunning ? .85 : 0);
       this.invalidate();
     }
-    if (plc && onUv && uvRunning && !part.atSensor && uv instanceof Conveyor) {
-      const moved = uv.advanceWorkpiece(pcb.group, elapsed * INFEED_SPEED);
+    const reverseWorkpiece = uvReverse && !this.history;
+    if ((plc || debug) && onUv && uvRunning && (!part.atSensor || reverseWorkpiece) && uv instanceof Conveyor) {
+      const moved = uv.advanceWorkpiece(pcb.group, elapsed * INFEED_SPEED, reverseWorkpiece);
       part.atSensor = moved.atSensor;
+      if (reverseWorkpiece && moved.travel !== 0) part.sensorConfirmed = false;
     }
-    if (infeedRunning) this.moveIoBelt("belt", elapsed * INFEED_SPEED);
+    if (infeedRunning) this.moveIoBelt("belt", infeedTravel);
     if (uvRunning) this.moveIoBelt("uv", uvTravel);
     if (uv instanceof Conveyor) uv.setInfrared(Boolean(signals.get("uv-sensor") || (onUv && part.atSensor)));
 

@@ -340,6 +340,12 @@ test("OK boards use two box slots and the NG board stays in the waste tray durin
     pcb.group.position.copy(motion.uvEntry);
     uv.action.advanceWorkpiece(pcb.group, .005);
     assert.ok(Math.abs(motion.uvEntry.x - pcb.group.position.x - .005) < 1e-6);
+    pcb.group.position.copy(motion.uvDwell);
+    const reversed = uv.action.advanceWorkpiece(pcb.group, .005, true);
+    assert.ok(Math.abs(pcb.group.position.x - motion.uvDwell.x - .005) < 1e-6);
+    assert.equal(reversed.atSensor, false);
+    assert.equal(uv.action.advanceWorkpiece(pcb.group, Infinity, true).atSensor, false);
+    assert.ok(Math.abs(uv.action.advanceWorkpiece(pcb.group, .005, true).travel) < 1e-6);
 
     const runner = new BlueprintRunner();
     const locateWaste = () => wasteTrayPose(parent, board.footprint, wasteTray.group,
@@ -349,7 +355,7 @@ test("OK boards use two box slots and the NG board stays in the waste tray durin
     const program = await defaultBlueprintProgram();
     const [reject, accept] = program.steps.flatMap((step, index) =>
       step.kind === "abb_route_after_inspection" ? [index] : []);
-    function draw(kind, progress, runId = 1, verdict = "ok") {
+    function draw(kind, progress, runId = 1, verdict = "ok", direction) {
       const index = kind === "abb_route_after_inspection" ? verdict === "ng" ? reject : accept
         : program.steps.findIndex(step => step.kind === kind);
       const duration = program.steps[index].duration;
@@ -358,7 +364,7 @@ test("OK boards use two box slots and the NG board stays in the waste tray durin
       return runner.apply(scene, program, {
         mode: "debug", state: "paused", runId, loop: false, speed: 1, elapsed,
         visionDecisions: { [reject]: "ng", [accept]: "ok" },
-      }, undefined, elapsed * 1000);
+      }, direction, elapsed * 1000);
     }
     for (const time of [.49, .54, .59, .64, .69, .74, .79, .84, .87]) {
       const progress = (time - .48) / (.88 - .48);
@@ -383,6 +389,10 @@ test("OK boards use two box slots and the NG board stays in the waste tray durin
     }
     draw("uv_convey_to_infrared", .25);
     assert.ok(pcb.group.position.x < motion.uvDwell.x);
+    const reverse = draw("uv_convey_to_infrared", .88, 1, "ok", { uv: "reverse" });
+    assert.ok(pcb.group.position.x > motion.uvDwell.x);
+    assert.equal(reverse.io["Q8.7"], true);
+    assert.equal(reverse.io["I1.7"], false);
     draw("gantry_place_finished", .44);
     const raised = gantry.action.grip.getWorldPosition(new Vector3()).y;
     const descending = draw("gantry_place_finished", .6);

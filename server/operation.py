@@ -870,11 +870,13 @@ class Workcell:
             elif step.kind == "uv_convey_to_infrared":
                 motor, sensor = "Q8.7", conveyor_arrival["uv"]
                 arrival = cursor + (end - cursor) * PROCESS["blueprintBeltArrivalProgress"]
-                if start < arrival and read(sensor):
+                sensor_active = bool(read(sensor))
+                if start < arrival and sensor_active:
                     elapsed = max(elapsed, arrival)
-                if start < arrival and not read(sensor) and self.overrides.get(motor) is False:
+                if start < arrival and not sensor_active and self.overrides.get(motor) is False:
                     return hold(max(start, cursor), f"等待模拟 {motor}=1 或 {sensor}=1")
-                if start < end and elapsed >= arrival and self.overrides.get(sensor) is False:
+                automatic_arrival = self.settings.blueprintDirections.uv == "forward" and self.overrides.get(sensor) is not False
+                if start < end and elapsed >= arrival and not (sensor_active or automatic_arrival):
                     return hold(arrival, f"等待模拟 {sensor}=1")
                 if elapsed >= arrival:
                     outputs.update({motor: False, sensor: True})

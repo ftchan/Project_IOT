@@ -472,6 +472,22 @@ class RealOperationTest(unittest.TestCase):
         with self.assertRaises(ValidationError):
             ConveyorDirectionRequest(infeed="left")
 
+    def test_reverse_uv_blueprint_waits_for_arrival(self):
+        self.cell.set_io_debug(True)
+        self.cell.save_blueprint(BlueprintSaveRequest(blueprint={"steps": [{
+            "id": "uv", "kind": "uv_convey_to_infrared", "label": "UV 输送", "duration": 1,
+        }]}))
+        self.cell.set_conveyor_directions(ConveyorDirectionRequest(uv="reverse"), scope="blueprint")
+        self.cell.control_blueprint_run(BlueprintRunRequest(action="start"))
+        self.cell.pulse_simulated_start()
+        self.now.return_value += 2
+        status = self.cell.status()
+        self.assertEqual(status["conveyorDirections"]["uv"], "forward")
+        self.assertEqual(status["blueprintRun"]["waitingFor"], "等待模拟 I1.7=1")
+        self.cell.set_io_override("I1.7", True)
+        self.now.return_value += .3
+        self.assertEqual(self.cell.status()["blueprintRun"]["state"], "completed")
+
     def test_blueprint_debug_exposes_fixed_points_without_a_saved_program(self):
         self.cell.set_io_debug(True)
         points = {point["address"]: point for point in self.cell.status()["blueprintIoPoints"]}
