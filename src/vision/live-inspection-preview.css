@@ -40,7 +40,7 @@
 }
 
 .live-inspection-caption strong {
-  font-size: clamp(1rem, 2.2vw, 1.6rem);
+  font-size: clamp(1rem, 0.7rem + 1.4vw, 1.6rem);
   white-space: nowrap;
 }
 

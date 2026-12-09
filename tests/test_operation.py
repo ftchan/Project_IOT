@@ -247,9 +247,9 @@ class RealOperationTest(unittest.TestCase):
 
         events = self.cell.snapshot()["operationAnnouncements"]
         self.assertEqual([event["text"] for event in events], [
-            "就绪等待。", "拾取物料。", "涂胶中。", "视觉检查中。",
-            "移动到成品区。",
-            "合格电路板已放到成品托盘，作业完成。", "就绪等待。",
+            "机器人已就绪。", "机器人拾取物料中。", "正进行涂胶。", "视觉质检中。",
+            "工件移动到成品区。",
+            "合格电路板已放到成品托盘，作业完成。", "机器人已就绪。",
         ])
         self.assertEqual([event.get("kind") for event in events], ["stage"] * 5 + [None, "stage"])
         self.assertEqual(self.cell.snapshot()["operationAnnouncements"], events)
@@ -271,12 +271,14 @@ class RealOperationTest(unittest.TestCase):
                 self.assertEqual(workcell["robotWorkState"], 0)
                 self.assertEqual(workcell["liveStage"], "cure")
                 spoken = [event["text"] for event in self.cell.snapshot()["operationAnnouncements"]]
-                self.assertEqual(spoken, ["就绪等待。", "原点状态。"])
+                self.assertEqual(spoken, ["机器人已就绪。", "机器人原点等待中。"])
 
                 self.robot_state(3)
                 self.robot_state(3)
+                self.robot_state(6)
+                self.robot_state(7)
                 spoken = [event["text"] for event in self.cell.snapshot()["operationAnnouncements"]]
-                self.assertEqual(spoken, ["就绪等待。", "原点状态。", "涂胶中。"])
+                self.assertEqual(spoken, ["机器人已就绪。", "机器人原点等待中。", "正进行涂胶。", "工件移动到废料区。"])
 
     def test_live_capture_and_dispense_speech_with_both_raw_plc_inputs_high(self):
         io = {"M0.1": 1, "M0.2": 1, "I0.0": 1, "I0.3": 1, "Q8.3": 0, "M10.7": 0, "Q1.5": 0}
@@ -286,7 +288,7 @@ class RealOperationTest(unittest.TestCase):
         self.cell.observe("abb", robot)
         self.cell.observe("abb", robot)
         self.assertEqual(self.cell.status()["liveStage"], "dispense")
-        self.assertEqual([event["text"] for event in self.cell.snapshot()["operationAnnouncements"]], ["涂胶中。"])
+        self.assertEqual([event["text"] for event in self.cell.snapshot()["operationAnnouncements"]], ["正进行涂胶。"])
 
         inspect = robot.model_copy(update={"goShuchu": 4})
         self.cell.observe("abb", inspect)
@@ -310,7 +312,7 @@ class RealOperationTest(unittest.TestCase):
         self.robot_state(3)
         self.assertFalse(self.cell.status()["liveRunning"])
         spoken = [event["text"] for event in self.cell.snapshot()["operationAnnouncements"]]
-        self.assertEqual(spoken, ["就绪等待。", "涂胶中。"])
+        self.assertEqual(spoken, ["机器人已就绪。", "正进行涂胶。"])
         self.cell.observe("plc", self.plc)
         self.assertTrue(self.cell.status()["liveRunning"])
         self.assertEqual([event["text"] for event in self.cell.snapshot()["operationAnnouncements"]], spoken)

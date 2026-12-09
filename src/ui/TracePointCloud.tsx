@@ -85,7 +85,7 @@ function setupCloud(canvas: HTMLCanvasElement) {
 
     const originX = width - 47, originY = height - 63;
     const inverseRotation = camera.quaternion.clone().invert();
-    context.font = "600 11px ui-monospace, monospace";
+    context.font = "600 0.75rem ui-monospace, monospace";
     context.textAlign = "center";
     context.textBaseline = "middle";
     context.fillStyle = context.strokeStyle = ink;

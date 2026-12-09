@@ -20,6 +20,10 @@ export function robotStateLabel(state?: RobotWorkState | null) {
   return state == null ? "未读取" : config.robot.states[state]?.label ?? "未读取";
 }
 
+export function robotStateSpeech(state?: RobotWorkState | null) {
+  return state == null ? undefined : config.robot.states[state]?.speech ?? undefined;
+}
+
 export const workcellPointByAddress = new Map(WORKCELL_POINTS.map(point => [point.address, point]));
 export const visionHostPoints = WORKCELL_POINTS.filter(point => point.direction === "write");
 

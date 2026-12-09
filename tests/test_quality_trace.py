@@ -31,6 +31,7 @@ from server.vision_api import (
     ManualVerdict, PresetOrder, PresetSettings, analyze, announce_simulated_capture, append_preset_photo, camera_capture,
     database, decide_manual_inspection, delete_preset_photo, evidence, list_sessions, manual_inspection_image, order_preset_photos,
     plc_handoff, preset_photo_evidence, read_manual_inspection, read_presets, read_session, report_preset_without_camera,
+    reset_preset_cycle,
     set_presets, simulation_evidence, stage_manual_inspection,
     submit_simulation_photo, upload_preset_photo,
 )
@@ -294,7 +295,7 @@ class QualityTraceTests(unittest.TestCase):
         self.assertEqual((shot["status"], shot["liveAnalysis"]["status"]), ("ng", "ok"))
         self.assertEqual(evidence(saved["id"], 2, "image").body, self.good)
 
-    def test_ordered_preset_galleries_are_shared_by_panel_and_plc_captures(self):
+    def test_preset_galleries_track_manual_and_automatic_photo_order_separately(self):
         request = self.camera_request(None)
         second_ok = COATED_CAPACITOR_REFERENCE.read_bytes()
         second_ng = (SAMPLES[2].parent / "inspection-preset-ng.png").read_bytes()
@@ -342,18 +343,50 @@ class QualityTraceTests(unittest.TestCase):
         self.assertEqual(picked["captures"][0]["presetPhotoId"], ng_a)
         self.assertEqual(evidence(picked["id"], 2, "original").body, self.good)
 
-        for verdict, revision, image in (("ng", ng_b, second_ng), ("ok", ok_a, self.good), ("ng", ng_a, self.bad)):
-            trigger = uuid4()
+        def take_automatic(verdict, revision, image, trigger=None):
+            trigger = trigger or uuid4()
             with patch.object(self.cell, "capture_context", return_value={**plc, "automatic": True, "triggerId": str(trigger)}):
                 result = self.snap(self.good, trigger_id=trigger)
             shot, = result["captures"]
             self.assertEqual((shot["status"], shot["presetPhotoId"]), (verdict, revision))
             self.assertEqual(evidence(result["id"], 2, "image").body, image)
             self.assertEqual(evidence(result["id"], 2, "original").body, self.good)
+            return result
+
+        take_automatic("ng", ng_a, self.bad)
+        take_automatic("ok", ok_b, second_ok)
+        choose_panel(ng_b, "ng")
+        choose_panel(ok_a, "ok")
+        take_automatic("ng", ng_b, second_ng)
+        take_automatic("ok", ok_a, self.good)
 
         choose_panel(ok_b, "ok")
-        order_preset_photos(request, "ok", PresetOrder(ids=[ok_a, ok_b]))
+        reordered = order_preset_photos(request, "ok", PresetOrder(ids=[ok_a, ok_b]))
         choose_panel(ok_a, "ok")
+        take_automatic("ng", ng_a, self.bad)
+        before_reset = take_automatic("ok", ok_a, self.good)
+        with self.assertRaises(HTTPException) as remote:
+            reset_preset_cycle(self.camera_request(local=False))
+        self.assertEqual(remote.exception.status_code, 403)
+        self.assertEqual(reset_preset_cycle(request), reordered)
+        choose_panel(ok_b, "ok")
+        take_automatic("ng", ng_a, self.bad)
+        take_automatic("ok", ok_a, self.good)
+        self.assertEqual(read_session(before_reset["id"]), before_reset)
+
+        trigger = uuid4()
+        old = take_automatic("ng", ng_b, second_ng, trigger)
+        reset_preset_cycle(request)
+        self.assertEqual(take_automatic("ng", ng_b, second_ng, trigger), old)
+        take_automatic("ng", ng_a, self.bad)
+        take_automatic("ok", ok_a, self.good)
+
+        set_presets(request, PresetSettings(enabled=False))
+        set_presets(request, PresetSettings(enabled=True))
+        choose_panel(ok_a, "ok")
+        take_automatic("ng", ng_a, self.bad)
+        take_automatic("ok", ok_a, self.good)
+
         delete_preset_photo(request, "ok", ok_b)
         self.assertEqual(evidence(first, 2, "image").body, second_ok)
         self.assertEqual([item["id"] for item in read_presets(request)["galleries"]["ok"]], [ok_a])

@@ -15,6 +15,7 @@
 
 :root {
   font-family: var(--ef-font-ui);
+  font-size: 112.5%;
   --studio-center: var(--ef-paper);
   --studio-edge: var(--ef-paper);
   --studio-ground: var(--ef-paper);
@@ -73,7 +74,7 @@
   --monitor-heading: 1.15rem;
   --edge: 20px;
   --header-strip-height: 3px;
-  --header-bar-height: 48px;
+  --header-bar-height: 2.75rem;
   --header: calc(var(--header-strip-height) + var(--header-bar-height));
   --body-top: calc(var(--header) + 12px);
   background: var(--ef-paper);
@@ -82,13 +83,13 @@
 }
 
 @media (min-width: 1200px) {
-  html {
-    font-size: 17px;
+  :root {
+    font-size: 125%;
   }
 }
 @media (min-width: 1600px) {
-  html {
-    font-size: 18px;
+  :root {
+    font-size: 137.5%;
   }
 }
 
@@ -1077,7 +1078,7 @@ svg {
   color: var(--ef-ink-2);
 }
 .program-lines :is(span, code) {
-  font: 500 clamp(13px, 0.95vw, 15.5px)/1.5 var(--ef-font-mono);
+  font: 500 clamp(0.8125rem, 0.6rem + 0.4vw, 0.96875rem)/1.5 var(--ef-font-mono);
 }
 .program-lines code {
   white-space: pre-wrap;
@@ -1702,7 +1703,7 @@ svg {
   color: var(--ef-ink);
   font-family: var(--ef-font-ui);
   font-stretch: var(--ef-wide);
-  font-size: clamp(0.8rem, 1.14vw, 1rem);
+  font-size: clamp(0.8rem, 0.56rem + 0.65vw, 1rem);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -2708,11 +2709,6 @@ svg {
   }
 }
 @media (min-width: 1600px) {
-  :root {
-    --monitor-text: 1rem;
-    --monitor-caption: 0.875rem;
-    --monitor-heading: 1.15rem;
-  }
   .topbar {
     --workspace-tab-size: 0.94rem;
     --workspace-tab-height: 36px;

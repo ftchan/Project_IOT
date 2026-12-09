@@ -1457,8 +1457,8 @@ function monitorWidthBounds() {
   return {
     initial:
       innerWidth >= 1600 && innerHeight >= 860
-        ? Math.round(clamp(innerWidth * 0.25, 420, 520)) + 40
-        : 432,
+        ? Math.round(clamp(innerWidth * 0.25, 420, 520)) + 96
+        : innerWidth >= 1200 ? 480 : 432,
     max: Math.max(
       minMonitorWidth,
       Math.min(Math.floor(innerWidth * 0.8), innerWidth - minMonitorSceneWidth),

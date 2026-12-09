@@ -132,12 +132,6 @@ def initialize(path: Path, *, seed_presets=False):
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 next_verdict TEXT NOT NULL CHECK (next_verdict IN ('ok', 'ng'))
             );
-            CREATE TABLE IF NOT EXISTS inspection_preset_photo_cursor (
-                scope TEXT NOT NULL CHECK (scope IN ('live', 'simulation')),
-                verdict TEXT NOT NULL CHECK (verdict IN ('ok', 'ng')),
-                last_revision TEXT NOT NULL,
-                PRIMARY KEY (scope, verdict)
-            );
             CREATE TABLE IF NOT EXISTS capacitor_references (
                 id TEXT PRIMARY KEY,
                 active INTEGER NOT NULL CHECK (active IN (0, 1)),
@@ -152,6 +146,7 @@ def initialize(path: Path, *, seed_presets=False):
         if "capture_context" not in {row["name"] for row in connection.execute("PRAGMA table_info(manual_inspection_photo)")}:
             connection.execute("ALTER TABLE manual_inspection_photo ADD COLUMN capture_context TEXT")
         migrate_preset_photos(connection)
+        migrate_preset_photo_cursors(connection)
         if seed_presets:
             install_shared_presets(connection)
             import_shared_preset_gallery(connection)
@@ -171,6 +166,33 @@ def migrate_preset_photos(connection):
         """)
         connection.execute("DROP TABLE inspection_preset_photos_legacy")
     connection.execute("CREATE INDEX IF NOT EXISTS preset_gallery_order ON inspection_preset_photos(verdict, position)")
+
+
+def migrate_preset_photo_cursors(connection):
+    schema = connection.execute("""
+        SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'inspection_preset_photo_cursor'
+    """).fetchone()
+    legacy = schema is not None and "'live'" in schema["sql"]
+    if legacy:
+        connection.execute("ALTER TABLE inspection_preset_photo_cursor RENAME TO inspection_preset_photo_cursor_legacy")
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS inspection_preset_photo_cursor (
+            scope TEXT NOT NULL CHECK (scope IN ('automatic', 'manual', 'simulation')),
+            verdict TEXT NOT NULL CHECK (verdict IN ('ok', 'ng')),
+            last_revision TEXT NOT NULL,
+            PRIMARY KEY (scope, verdict)
+        )
+    """)
+    if legacy:
+        # Both real modes resume from the old shared position on upgrade.
+        connection.execute("""
+            INSERT INTO inspection_preset_photo_cursor (scope, verdict, last_revision)
+            SELECT CASE scope WHEN 'live' THEN 'automatic' ELSE scope END, verdict, last_revision
+            FROM inspection_preset_photo_cursor_legacy
+            UNION ALL
+            SELECT 'manual', verdict, last_revision FROM inspection_preset_photo_cursor_legacy WHERE scope = 'live'
+        """)
+        connection.execute("DROP TABLE inspection_preset_photo_cursor_legacy")
 
 
 @contextmanager
@@ -386,11 +408,16 @@ def preset_enabled(connection):
     return bool(row and row["enabled"])
 
 
+def reset_automatic_preset_cycle(connection):
+    connection.execute("DELETE FROM automatic_preset_cursor WHERE id = 1")
+    connection.execute("DELETE FROM inspection_preset_photo_cursor WHERE scope = 'automatic'")
+
+
 def save_preset_setting(connection, enabled):
     connection.execute("INSERT OR REPLACE INTO inspection_preset_settings VALUES (1, ?)", (enabled,))
     if not enabled:
-        connection.execute("DELETE FROM automatic_preset_cursor WHERE id = 1")
-        connection.execute("DELETE FROM inspection_preset_photo_cursor WHERE scope = 'live'")
+        reset_automatic_preset_cycle(connection)
+        connection.execute("DELETE FROM inspection_preset_photo_cursor WHERE scope = 'manual'")
 
 
 def synchronize_shared_preset_setting(connection):
@@ -419,7 +446,7 @@ def preset_photo(connection, verdict, revision=None):
     return None
 
 
-def next_preset_revision(connection, verdict, scope="live"):
+def next_preset_revision(connection, verdict, scope):
     row = connection.execute("""
         SELECT photo.revision FROM inspection_preset_photos AS photo
         LEFT JOIN inspection_preset_photo_cursor AS cursor ON cursor.scope = ? AND cursor.verdict = photo.verdict
@@ -469,6 +496,15 @@ def set_presets(request: Request, settings: PresetSettings):
     with database() as connection:
         connection.execute("BEGIN IMMEDIATE")
         save_preset_setting(connection, settings.enabled)
+        return describe_presets(connection)
+
+
+@router.post("/inspection-presets/reset-cycle")
+def reset_preset_cycle(request: Request):
+    require_local(request)
+    with database() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        reset_automatic_preset_cycle(connection)
         return describe_presets(connection)
 
 
@@ -611,12 +647,12 @@ def preset_photo_evidence(request: Request, verdict: Literal["ok", "ng", "refere
     return photo_response(data)
 
 
-def capture_preset(connection, verdict, *, scope=None, **judgment):
-    revision = next_preset_revision(connection, verdict, scope or "live")
+def capture_preset(connection, verdict, *, scope, advance=True, **judgment):
+    revision = next_preset_revision(connection, verdict, scope)
     if revision is None:
         return None
     photo = preset_photo(connection, verdict, revision)
-    if scope is not None:
+    if advance:
         connection.execute("INSERT OR REPLACE INTO inspection_preset_photo_cursor VALUES (?, ?, ?)",
                            (scope, verdict, revision))
     result = {
@@ -685,7 +721,7 @@ def save_camera_capture(data: bytes, context=None, request_id=None, recorded=Non
                     raise HTTPException(422, str(error)) from error
                 cursor = connection.execute("SELECT next_verdict FROM automatic_preset_cursor WHERE id = 1").fetchone()
                 verdict = cursor["next_verdict"] if cursor else "ng"
-                evaluation = capture_preset(connection, verdict, scope="live", **judgment, judgmentSource="automatic-preset",
+                evaluation = capture_preset(connection, verdict, scope="automatic", **judgment, judgmentSource="automatic-preset",
                                             reason=f"真实自动作业按预设顺序选用 {verdict.upper()} 照片。")
                 saved = archive_camera_capture(connection, context, request_id, binding, digest, recorded,
                                                evaluation, config, original=data)
@@ -821,8 +857,8 @@ def report_preset_without_camera(request: Request, background: BackgroundTasks, 
         if not preset_enabled(connection) or cell.capture_context().get("triggerId") != trigger:
             return {"inspection": None}
         # Until the camera returns a real result, the sample report cannot be used for routing.
-        photo = (capture_preset(connection, "ng", sampleOnly=True, bindingSource="standalone") or
-                 capture_preset(connection, "ok", sampleOnly=True, bindingSource="standalone"))
+        photo = (capture_preset(connection, "ng", scope="automatic", advance=False, sampleOnly=True, bindingSource="standalone") or
+                 capture_preset(connection, "ok", scope="automatic", advance=False, sampleOnly=True, bindingSource="standalone"))
         if photo is None:
             return {"inspection": None}
         photo.result["status"] = photo.result["presetAnalysis"]["status"]
@@ -849,7 +885,7 @@ def manual_inspection_status(connection, trigger):
     status = {"decided": bool(decided), "imageUrl": f"{BASE}/manual-inspections/{trigger}/image" if pending else None}
     if not decided and preset_enabled(connection):
         status["presetImages"] = {verdict: f"{BASE}/inspection-presets/{verdict}/image?v={revision}"
-                                  for verdict in ("ok", "ng") if (revision := next_preset_revision(connection, verdict))}
+                                  for verdict in ("ok", "ng") if (revision := next_preset_revision(connection, verdict, "manual"))}
     return status
 
 
@@ -992,7 +1028,7 @@ def decide_manual_inspection(request: Request, background: BackgroundTasks, trig
             }
             if not panel_context:
                 judgment["inspectionVisit"] = context["token"]
-            evaluation = capture_preset(connection, body.verdict, scope="live", **{
+            evaluation = capture_preset(connection, body.verdict, scope="manual", **{
                 **judgment, "reason": "操作员提交判定，本次报告使用对应预设图。",
             }) if preset_enabled(connection) else None
             if evaluation is None:

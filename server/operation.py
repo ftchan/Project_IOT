@@ -670,8 +670,9 @@ class Workcell:
         self._operation_announcements.append(event)
 
     def _announce_robot_stage(self, state, previous, stamp):
-        if state != previous and state in (0, 1, 2, 3, 4, 5, 6):
-            self._announce_operation(f"{ROBOT_STATES[state]['label']}。", stamp, kind="stage")
+        speech = ROBOT_STATES.get(state, {}).get("speech")
+        if state != previous and speech:
+            self._announce_operation(speech, stamp, kind="stage")
 
     def reserve_quality_announcement(self, inspection_id):
         with self.lock:

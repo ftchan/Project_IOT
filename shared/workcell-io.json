@@ -1,5 +1,18 @@
 {
-  "robot": {"signal":"go_shuchu","gripper":{"address":"DO10_4","closedLevel":0},"states":{"0":{"label":"原点状态","stage":null},"1":{"label":"就绪等待","stage":null},"2":{"label":"拾取物料","stage":"dispense"},"3":{"label":"涂胶中","stage":"dispense"},"4":{"label":"视觉检查中","stage":"inspect"},"5":{"label":"移动到成品区","stage":null,"end":"ok"},"6":{"label":"移动到废料区","stage":null,"end":"ng"},"7":{"label":"自动作业等待","stage":null}}},
+  "robot": {
+    "signal": "go_shuchu",
+    "gripper": {"address":"DO10_4","closedLevel":0},
+    "states": {
+      "0": {"label":"原点状态","stage":null,"speech":"机器人原点等待中。"},
+      "1": {"label":"就绪等待","stage":null,"speech":"机器人已就绪。"},
+      "2": {"label":"拾取物料","stage":"dispense","speech":"机器人拾取物料中。"},
+      "3": {"label":"涂胶中","stage":"dispense","speech":"正进行涂胶。"},
+      "4": {"label":"视觉检查中","stage":"inspect","speech":"视觉质检中。"},
+      "5": {"label":"移动到成品区","stage":null,"end":"ok","speech":"工件移动到成品区。"},
+      "6": {"label":"移动到废料区","stage":null,"end":"ng","speech":"工件移动到废料区。"},
+      "7": {"label":"自动作业等待","stage":null,"speech":null}
+    }
+  },
   "bindings": {
     "emergency-stop": {"feedback":["I0.0"],"output":[],"manual":[],"auto":[]},
     "infeed-sensor": {"feedback":["I2.2"],"output":[],"manual":[],"auto":[]},

@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
 import { productionReportWording } from "../lib/reportWording";
 import { clamp, fmtTime, STEPS, type Frame, type OperationAnnouncement, type QualityAnnouncement, type WorkcellStatus } from "../sim/types";
-import { robotStateLabel } from "../sim/workcellIo";
+import { robotStateSpeech } from "../sim/workcellIo";
 import { Button, formatBeijingDateTime } from "./common";
 import { AssistantVoicePicker } from "./AssistantVoicePicker";
 import { InspectionEvidenceCard } from "./InspectionEvidence";
@@ -539,10 +539,10 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
           if (!event.speechInOperationFeed) previousQualitySpeech.current.add(event.id);
         }
         const state = workcell.robotWorkState;
-        const stage = state != null && state >= 2 && state <= 6
-          ? robotStateLabel(state)
-          : STEPS.find(step => step.id === workcell.liveStage)?.label;
-        if (stage) enqueueQuality(`${stage}。`, false, crypto.randomUUID(), operationSpeech.current.signal);
+        const robotSpeech = state != null && state >= 2 && state <= 6 ? robotStateSpeech(state) : undefined;
+        const stage = STEPS.find(step => step.id === workcell.liveStage);
+        const text = robotSpeech ?? (stage && `${stage.label}。`);
+        if (text) enqueueQuality(text, false, crypto.randomUUID(), operationSpeech.current.signal);
         return;
       }
     }

@@ -42,10 +42,11 @@
   width: 100%;
   max-width: 800px;
   margin-inline: auto;
+  overflow: clip;
   box-shadow: 0 0 0 1px var(--ef-rule);
 }
 
-.hmi-native-viewport[data-expanded] { max-width: 1120px; }
+.hmi-native-viewport[data-expanded] { max-width: 1280px; }
 
 .hmi-native-screen {
   position: absolute;
@@ -119,7 +120,7 @@ img.hmi-native-control { max-width: none; }
 .hmi-value[data-last-reading] { opacity: .65; }
 
 .hmi-expanded[data-slot="dialog-content"] {
-  width: min(calc(100vw - 24px), 1154px, max(540px, calc(166.667dvh - 210px)));
+  width: min(calc(100vw - 24px), 1314px, max(540px, calc(166.667dvh - 210px)));
   max-width: none;
   max-height: calc(100dvh - 24px);
   overflow: auto;

@@ -168,6 +168,7 @@ export const visionApi = {
   setPresetsEnabled: (enabled: boolean) => request<InspectionPresetSettings>("/inspection-presets", {
     method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled }),
   }),
+  resetPresetCycle: () => request<InspectionPresetSettings>("/inspection-presets/reset-cycle", { method: "POST" }),
   uploadPreset: (verdict: ManualVerdict, image: File) =>
     request<InspectionPresetSettings>(`/inspection-presets/${verdict}?` + new URLSearchParams({ filename: image.name.slice(0, 255) }), {
       method: "POST", headers: { "Content-Type": image.type }, body: image,

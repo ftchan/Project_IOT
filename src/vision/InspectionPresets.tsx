@@ -85,9 +85,14 @@ export function InspectionPresets() {
             }} />
           真实作业使用质检预设
         </Label>
-        <Button tone="plain" aria-pressed={annotated} onClick={() => setAnnotated(value => !value)}>OpenCV 标注</Button>
-        <p className="developer-page-desc">OK、NG 各按列表从上到下循环，页面拍照和现场触发共用顺序。重新排序后，该组从第一张开始。</p>
-        <p className="developer-page-desc">两组都有照片时，自动作业收到有效相机画面后按 NG、OK 交替判定，再取对应组的下一张。</p>
+        <div className="vision-preset-control-actions">
+          <Button tone="plain" aria-pressed={annotated} onClick={() => setAnnotated(value => !value)}>OpenCV 标注</Button>
+          <Button disabled={busy} aria-describedby="vision-preset-cycle-hint"
+            onClick={() => void save(visionApi.resetPresetCycle, "已清空自动预设循环。下次从 NG 开始，OK、NG 两组都从第一张取图。",
+              "正在清空预设循环…")}>清空预设循环</Button>
+        </div>
+        <p className="developer-page-desc">OK、NG 各按列表从上到下循环。页面拍照和现场手动质检共用取图进度，自动作业单独记录进度。重新排序后，各模式都从该组第一张开始。</p>
+        <p className="developer-page-desc" id="vision-preset-cycle-hint">两组都有照片时，自动作业按 NG、OK 交替判定。清空循环后，下一次自动判定从 NG 开始，两组都从第一张取图。</p>
         <p role="status">{pending || feedback}</p>
       </Panel>
       <div className="vision-preset-grid">

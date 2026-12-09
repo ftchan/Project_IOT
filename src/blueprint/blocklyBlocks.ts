@@ -86,6 +86,12 @@ const INDUSTRIAL_CATEGORIES = {
   robot_io_category: { colour: "#354b57" },
 };
 
+const WORKCELL_BLOCK_FONT = {
+  family: "'Saira', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif",
+  weight: "600",
+  size: 16,
+};
+
 export const WORKCELL_THEME = Blockly.Theme.defineTheme("workcell-endfield-light", {
   name: "workcell-endfield-light",
   base: Blockly.Themes.Zelos,
@@ -103,11 +109,7 @@ export const WORKCELL_THEME = Blockly.Theme.defineTheme("workcell-endfield-light
     insertionMarkerColour: "#161616",
     insertionMarkerOpacity: 0.35,
   },
-  fontStyle: {
-    family: "'Saira', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif",
-    weight: "600",
-    size: 13,
-  },
+  fontStyle: WORKCELL_BLOCK_FONT,
   startHats: true,
 });
 
@@ -128,11 +130,7 @@ export const WORKCELL_DARK_THEME = Blockly.Theme.defineTheme("workcell-endfield-
     insertionMarkerColour: "#fffa00",
     insertionMarkerOpacity: 0.55,
   },
-  fontStyle: {
-    family: "'Saira', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif",
-    weight: "600",
-    size: 13,
-  },
+  fontStyle: WORKCELL_BLOCK_FONT,
   startHats: true,
 });
 

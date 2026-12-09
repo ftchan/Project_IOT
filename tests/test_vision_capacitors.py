@@ -134,6 +134,32 @@ class CapacitorVisionTests(unittest.TestCase):
                 self.assertEqual(preset_photo(db, "ok", "retained-id").image, self.data)
                 self.assertEqual([photo["id"] for photo in describe_presets(db)["galleries"]["ok"]], ["retained-id"])
 
+    def test_legacy_photo_cursor_migration_keeps_each_mode_at_the_previous_position(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "vision.sqlite3"
+            with open_db(path) as db:
+                db.execute("""
+                    CREATE TABLE inspection_preset_photo_cursor (
+                        scope TEXT NOT NULL CHECK (scope IN ('live', 'simulation')),
+                        verdict TEXT NOT NULL CHECK (verdict IN ('ok', 'ng')),
+                        last_revision TEXT NOT NULL,
+                        PRIMARY KEY (scope, verdict)
+                    )
+                """)
+                db.executemany("INSERT INTO inspection_preset_photo_cursor VALUES (?, ?, ?)", [
+                    ("live", "ok", "ok-photo"), ("live", "ng", "ng-photo"), ("simulation", "ng", "sim-photo"),
+                ])
+
+            initialize(path)
+            with open_db(path) as db:
+                self.assertEqual([tuple(row) for row in db.execute("""
+                    SELECT scope, verdict, last_revision FROM inspection_preset_photo_cursor ORDER BY scope, verdict
+                """)], [
+                    ("automatic", "ng", "ng-photo"), ("automatic", "ok", "ok-photo"),
+                    ("manual", "ng", "ng-photo"), ("manual", "ok", "ok-photo"),
+                    ("simulation", "ng", "sim-photo"),
+                ])
+
     def test_reference_and_transformed_capture_follow_the_board(self):
         matrix = cv2.getRotationMatrix2D((960, 540), 4, .90)
         matrix[:, 2] += (37, -18)

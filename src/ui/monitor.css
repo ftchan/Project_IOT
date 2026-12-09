@@ -39,6 +39,14 @@
   min-height: 0;
   gap: 0;
 }
+.monitor-tabs[data-slot="tabs-list"] {
+  height: auto;
+}
+.monitor-tabs [role="tab"] {
+  padding-block: 0.3rem;
+  line-height: 1.2;
+  white-space: normal;
+}
 .monitor-tabs[data-io-debug="true"] [role="tab"] {
   min-width: 0;
   padding-inline: 3px;

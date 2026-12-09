@@ -46,10 +46,10 @@ test("the monitor rail can be dragged past the old cap and restores its saved wi
 
   try {
     await render("initial");
-    assert.equal(width(), 432);
+    assert.equal(width(), 480);
     assert.equal(Number(handle().getAttribute("aria-valuemax")), 1152);
     handle().setPointerCapture = () => {};
-    await drag("pointerdown", 988);
+    await drag("pointerdown", 940);
     await drag("pointermove", 420);
     assert.equal(width(), 1000);
     assert.equal(rail().style.getPropertyValue("--monitor-width"), "1000px");

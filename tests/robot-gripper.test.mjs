@@ -237,6 +237,94 @@ test("each live PCB waits at the infeed sensor before the robot and UV handoffs"
   gantry.dispose();
 });
 
+test("manual clamp follows the ABB signal and the next board follows the photoeye with fixed group output", () => {
+  for (const [goShuchu, productionActive] of [[0, false], [6, true]]) {
+    const parent = new Object3D();
+    const group = new Object3D();
+    parent.add(group);
+    const robotRoot = new Object3D();
+    robotRoot.name = "robot";
+    const robot = new Robot(robotRoot, {});
+    const pcb = { group, instance: { rotation: [0, 0, 0, 1], scale: [1, 1, 1], visible: true } };
+    const pickup = new Vector3(.3, .1, 0);
+    const release = new Vector3(.5, .2, .2);
+    const away = new Vector3(.9, .6, .5);
+    const uvDwell = new Vector3(.5, .1, 0);
+    const runtime = Object.assign(Object.create(Runtime.prototype), {
+      handlers: { readWorkcell: () => ({ liveCycleId: "manual-cycle" }) },
+      monitorWorkcell: { liveMode: "manual" },
+      device: kind => kind === "robot" ? { action: robot } : kind === "pcb" ? pcb : undefined,
+      workpieceMotion: { pickup, uvDwell }, ioActions: new Map(), ioTickAt: 0,
+      position: new Vector3(), boardDirection: new Vector3(),
+      boardRotation: new Quaternion(), parentRotation: new Quaternion(),
+      invalidate() {}, editorPoseChanged() {},
+    });
+    group.position.copy(pickup);
+    const abb = { joints: home, goShuchu };
+    let time = 0;
+    function sample(point, clampLevel, uvPlacement = 0, infeedLevel = 1) {
+      robot.tcp.position.copy(point);
+      robot.tcp.position.z -= processModel.robotGripOffset;
+      abb.io = clampLevel === undefined ? {} : { DO10_4: clampLevel };
+      runtime.applyMonitorIo(time += 50, null, abb, false, productionActive, [],
+        { "I0.0": 1, ...(infeedLevel === null ? {} : { "I2.2": infeedLevel }), "I3.6": uvPlacement });
+    }
+    const at = point => assert.ok(group.position.distanceTo(point) < 1e-6,
+      `${goShuchu}: ${group.position.toArray()} should match ${point.toArray()}`);
+
+    sample(away, 0);
+    at(pickup);
+    sample(pickup, 1);
+    sample(pickup, 0);
+    assert.equal(runtime.livePart.carrier, "robot");
+    sample(release, undefined);
+    at(release);
+    assert.equal(runtime.livePart.carrier, "robot");
+    sample(release, 1);
+    assert.equal(runtime.livePart.carrier, "released");
+    sample(away, 0);
+    at(release);
+    assert.equal(runtime.livePart.carrier, "released");
+
+    sample(release, 1);
+    sample(release, 0);
+    assert.equal(runtime.livePart.carrier, "robot");
+    sample(uvDwell, 0, 1);
+    assert.equal(runtime.livePart.carrier, "robot");
+    sample(uvDwell, 1, 1);
+    assert.equal(runtime.livePart.carrier, "uv");
+    at(uvDwell);
+
+    // A held high reading or a missing reading does not announce another board.
+    sample(away, 1, 1, null);
+    sample(away, 1, 1);
+    at(uvDwell);
+
+    sample(away, 1, 1, 0);
+    sample(away, 1, 1, 1);
+    assert.equal(runtime.livePart.carrier, "belt");
+    assert.equal(group.visible, true);
+    at(pickup);
+    sample(pickup, 0, 1);
+    assert.equal(runtime.livePart.carrier, "robot");
+    sample(release, 1, 1);
+    assert.equal(runtime.livePart.carrier, "released");
+    at(release);
+
+    sample(release, 0, 1);
+    sample(away, 0, 1, 0);
+    sample(away, 0, 1, 1);
+    assert.equal(runtime.livePart.carrier, "robot");
+    at(away);
+    sample(away, 1, 1);
+    assert.equal(runtime.livePart.carrier, "released");
+    sample(away, 1, 1);
+    assert.equal(runtime.livePart.carrier, "belt");
+    at(pickup);
+    robot.dispose();
+  }
+});
+
 test("both running belts reverse their texture travel without restarting or bypassing the arrival sensors", () => {
   let direction = "forward";
   const beltModel = () => Object.assign(Object.create(Conveyor.prototype), {

@@ -5,7 +5,7 @@ import { ASSETS, DEFAULT_BUNDLE, DEFAULT_WORK_PLAN, newInstance, validateDocumen
 import type { Runtime, Tool, Transform } from "./scene/Runtime";
 import { controlBlueprintRun } from "./sim/ioDebug";
 import { useTelemetry } from "./sim/useTelemetry";
-import { robotStateLabel } from "./sim/workcellIo";
+import { robotStateSpeech } from "./sim/workcellIo";
 import { deleteCycle, getCycles, getTracePoints, usePlayer } from "./sim/usePlayer";
 import { currentReplayStage, replayStages } from "./sim/replayStages";
 import { clamp, PLC_START_SIGNAL, STEPS, type CycleSummary, type Frame, type OperationAnnouncement, type QualityAnnouncement, type TracePoint, type Vec3 } from "./sim/types";
@@ -142,9 +142,9 @@ export function App() {
   useEffect(() => {
     const previous = lastSimulatedState.current;
     lastSimulatedState.current = simulatedRobotState;
-    if (simulatedRobotState === undefined || simulatedRobotState === 7 || simulatedRobotState === previous) return;
-    announceLocal({ id: crypto.randomUUID(), text: `${robotStateLabel(simulatedRobotState)}。`,
-      observedAtMs: Date.now(), kind: "stage" });
+    const text = robotStateSpeech(simulatedRobotState);
+    if (!text || simulatedRobotState === previous) return;
+    announceLocal({ id: crypto.randomUUID(), text, observedAtMs: Date.now(), kind: "stage" });
   }, [announceLocal, simulatedRobotState]);
   const openIoDebug = route === "monitor" && query.get("panel") === "io-debug";
   const telemetry = useSyncExternalStore(usesFrameUi ? subscribe : ignoreUpdates, usesFrameUi ? getSnapshot : noSnapshot);
