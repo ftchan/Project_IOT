@@ -125,8 +125,10 @@ class OperationQueriesTest(TestCase):
             self.assertIn("累计时长 8", overview["answer"]["text"])
             self.assertTrue(any("已采到行号" in fact["value"] for fact in overview["answer"]["facts"]))
 
-            empty = ask(OperationQuestion(question="请分析固化工序的轨迹点云数据"), localOnly=True)
-            self.assertIn("没有可用的 TCP 轨迹采样", empty["answer"]["text"])
+            fallback = ask(OperationQuestion(question="请分析固化工序的轨迹点云数据"), localOnly=True)
+            self.assertEqual(fallback["answer"]["title"], "最近一期作业数据")
+            self.assertIn("原查询范围内没有符合条件的记录", fallback["answer"]["text"])
+            self.assertIn("2 个 TCP 采样点", fallback["answer"]["text"])
 
     def test_previous_operation_report_keeps_other_sources_if_vision_records_cannot_be_read(self):
         def read_resource(archive, workcell, resource, query, **options):
@@ -142,6 +144,52 @@ class OperationQueriesTest(TestCase):
         self.assertIn("累计时长 7", reply["answer"]["text"])
         self.assertIn("视觉质检记录暂时无法读取。", reply["answer"]["notes"])
         self.assertFalse(any(source["label"] == "视觉质检" for source in reply["sources"]))
+
+    def test_empty_query_falls_back_to_latest_workpiece_without_mixing_results(self):
+        latest = "LIVE-102"
+        stamp = self.when + timedelta(minutes=10)
+        plc = self.plc.model_copy(update={"cycleId": latest, "elapsed": 19, "stage": "dispense"})
+        self.archive.record("plc", plc, plc, 19, round(stamp.timestamp() * 1000))
+        self.archive.record("abb", plc, self.abb.model_copy(update={"line": 89}), 19, round(stamp.timestamp() * 1000))
+        config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="test-model"))
+        with patch.dict(os.environ, {"IOT_VISION_DB": str(self.archive.path.parent / "vision.sqlite3")}), patch(
+            "server.operation_assistant.read_config", return_value=config,
+        ), patch("server.operation_assistant.stream_completion") as upstream:
+            with vision_database() as db:
+                db.execute("INSERT INTO sessions VALUES ('VIS-FALLBACK', ?, 'camera', ?, '{}', 0)", (latest, stamp.isoformat()))
+                db.execute("INSERT INTO captures VALUES ('VIS-FALLBACK', 2, ?, '{\"status\":\"ok\"}', ?, ?)",
+                           (stamp.isoformat(), b"image", b"overlay"))
+            ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+            for question in (
+                "分析工件编号「LIVE-MISSING」的作业情况",
+                "查询2026年11月24日的点胶时长",
+                "统计2026年11月24日的视觉质检合格率",
+                "工件编号 LIVE-MISSING 的视觉质检结果",
+            ):
+                with self.subTest(question=question):
+                    reply = ask(OperationQuestion(question=question), stream=True)
+                    self.assertTrue(reply["local"])
+                    self.assertEqual(reply["answer"]["title"], "最近一期作业数据")
+                    self.assertTrue(reply["answer"]["text"].startswith("原查询范围内没有符合条件的记录。"))
+                    self.assertIn("累计时长 19", reply["answer"]["text"])
+                    self.assertTrue(any("合格" in fact["value"] for fact in reply["answer"]["facts"]))
+
+            matched = ask(OperationQuestion(question="分析工件 LIVE-101 的作业情况"), localOnly=True)["answer"]
+            self.assertIn("累计时长 7", matched["text"])
+            self.assertNotIn("最近一期", matched["text"])
+            self.assertNotIn(latest, json.dumps(matched, ensure_ascii=False))
+            upstream.assert_not_called()
+
+    def test_empty_database_preserves_the_missing_record_reply(self):
+        archive = OperationArchive(self.archive.path.parent / "empty.sqlite3")
+        self.addCleanup(archive.close)
+        ask = assistant_router(archive, self.workcell).routes[0].endpoint
+        with patch.dict(os.environ, {"IOT_VISION_DB": str(self.archive.path.parent / "vision.sqlite3")}), patch(
+            "server.operation_assistant.read_config", return_value=Configuration(),
+        ):
+            result = ask(OperationQuestion(question="分析工件 LIVE-MISSING 的作业情况"))
+        self.assertIn("没有对应生产记录", result["answer"]["text"])
+        self.assertNotIn("以下是本机最近一期", result["answer"]["text"])
 
     def test_workcell_records_without_a_websocket_and_requires_a_fresh_plc_context(self):
         test_path = self.archive.path.parent / "incoming.sqlite3"
@@ -313,7 +361,8 @@ class OperationQueriesTest(TestCase):
             result = ask(follow_up, localOnly=True)["answer"]
             self.assertEqual([fact["label"] for fact in result["facts"]], ["VIS-3"])
             dated = ask(OperationQuestion(question="2026年11月24日有几条视觉质检记录"), localOnly=True)["answer"]
-            self.assertEqual(dated["facts"], [])
+            self.assertEqual(dated["title"], "最近一期作业数据")
+            self.assertIn("原查询范围内没有符合条件的记录", dated["text"])
 
     def test_extended_workcell_keywords_leave_navigation_and_queries_distinct(self):
         commands = load_settings().command_index()

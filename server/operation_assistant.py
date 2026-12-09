@@ -707,7 +707,9 @@ def local_record_answer(data, sources, query, *, omit_ids=False, analysis_error=
             if item["resource"] == "trajectory":
                 value = "TCP（mm） " + " / ".join(f"{n * 1000:.1f}" for n in latest["tcpM"])
             elif item["resource"] == "robot":
-                value = "J1–J6（°） " + " / ".join(f"{n:g}" for n in latest["joints"])
+                joints = latest.get("joints")
+                value = ("J1–J6（°） " + " / ".join(f"{n:g}" for n in joints)
+                         if joints else "这条记录没有六轴角度。")
             else:
                 points = list(latest["io"].items())
                 value = "、".join(f"{bit}={'未上报' if level is None else int(level)}" for bit, level in points[:8])
@@ -738,6 +740,71 @@ def local_record_answer(data, sources, query, *, omit_ids=False, analysis_error=
     title = "本机轨迹分析" if analyze_trajectory else "本机生产记录"
     return {"answer": {"title": title, "text": text[:500].rstrip(), "facts": facts, "notes": notes[:6]},
             "sources": sources, "voice": None, "local": True}
+
+
+def read_assistant_data(archive, workcell, resources, query, question, *, intents=(), explicit_filters=()):
+    explicit_stage = mentioned_stages(question) or "stage" in explicit_filters
+    data = []
+    for resource in resources:
+        scope = query
+        if resource == "quality" and (query.startElapsed is not None or query.endElapsed is not None):
+            # Vision captures have no PLC elapsed-time coordinate to match this request.
+            data.append({"resource": resource, "filters": query.model_dump(mode="json", exclude_none=True),
+                         "truncated": False, "rows": [], "unavailable": "质检未记录 PLC 累计时刻。"})
+            continue
+        if resource != "plc" and query.address:
+            scope = scope.model_copy(update={"address": None})
+        inspect_by_workpiece = "stage" not in explicit_filters and ("quality" in intents or "integration" in intents)
+        if resource == "quality" and scope.stage and (not explicit_stage or inspect_by_workpiece):
+            scope = scope.model_copy(update={"stage": []})
+        if "limit" not in explicit_filters:
+            if resource == "trajectory":
+                scope = scope.model_copy(update={"limit": 500})
+            elif resource == "quality" and resources == ["quality"] and (
+                LATEST_INSPECTION.search(question) or
+                ((recent := RECENT_INSPECTIONS.search(question)) and clock_number(recent[1]) == 1)
+            ):
+                scope = scope.model_copy(update={"limit": 1})
+            elif resource == "quality" and ("quality" in intents or "integration" in intents):
+                scope = scope.model_copy(update={"limit": 100})
+        try:
+            item = read_operation(archive, workcell, resource, scope, full_trajectory="limit" not in explicit_filters)
+            if resource == "status" and scope.cycleId:
+                item["rows"] = [row for row in item["rows"] if row["cycleId"] == scope.cycleId]
+            if resource == "trajectory":
+                item["localTrajectorySummary"] = trajectory_summary(item["rows"])
+            elif resource == "quality" and ("quality" in intents or "integration" in intents):
+                item["localQualitySummary"] = quality_summary(item["rows"])
+        except (DatabaseError, KeyError, TypeError, ValueError, OverflowError):
+            logging.getLogger(__name__).warning("Could not read operation resource %s", resource, exc_info=True)
+            item = {"resource": resource, "filters": scope.model_dump(mode="json", exclude_none=True),
+                    "truncated": False, "rows": [], "unavailable": f"{RESOURCES[resource][0]}记录暂时无法读取。"}
+        data.append(item)
+    sources = [source_summary(item) for item in data if not item.get("unavailable")]
+    return data, sources
+
+
+def latest_workpiece_answer(archive, workcell, requested, *, omit_ids, analyze_trajectory=False, address=None):
+    try:
+        latest = archive.latest_cycle()
+    except DatabaseError:
+        logging.getLogger(__name__).warning("Could not find latest archived workpiece", exc_info=True)
+        return None
+    if not latest:
+        return None
+
+    # Switch the whole report to one recorded workpiece. Do not combine its rows with the original scope.
+    resources = [resource for resource in requested if resource != "status"]
+    resources = list(dict.fromkeys([*resources, "duration", "quality", "program"]))
+    query = OperationQuery(cycleId=latest, address=address, limit=16)
+    data, sources = read_assistant_data(archive, workcell, resources, query, "")
+    if not any(item["rows"] for item in data):
+        return None
+    result = local_record_answer(data, sources, query, omit_ids=omit_ids, analyze_trajectory=analyze_trajectory)
+    answer = result["answer"]
+    answer["title"] = "最近一期作业数据"
+    answer["text"] = "原查询范围内没有符合条件的记录。以下是本机最近一期作业的数据。\n" + answer["text"]
+    return result
 
 
 def resolve_recency_cycle(archive, question, context_cycle_id=None):
@@ -809,11 +876,13 @@ def assistant_router(archive, workcell):
         )):
             if "stage" not in explicit_filters:
                 query = query.model_copy(update={"stage": []})
-            return quality_review_answer(
+            result = quality_review_answer(
                 query, review.mode, review.recent, () if "cycleId" in explicit_filters else review.identifiers,
                 explicit_limit="limit" in explicit_filters, verdict=review.verdict, filter_before_limit=review.filter_before_limit,
             )
-        explicit_stage = mentioned_stages(normalized_question) or "stage" in explicit_filters
+            if query.startElapsed is None and query.endElapsed is None and not any(source["rowCount"] for source in result["sources"]):
+                return latest_workpiece_answer(archive, workcell, resources, omit_ids=ai_enabled) or result
+            return result
         if resources != ["quality"] and not (query.start or query.end or query.cycleId) and (
             "integration" in intents or ANY_RECENCY_REF.search(normalized_question) or WORKPIECE_OVERVIEW.search(normalized_question)
         ):
@@ -823,44 +892,16 @@ def assistant_router(archive, workcell):
                 raise HTTPException(503, "本机作业记录暂时无法读取，请稍后重试。") from error
             if resolved:
                 query = query.model_copy(update={"cycleId": resolved})
-        data = []
-        for resource in resources:
-            scope = query
-            if resource == "quality" and (query.startElapsed is not None or query.endElapsed is not None):
-                # Vision captures have no PLC elapsed-time coordinate to match this request.
-                data.append({"resource": resource, "filters": query.model_dump(mode="json", exclude_none=True),
-                             "truncated": False, "rows": [], "unavailable": "质检未记录 PLC 累计时刻。"})
-                continue
-            if resource != "plc" and query.address:
-                scope = scope.model_copy(update={"address": None})
-            inspect_by_workpiece = "stage" not in explicit_filters and ("quality" in intents or "integration" in intents)
-            if resource == "quality" and scope.stage and (not explicit_stage or inspect_by_workpiece):
-                scope = scope.model_copy(update={"stage": []})
-            if "limit" not in explicit_filters:
-                if resource == "trajectory":
-                    scope = scope.model_copy(update={"limit": 500})
-                elif resource == "quality" and resources == ["quality"] and (
-                    LATEST_INSPECTION.search(normalized_question) or
-                    ((recent := RECENT_INSPECTIONS.search(normalized_question)) and clock_number(recent[1]) == 1)
-                ):
-                    scope = scope.model_copy(update={"limit": 1})
-                elif resource == "quality" and ("quality" in intents or "integration" in intents):
-                    scope = scope.model_copy(update={"limit": 100})
-            try:
-                item = read_operation(archive, workcell, resource, scope, full_trajectory="limit" not in explicit_filters)
-                if resource == "status" and scope.cycleId:
-                    item["rows"] = [row for row in item["rows"] if row["cycleId"] == scope.cycleId]
-                if resource == "trajectory":
-                    item["localTrajectorySummary"] = trajectory_summary(item["rows"])
-                elif resource == "quality" and ("quality" in intents or "integration" in intents):
-                    item["localQualitySummary"] = quality_summary(item["rows"])
-            except (DatabaseError, KeyError, TypeError, ValueError, OverflowError):
-                logging.getLogger(__name__).warning("Could not read operation resource %s", resource, exc_info=True)
-                item = {"resource": resource, "filters": scope.model_dump(mode="json", exclude_none=True),
-                        "truncated": False, "rows": [], "unavailable": f"{RESOURCES[resource][0]}记录暂时无法读取。"}
-            data.append(item)
-        sources = [source_summary(item) for item in data if not item.get("unavailable")]
+        data, sources = read_assistant_data(
+            archive, workcell, resources, query, normalized_question, intents=intents, explicit_filters=explicit_filters,
+        )
         analyze_trajectory = resources == ["trajectory"] and bool(re.search(r"分析|解读|评估", normalized_question))
+        records = [item for item in data if item["resource"] != "status"] or (data if query.cycleId else [])
+        if records and not any(item["rows"] or item.get("unavailable") for item in records):
+            fallback = latest_workpiece_answer(archive, workcell, resources, omit_ids=ai_enabled,
+                                               analyze_trajectory=analyze_trajectory, address=query.address)
+            if fallback:
+                return fallback
 
         def local_answer(error=None):
             return local_record_answer(data, sources, query, omit_ids=ai_enabled, analysis_error=error,
