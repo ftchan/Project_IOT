@@ -895,6 +895,10 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
       }
       const { engine, autoPlay } = settings;
       const legacyPlayback = autoPlay === null;
+      if (matched.declined) {
+        complete({ text: "好的。" }, { play: autoPlay === true || (legacyPlayback && (source === "voice" || readback)) });
+        return;
+      }
       const playAI = autoPlay === true || commandId === "speak_analysis" || (legacyPlayback && autoSpeakEnabled.current);
       const onDelta = engine === "system" ? (delta: string) => {
         if (signal.aborted) return;

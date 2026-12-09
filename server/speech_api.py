@@ -247,7 +247,7 @@ async def speech_events(socket: WebSocket):
             events.put_nowait(event)
 
     def emit(event):
-        if event and event["type"] == "transcript" and event["isFinal"]:
+        if event and event["type"] == "transcript" and event["isFinal"] and not event.get("declined"):
             try:
                 rule = resolve_rule(event["text"])
             except HTTPException:

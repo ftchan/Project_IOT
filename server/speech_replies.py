@@ -19,7 +19,7 @@ from pypinyin import Style, lazy_pinyin
 from .assistant_reply_format import FORMAT_INSTRUCTION, format_assistant_reply
 from .local_access import require_local
 from .reply_audio import ReplyAudio
-from .speech import command_text, load_settings, spoken_command
+from .speech import command_text, declines_action, load_settings, spoken_command
 from .speech_correction import correct_speech_text
 from .speech_models import KOKORO
 from .speech_reply_config import (
@@ -159,11 +159,16 @@ def rule_match(rule):
 
 @router.post("/match")
 def match_text(body: MessageRequest):
+    corrected = correct_speech_text(body.text)
+    if declines_action(corrected):
+        result = {"commandId": None, "replyRule": None, "declined": True}
+        if corrected != body.text:
+            result["correctedText"] = corrected
+        return result
     try:
         commands = load_settings().command_index()
     except (OSError, ValueError) as error:
         raise HTTPException(503, "无法读取产线指令配置。") from error
-    corrected = correct_speech_text(body.text)
     rule = resolve_rule(corrected)
     result = {
         "commandId": spoken_command(commands, corrected),

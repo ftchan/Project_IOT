@@ -5,6 +5,7 @@ export type ReplyMode = "fixed" | "ai";
 export type RuleMatch = { id: string; revision: string; mode: ReplyMode };
 export type SpeechMatch = {
   commandId?: string | null;
+  declined?: boolean;
   replyRule?: RuleMatch | null;
   correctedText?: string;
   rawText?: string;

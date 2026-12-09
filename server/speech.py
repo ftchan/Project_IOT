@@ -28,6 +28,7 @@ _QUESTION_RE = re.compile(r"(?:[？?]|吗$|么$|能不能|可不可以|可以吗
 _POLITE_PREFIX_RE = re.compile(r"^(?:请|麻烦|帮我|给我|帮忙|我想|我要|现在|立刻|马上|顺便|先|再|去|把)+")
 _POLITE_SUFFIX_RE = re.compile(r"(?:一下|一下子|看看|吧|呀|啊|呢|呗|了|页面|界面|面板|窗口|模块|页签|视图|功能)+$")
 _ACTION_PREFIX_RE = re.compile(r"^(?:打开|大开|打楷|开启|切到|切换到|切回|切回到|转到|跳转到|进入|去到|前往|回到|返回|查看|看看|看下|看一下|显示|展示|展开|收起|隐藏|关闭|关掉|启动|运行|开始|暂停|停止|重置|复位|恢复|聚焦|定位|切换|换到|换成|改成|设为)")
+_DECLINE_PREFIX_RE = re.compile(r"^(?:不要|别|不用|不必|无需|不想|禁止|不)")
 _BARE_INCOMPLETE_RE = re.compile(
     r"^(?:请|请问|帮我|请帮我|麻烦|麻烦你|给我|我想|我要|能不能|可以|那个|就是|然后|还有|再)*"
     r"(?:打开|大开|开启|切换|切换到|切到|切回|进入|回到|返回|查看|看看|看下|看一下|查一下|查查|查询|"
@@ -88,6 +89,7 @@ _FUZZY_KEYWORDS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("show_production", ("产品监控", "生产监控", "工序监控", "六轴状态", "六轴角度"), ()),
     ("show_inspection", ("视觉质检", "胶路质检", "视觉检测", "质检面板"), ()),
     ("show_program_monitor", ("程序监控", "RAPID程序", "机器人程序"), ()),
+    ("show_hmi", ("HMI监控", "HMI面板", "人机界面"), ()),
     ("show_io_debug", ("IO调试", "点位调试"), ()),
     ("focus_robot", ("聚焦机器人", "查看机器人", "定位机器人", "聚焦机械臂", "查看机械臂", "靠近机器人", "看机器人", "看机械臂"), ()),
     ("reset_view", ("复位视角", "重置视角", "恢复视角", "默认视角", "视角复位", "恢复默认视角"), ()),
@@ -249,6 +251,14 @@ def is_incomplete_utterance(text: str) -> bool:
     return False
 
 
+def declines_action(text):
+    stripped = _POLITE_PREFIX_RE.sub("", _normalize_for_fuzzy(text))
+    prefix = _DECLINE_PREFIX_RE.match(stripped)
+    if not prefix or _QUESTION_RE.search(stripped):
+        return False
+    return bool(_ACTION_PREFIX_RE.match(_POLITE_PREFIX_RE.sub("", stripped[prefix.end():])))
+
+
 def spoken_command(commands, transcript):
     raw = unicodedata.normalize("NFKC", correct_speech_text(transcript)).strip()
     if not raw:
@@ -258,7 +268,7 @@ def spoken_command(commands, transcript):
     compact = command_text(raw)
     if not compact:
         return None
-    if _NEGATION_RE.search(compact):
+    if _NEGATION_RE.search(compact) or declines_action(raw):
         return None
     if compact in commands:
         return commands[compact]
@@ -592,8 +602,11 @@ class Recognition:
         raw_text = text
         text = correct_speech_text(raw_text)
         self.publish("state", state="finalizing", reason="endpoint")
-        command_id = spoken_command(self.engines.commands, text)
+        declined = declines_action(text)
+        command_id = None if declined else spoken_command(self.engines.commands, text)
         extra = {"rawText": raw_text} if text != raw_text else {}
+        if declined:
+            extra["declined"] = True
         self.publish("transcript", text=text, isFinal=True, commandId=command_id, **extra)
         if command_id is not None:
             self.publish("command", text=text, commandId=command_id)

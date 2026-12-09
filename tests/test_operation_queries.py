@@ -66,6 +66,43 @@ class OperationQueriesTest(TestCase):
         self.assertEqual(self.query("robot", limit=1)["rows"][0]["joints"], [1, 2, 3, 4, 5, 6])
         self.assertEqual(self.query("program", cycleId="LIVE-NOTFOUND")["rows"], [])
 
+    def test_named_axis_load_uses_current_controller_value_or_the_measured_history(self):
+        ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+        question = OperationQuestion(question="现在 J2 的负载是多少？")
+        config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="test-model"))
+        plc = self.plc.model_copy(update={"stage": "dispense", "elapsed": 9})
+        robot = self.abb.model_copy(update={"loads": [10, 42, 12, 13, 14, 15]})
+        stamp = round(self.when.timestamp() * 1000)
+        self.archive.record("abb", plc, robot, 9, stamp + 9000)
+        self.archive.record("abb", plc, self.abb, 10, stamp + 10000)
+        with patch("server.operation_assistant.read_config", return_value=config), patch(
+            "server.operation_assistant.stream_completion",
+        ) as ai, patch("server.operation.time.monotonic", return_value=100) as clock:
+            live_robot = robot.model_copy(update={"loads": [10, 18.5, 12, 13, 14, 15]})
+            self.workcell.observe("abb", live_robot)
+            self.assertEqual(ask(question, stream=True)["answer"]["text"], "J2 当前负载为 18.5%。")
+            scoped = ask(OperationQuestion(question="工件 LIVE-101 的第二轴负载"), localOnly=True)
+            self.assertIn("最近一次记录的负载为 42%", scoped["answer"]["text"])
+            self.assertIn("采样时间", scoped["answer"]["text"])
+            clock.return_value = 200
+            for phrase in (question.question, "现在 J二 的负载是多少？"):
+                historical = ask(OperationQuestion(question=phrase), stream=True)
+                self.assertEqual(historical["answer"]["facts"], [{"label": "J2 负载", "value": "42%"}])
+                self.assertIn("最近一次记录", historical["answer"]["text"])
+            self.assertIn("没有 J2 负载记录", ask(OperationQuestion(question="查询进料工序 J2 的负载"),
+                                                         localOnly=True)["answer"]["text"])
+            ai.assert_not_called()
+
+    def test_declined_navigation_skips_operation_queries_and_ai(self):
+        ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+        with patch("server.operation_assistant.read_config") as config, patch(
+            "server.operation_assistant.read_operation",
+        ) as query:
+            result = ask(OperationQuestion(question="不要打开视觉质检"), stream=True)
+        self.assertEqual(result, {"answer": {"text": "好的。"}, "sources": [], "voice": None})
+        config.assert_not_called()
+        query.assert_not_called()
+
     def test_short_operation_data_query_uses_local_records_with_ai_enabled(self):
         config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="test-model"))
         with patch.dict(os.environ, {"IOT_VISION_DB": str(self.archive.path.parent / "vision.sqlite3")}), patch(

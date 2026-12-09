@@ -306,6 +306,11 @@ _DEFAULT_CORRECTIONS: dict[str, str] = {
     "皮西比": "PCB",
     "批西比": "PCB",
     "瑞皮德": "RAPID",
+    "谁二的负载": "J2的负载",
+    "谁二负载": "J2负载",
+    "谁二的负债": "J2的负载",
+    "谁二负债": "J2负载",
+    "只为二的负载": "J2的负载",
 }
 
 # Canonical multi-character domain terms for phonetic (pinyin) sliding-window correction.
@@ -397,7 +402,7 @@ _CANONICAL_TERMS: tuple[str, ...] = (
 
 # Spaced English acronym fixes produced by ASR (e.g. "T C P 轨迹" -> "TCP轨迹")
 _ACRONYM_SPACED_RE = re.compile(
-    r"(?<![A-Za-z0-9])(T\s+C\s+P|P\s+L\s+C|A\s+B\s+B|P\s+C\s+B|U\s+S\s+B|U\s+V|I\s*/\s*O)(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9])(T\s+C\s+P|P\s+L\s+C|A\s+B\s+B|P\s+C\s+B|U\s+S\s+B|H\s+M\s+I|U\s+V|I\s*/\s*O)(?![A-Za-z0-9])",
     re.I,
 )
 _HAN_RUN_RE = re.compile(r"[\u4e00-\u9fff]{3,}")

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 import json
 import logging
+from math import isfinite
 import re
 from sqlite3 import Error as DatabaseError
 from typing import Annotated
@@ -25,6 +26,7 @@ from .operation_analysis import (
 from .operation_queries import BASE, RESOURCES, OperationQuery, Resource, Stage, read_operation, source_summary
 from .operation_quality_review import metric_text, quality_review_answer
 from .reply_audio import ReplyAudio
+from .speech import declines_action
 from .speech_correction import correct_speech_text
 from .speech_replies import (
     JOB_ID_INSTRUCTION, ai_prompt, checked_rule, check_rule_match, find_rule, read_config, reply_event, request_completion,
@@ -46,6 +48,7 @@ CYCLE_ID = re.compile(
     r"作业\s*[:：#]?\s*([A-Za-z][A-Za-z0-9_.-]*-[A-Za-z0-9_.-]+)", re.I,
 )
 IO_ADDRESS = re.compile(r"(?<![A-Za-z0-9_])[IQMV]\d{1,5}\.[0-7](?![A-Za-z0-9_])", re.I)
+ROBOT_AXIS = re.compile(r"(?<![A-Za-z0-9])J\s*([1-6一二两三四五六])(?![A-Za-z0-9])|([1-6一二两三四五六])\s*轴", re.I)
 FOLLOW_UP = re.compile(r"^(?:那|同一|上一|刚才|该工序|这个工件|换成|再看看|其中|这(?:几|两|三)[次条期]|哪(?:一)?[期次条轮个块])")
 FOLLOW_UP_SCOPE = re.compile(r"(?:工序|工件|累计|时长|结果|状态|数据|记录|轨迹|报告|原因|今天|昨天|前天|最近|\d+[秒分小时])")
 LATEST_INSPECTION = re.compile(r"上一次|上一期|上次|前一次|前一期|刚才(?:那次|的)|刚(?:做完|完成|拍完)的|最新的|最后(?:那次|一张)")
@@ -59,7 +62,7 @@ WORKCELL_TERMS = re.compile(
     r"产线|生产|工件|作业|工序|设备|后端通[信讯]|传送带|进料|上料|点胶|涂胶|施胶|红胶|胶路|良率|"
     + QUALITY_SUBJECT.pattern + r"|"
     r"龙门|滑台|固化|六轴|关节|夹爪|机械臂|机器人|红外|点位|位地址|轨迹|点云|节拍|"
-    r"(?<![A-Za-z0-9])(?:j\s*[1-6]|plc|abb|rapid|tcp|uv|i/o|infeed|dispense|gantry)(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9])(?:plc|abb|rapid|tcp|uv|i/o|infeed|dispense|gantry)(?![A-Za-z0-9])|" + ROBOT_AXIS.pattern,
     re.I,
 )
 GENERAL_QUESTION = re.compile(
@@ -101,7 +104,7 @@ RESOURCE_TERMS = {
     "trajectory": r"轨迹|点云|路径|坐标|采样|\btcp\b|trajectory",
     "duration": r"时长|耗时|用时|多久|多少秒|多少时间|多长时间|花了多长|节拍|累计|结束时间|开始时间|duration",
     "program": r"程序|行号|第几行|语句|指令行|代码|\brapid\b|program",
-    "robot": r"机械臂|六轴|关节|角度|负载|力矩|开度|夹爪|[一二三四五六1-6]轴|(?<![A-Za-z0-9])j\s*[1-6](?![A-Za-z0-9])",
+    "robot": r"机械臂|六轴|关节|角度|负载|负荷|力矩|开度|夹爪|" + ROBOT_AXIS.pattern,
     "plc": r"(?<![A-Za-z0-9_])(?:plc|i/o)(?![A-Za-z0-9_])|点位|位地址|红外|" + IO_ADDRESS.pattern,
     "quality": QUALITY_SUBJECT.pattern + r"|良率|检验|判定|红胶|胶路|合格|图像|照片|缺陷",
     "status": r"状态|设备|在线|离线|连接|掉线|联机|调试|status",
@@ -645,7 +648,36 @@ def local_trajectory_report(item, labels):
     return lines, facts
 
 
-def local_record_answer(data, sources, query, *, omit_ids=False, analysis_error=None, analyze_trajectory=False):
+def requested_load_axis(question):
+    if not re.search(r"负载|负荷", question) or re.search(r"角度|力矩|夹爪|开度|对比|比较|最高|最低|趋势|平均", question):
+        return None
+    axes = {clock_number(match[1] or match[2]) for match in ROBOT_AXIS.finditer(CYCLE_ID.sub("", question))}
+    return axes.pop() if len(axes) == 1 else None
+
+
+def axis_load(record, axis):
+    loads = record.get("loads")
+    if isinstance(loads, list) and len(loads) == 6:
+        value = loads[axis - 1]
+        if type(value) in (int, float) and isfinite(value):
+            return value
+    return None
+
+
+def live_axis_load(workcell, query, axis):
+    snapshot = workcell.snapshot()
+    status = snapshot["workcell"]
+    if status["abb"] != "online" or status["ioDebugEnabled"] or (query.cycleId and query.cycleId != status["liveCycleId"]):
+        return None
+    load = axis_load(snapshot.get("abbLive") or {}, axis)
+    if load is None:
+        return None
+    return {"answer": {"title": "机器人实时负载", "text": f"J{axis} 当前负载为 {load:g}%。",
+                       "facts": [{"label": f"J{axis} 负载", "value": f"{load:g}%"}], "notes": []},
+            "sources": [{"label": "ABB 实时遥测", "rowCount": 1, "truncated": False}], "voice": None, "local": True}
+
+
+def local_record_answer(data, sources, query, *, omit_ids=False, analysis_error=None, analyze_trajectory=False, load_axis=None):
     facts = []
     report = []
     labels = {step["id"]: step["label"] for step in PROCESS["steps"]}
@@ -701,6 +733,13 @@ def local_record_answer(data, sources, query, *, omit_ids=False, analysis_error=
         elif item["resource"] == "trajectory" and analyze_trajectory:
             report, trajectory_facts = local_trajectory_report(item, labels)
             facts.extend(trajectory_facts)
+        elif item["resource"] == "robot" and load_axis is not None:
+            for row in reversed(rows):
+                load = axis_load(row, load_axis)
+                if load is not None:
+                    report = [f"J{load_axis} 最近一次记录的负载为 {load:g}%。", f"采样时间为{row['observedAt']}。"]
+                    facts.append({"label": f"J{load_axis} 负载", "value": f"{load:g}%"})
+                    break
         else:
             latest = rows[-1]
             label = f'{latest["cycleId"]} · {labels.get(latest["stage"], "未识别工序")} · {latest["elapsedSeconds"]:g} s'
@@ -731,6 +770,8 @@ def local_record_answer(data, sources, query, *, omit_ids=False, analysis_error=
         text = "\n".join(unavailable[:3])
     elif not text and analyze_trajectory:
         text = "所选作业或工序没有可用的 TCP 轨迹采样。"
+    elif not text and load_axis is not None:
+        text = f"所选范围内没有 J{load_axis} 负载记录。"
     elif not text:
         text = format_report_text(f"{scope}在所选范围内没有对应生产记录。")
     facts = [{"label": fact["label"][:60], "value": fact["value"][:180]} for fact in facts[:12]]
@@ -784,7 +825,7 @@ def read_assistant_data(archive, workcell, resources, query, question, *, intent
     return data, sources
 
 
-def latest_workpiece_answer(archive, workcell, requested, *, omit_ids, analyze_trajectory=False, address=None):
+def latest_workpiece_answer(archive, workcell, requested, *, omit_ids, analyze_trajectory=False, address=None, load_axis=None):
     try:
         latest = archive.latest_cycle()
     except DatabaseError:
@@ -795,12 +836,13 @@ def latest_workpiece_answer(archive, workcell, requested, *, omit_ids, analyze_t
 
     # Switch the whole report to one recorded workpiece. Do not combine its rows with the original scope.
     resources = [resource for resource in requested if resource != "status"]
-    resources = list(dict.fromkeys([*resources, "duration", "quality", "program"]))
+    if load_axis is None:
+        resources = list(dict.fromkeys([*resources, "duration", "quality", "program"]))
     query = OperationQuery(cycleId=latest, address=address, limit=16)
     data, sources = read_assistant_data(archive, workcell, resources, query, "")
     if not any(item["rows"] for item in data):
         return None
-    result = local_record_answer(data, sources, query, omit_ids=omit_ids, analyze_trajectory=analyze_trajectory)
+    result = local_record_answer(data, sources, query, omit_ids=omit_ids, analyze_trajectory=analyze_trajectory, load_axis=load_axis)
     answer = result["answer"]
     answer["title"] = "最近一期作业数据"
     answer["text"] = "原查询范围内没有符合条件的记录。以下是本机最近一期作业的数据。\n" + answer["text"]
@@ -829,6 +871,8 @@ def assistant_router(archive, workcell):
         corrected_question = correct_speech_text(body.question)
         if corrected_question != body.question:
             body = body.model_copy(update={"question": corrected_question})
+        if declines_action(body.question):
+            return plain_result("好的。", None)
         with store_lock:
             config = read_config()
         if body.rule:
@@ -871,6 +915,12 @@ def assistant_router(archive, workcell):
                                history=messages, known_ids=known_ids)
             return plain_result(text, rule_voice, usage)
         explicit_filters = body.filters.model_fields_set if body.filters else set()
+        load_axis = requested_load_axis(normalized_question) if resources == ["robot"] else None
+        if load_axis is not None and not (query.stage or query.start or query.end or "cycleId" in explicit_filters
+                                          or query.startElapsed is not None or query.endElapsed is not None
+                                          or CYCLE_ID.search(normalized_question) or ANY_RECENCY_REF.search(normalized_question)):
+            if reply := live_axis_load(workcell, query, load_axis):
+                return reply
         if resources == ["quality"] and (review := quality_review_request(
             normalized_question, previous_workcell_question(body, normalized_question),
         )):
@@ -899,15 +949,15 @@ def assistant_router(archive, workcell):
         records = [item for item in data if item["resource"] != "status"] or (data if query.cycleId else [])
         if records and not any(item["rows"] or item.get("unavailable") for item in records):
             fallback = latest_workpiece_answer(archive, workcell, resources, omit_ids=ai_enabled,
-                                               analyze_trajectory=analyze_trajectory, address=query.address)
+                                               analyze_trajectory=analyze_trajectory, address=query.address, load_axis=load_axis)
             if fallback:
                 return fallback
 
         def local_answer(error=None):
             return local_record_answer(data, sources, query, omit_ids=ai_enabled, analysis_error=error,
-                                       analyze_trajectory=analyze_trajectory)
+                                       analyze_trajectory=analyze_trajectory, load_axis=load_axis)
 
-        if not remote or not any(item["rows"] for item in data):
+        if load_axis is not None or not remote or not any(item["rows"] for item in data):
             return local_answer()
         if stream:
             def events():

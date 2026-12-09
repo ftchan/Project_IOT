@@ -366,6 +366,9 @@ export function App() {
       case "show_program_monitor":
         openMonitorTab("program");
         return "已打开程序监控";
+      case "show_hmi":
+        openMonitorTab("hmi");
+        return "已打开 HMI 监控";
       case "show_io_debug":
         if (ioDebugEnabled) {
           openMonitorTab("io-debug");

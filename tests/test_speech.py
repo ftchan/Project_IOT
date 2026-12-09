@@ -8,7 +8,7 @@ import numpy as np
 from starlette.websockets import WebSocket
 
 from server import speech_api
-from server.speech import Engines, Recognition, Settings, spoken_command, strip_wake_prefix
+from server.speech import Engines, Recognition, Settings, declines_action, spoken_command, strip_wake_prefix
 
 
 class FakeStream:
@@ -204,6 +204,8 @@ class SpeechTests(unittest.TestCase):
             "去场景编辑界面看看": "show_editor",
             "切到作业蓝图": "show_blueprint",
             "打开后端通信": "show_communication",
+            "打开 HMI 监控": "show_hmi",
+            "帮我切到人机界面": "show_hmi",
             "看一下网络拓扑": "show_communication",
             "进入开发者模式": "show_developer",
             "切到深色模式": "theme_dark",
@@ -226,6 +228,7 @@ class SpeechTests(unittest.TestCase):
         # Negations and questions must NOT trigger navigation/control commands
         for blocked in (
             "不要查看机器人",
+            "不要打开视觉质检",
             "不查看机器人",
             "能不能查看机器人",
             "查看机器人？",
@@ -247,6 +250,17 @@ class SpeechTests(unittest.TestCase):
 
         self.assertEqual(strip_wake_prefix("你好，小智，打开后端通信", "你好，小智"), "打开后端通信")
         self.assertEqual(strip_wake_prefix("你好小志", "你好，小智"), "")
+
+    def test_declined_action_is_reported_in_the_final_transcript_without_a_command(self):
+        self.wake()
+        self.transcript("不要打开视觉质检")
+        final = next(event for event in self.events if event["type"] == "transcript" and event["isFinal"])
+        self.assertTrue(final["declined"])
+        self.assertFalse(declines_action("不显示 J2 负载怎么办？"))
+        self.assertIsNone(final["commandId"])
+        self.assertFalse(any(event["type"] == "command" for event in self.events))
+        self.assertFalse(declines_action("不合格的视觉质检结果有哪些？"))
+        self.assertFalse(declines_action("为什么不能打开视觉质检？"))
 
     def test_no_speech_expires_and_returns_to_standby(self):
         self.wake()
@@ -335,6 +349,10 @@ class SpeechTests(unittest.TestCase):
             "付位视角": ("复位视角", "reset_view"),
             "聚焦机戒臂": ("聚焦机械臂", "focus_robot"),
             "切换深设模式": ("切换深色模式", "theme_dark"),
+            "打开 H M I 监控": ("打开 HMI 监控", "show_hmi"),
+            "现在谁二的负载是多少": ("现在J2的负载是多少", None),
+            "现在谁二的负债是多少": ("现在J2的负载是多少", None),
+            "现在只为二的负载是多少": ("现在J2的负载是多少", None),
         }
         for raw, (expected_text, expected_cmd) in pairs.items():
             with self.subTest(raw=raw):
