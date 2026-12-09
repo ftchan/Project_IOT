@@ -11,10 +11,10 @@ from fastapi import HTTPException
 from starlette.requests import Request
 
 from server.vision import CAPACITOR_REFERENCE, COATED_CAPACITOR_REFERENCE, evaluate, image_from_bytes, longest_gap, recipe
-from server.vision_api import (SHARED_PRESET_PHOTOS, database, describe_presets, evidence, initialize, open_db,
+from server.vision_api import (SHARED_PRESET_GALLERY, SHARED_PRESET_PHOTOS, database, describe_presets, evidence, initialize, open_db,
                                preset_photo, preset_photo_evidence, read_presets, read_session,
                                restore_builtin_reference, save_camera_capture, save_photo_inspection, save_preset_setting,
-                               upload_reference_photo)
+                               upload_reference_photo, write_preset_photo)
 from server.vision_comparison import compare, compare_photo
 from server.vision_profiles import capacitor_recipe
 
@@ -57,6 +57,16 @@ class CapacitorVisionTests(unittest.TestCase):
                     photo = preset_photo(db, verdict)
                     self.assertEqual(photo.image, source.read_bytes())
                     self.assertEqual(photo.result["status"], verdict)
+                    gallery = settings["galleries"][verdict]
+                    self.assertEqual(len(gallery), 5)
+                    for entry in gallery[1:]:
+                        filename = entry["filename"]
+                        photo = preset_photo(db, verdict, entry["id"])
+                        self.assertEqual(photo.image, (SHARED_PRESET_GALLERY / filename).read_bytes())
+                        self.assertEqual(photo.result["status"], verdict)
+                        self.assertEqual(len(photo.result["regions"]), 2)
+                        self.assertEqual(photo.overlay, (SHARED_PRESET_GALLERY / "overlays" /
+                                                       Path(filename).with_suffix(".jpg")).read_bytes())
 
             with patch.dict("os.environ", {"IOT_VISION_DB": str(path)}):
                 request = Request({"type": "http", "headers": [(b"host", b"localhost")],
@@ -74,13 +84,40 @@ class CapacitorVisionTests(unittest.TestCase):
             with open_db(path) as db:
                 settings = describe_presets(db)
                 self.assertTrue(settings["enabled"])
-                self.assertEqual(settings["photos"], {"ok": None, "ng": None})
+                self.assertEqual({verdict: len(photos) for verdict, photos in settings["galleries"].items()},
+                                 {"ok": 4, "ng": 4})
                 save_preset_setting(db, False)
 
             initialize.cache_clear()
             initialize(path, seed_presets=True)
             with open_db(path) as db:
                 self.assertFalse(describe_presets(db)["enabled"])
+
+    def test_shared_gallery_keeps_local_positions_and_remembers_removed_photos(self):
+        shipped_ok = next(SHARED_PRESET_GALLERY.glob("OK-01-*.png"))
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "vision.sqlite3"
+            initialize(path)
+            with open_db(path) as db:
+                for filename, data in (("本机照片.jpg", SHARED_PRESET_PHOTOS["ok"].read_bytes()),
+                                       ("已上传的照片.png", shipped_ok.read_bytes())):
+                    write_preset_photo(db, "ok", self.config, evaluate(data, 2, self.config), filename)
+                before = describe_presets(db)["galleries"]["ok"]
+
+            initialize(path, seed_presets=True)
+            with open_db(path) as db:
+                after = describe_presets(db)["galleries"]
+                self.assertEqual(after["ok"][:2], before)
+                self.assertEqual(len(after["ok"]), 5)
+                duplicate = before[1]["id"]
+                removed = after["ng"][1]["id"]
+                db.execute("DELETE FROM inspection_preset_photos WHERE revision IN (?, ?)", (duplicate, removed))
+                remaining = describe_presets(db)["galleries"]
+
+            initialize.cache_clear()
+            initialize(path, seed_presets=True)
+            with open_db(path) as db:
+                self.assertEqual(describe_presets(db)["galleries"], remaining)
 
     def test_legacy_preset_migration_keeps_image_and_revision(self):
         with TemporaryDirectory() as directory:

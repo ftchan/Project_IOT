@@ -54,7 +54,7 @@ npm.cmd ci
 
 在「开发者模式 → 质检结果预设」分别批量追加 JPEG／PNG 格式的 OK 和 NG 照片。用每张照片的上移、下移按钮设定顺序，也可移除单张照片。OK 和 NG 各自从上到下循环，取到末尾后回到第一张。页面拍照和现场触发共用两组取图顺序；重新排序后，该组从第一张开始。
 
-首次使用质检时，默认本机数据库会载入仓库里的 [OK 样图](server/vision_samples/inspection-preset-ok.jpg)、[NG 样图](server/vision_samples/inspection-preset-ng.png) 和内置 PCB 基准图。已有的本机质检图片优先。「真实作业使用质检预设」同步仓库发布值，目前为开启。每次发布值只应用一次，收发机器之后可继续在页面调整本机开关。
+首次使用质检时，默认本机数据库会载入仓库里的 [OK 样图](server/vision_samples/inspection-preset-ok.jpg)、[NG 样图](server/vision_samples/inspection-preset-ng.png) 和内置 PCB 基准图。拉取更新并重启后端后，[随仓库发布的预设照片](server/vision_samples/inspection-gallery) 会追加到默认本机数据库的对应图库。本机原有照片按当前顺序保留，每张发布照片只导入一次。「真实作业使用质检预设」同步仓库发布值，目前为开启。每次发布值只应用一次，收发机器之后可继续在页面调整本机开关。
 
 | 模式 | 作业与判定流程 | 开启质检预设 | 关闭质检预设 |
 | --- | --- | --- | --- |

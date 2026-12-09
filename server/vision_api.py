@@ -35,6 +35,7 @@ SHARED_PRESET_PHOTOS = {
     "ok": ROOT / "server/vision_samples/inspection-preset-ok.jpg",
     "ng": ROOT / "server/vision_samples/inspection-preset-ng.png",
 }
+SHARED_PRESET_GALLERY = ROOT / "server/vision_samples/inspection-gallery"
 BASE = "/api/v1/vision"
 router = APIRouter(prefix=BASE, tags=["vision"])
 Source = Literal["camera", "files", "samples", "simulation"]
@@ -124,6 +125,9 @@ def initialize(path: Path, *, seed_presets=False):
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 enabled INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS inspection_preset_shared_photos (
+                filename TEXT PRIMARY KEY
+            );
             CREATE TABLE IF NOT EXISTS automatic_preset_cursor (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 next_verdict TEXT NOT NULL CHECK (next_verdict IN ('ok', 'ng'))
@@ -150,6 +154,7 @@ def initialize(path: Path, *, seed_presets=False):
         migrate_preset_photos(connection)
         if seed_presets:
             install_shared_presets(connection)
+            import_shared_preset_gallery(connection)
             synchronize_shared_preset_setting(connection)
 
 
@@ -498,6 +503,24 @@ def install_shared_presets(connection):
     config = recipe()
     for verdict, path in SHARED_PRESET_PHOTOS.items():
         write_preset_photo(connection, verdict, config, analyze(path.read_bytes(), config), path.name)
+
+
+def import_shared_preset_gallery(connection):
+    gallery = json.loads((SHARED_PRESET_GALLERY / "gallery.json").read_text(encoding="utf-8"))
+    # Record imports independently of the gallery so deleting a photo stays effective after a restart.
+    imported = {row["filename"] for row in connection.execute("SELECT filename FROM inspection_preset_shared_photos")}
+    for photo in gallery["photos"]:
+        verdict, filename = photo["verdict"], photo["filename"]
+        if filename in imported:
+            continue
+        image = (SHARED_PRESET_GALLERY / filename).read_bytes()
+        # A workstation may already contain an upload of the exact same photo.
+        if connection.execute("SELECT 1 FROM inspection_preset_photos WHERE verdict = ? AND image = ? LIMIT 1",
+                              (verdict, image)).fetchone() is None:
+            overlay_path = SHARED_PRESET_GALLERY / "overlays" / Path(filename).with_suffix(".jpg")
+            evaluation = Evaluation(photo["result"], image, overlay_path.read_bytes())
+            write_preset_photo(connection, verdict, gallery["recipe"], evaluation, filename)
+        connection.execute("INSERT INTO inspection_preset_shared_photos VALUES (?)", (filename,))
 
 
 def save_preset_photo(verdict, data, filename="", *, replace=False):

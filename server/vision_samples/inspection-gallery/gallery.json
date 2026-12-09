@@ -1,0 +1,5805 @@
+{
+  "recipe": {
+    "allowedRadiusPx": 16,
+    "boardCornersPx": [
+      [
+        278,
+        210
+      ],
+      [
+        1541,
+        291
+      ],
+      [
+        1565,
+        947
+      ],
+      [
+        209,
+        898
+      ]
+    ],
+    "boardSizePx": [
+      1920,
+      1080
+    ],
+    "boardVisibleEdgesPx": [
+      [
+        [
+          303,
+          211
+        ],
+        [
+          278,
+          210
+        ],
+        [
+          268,
+          247
+        ],
+        [
+          259,
+          315
+        ],
+        [
+          246,
+          427
+        ],
+        [
+          226,
+          577
+        ],
+        [
+          213,
+          734
+        ],
+        [
+          205,
+          886
+        ],
+        [
+          209,
+          898
+        ],
+        [
+          294,
+          909
+        ],
+        [
+          489,
+          923
+        ],
+        [
+          737,
+          938
+        ],
+        [
+          970,
+          947
+        ],
+        [
+          1228,
+          951
+        ],
+        [
+          1512,
+          950
+        ],
+        [
+          1565,
+          947
+        ],
+        [
+          1565,
+          834
+        ]
+      ],
+      [
+        [
+          1561,
+          683
+        ],
+        [
+          1558,
+          588
+        ],
+        [
+          1552,
+          469
+        ],
+        [
+          1547,
+          376
+        ],
+        [
+          1541,
+          291
+        ],
+        [
+          1504,
+          287
+        ]
+      ]
+    ],
+    "hueHighMin": 164,
+    "hueLowMax": 8,
+    "id": "pcb-capacitors-front",
+    "imageQuality": {
+      "maxDarkPct": 25,
+      "maxGlarePct": 4,
+      "minSharpness": 12
+    },
+    "maxGapPx": 12,
+    "maxOutsidePixels": 100,
+    "maxWidthPx": 26,
+    "maxWidthSpreadPx": 14,
+    "minComponentPixels": 27,
+    "minCoveragePct": 92,
+    "minRedDifference": 32,
+    "minSaturation": 85,
+    "minWidthPx": 6,
+    "name": "双电容前半圈胶路",
+    "pathTolerancePx": 10,
+    "referenceFeatureRegionsPx": [
+      [
+        [
+          271,
+          321
+        ],
+        [
+          548,
+          319
+        ],
+        [
+          547,
+          555
+        ],
+        [
+          742,
+          545
+        ],
+        [
+          747,
+          684
+        ],
+        [
+          839,
+          686
+        ],
+        [
+          839,
+          907
+        ],
+        [
+          235,
+          891
+        ],
+        [
+          234,
+          664
+        ]
+      ],
+      [
+        [
+          863,
+          401
+        ],
+        [
+          1063,
+          371
+        ],
+        [
+          1075,
+          492
+        ],
+        [
+          1147,
+          489
+        ],
+        [
+          1143,
+          644
+        ],
+        [
+          855,
+          646
+        ],
+        [
+          855,
+          554
+        ],
+        [
+          799,
+          553
+        ],
+        [
+          822,
+          477
+        ]
+      ],
+      [
+        [
+          1399,
+          493
+        ],
+        [
+          1515,
+          476
+        ],
+        [
+          1541,
+          644
+        ],
+        [
+          1533,
+          680
+        ],
+        [
+          1423,
+          662
+        ]
+      ],
+      [
+        [
+          1119,
+          836
+        ],
+        [
+          1508,
+          827
+        ],
+        [
+          1526,
+          922
+        ],
+        [
+          1100,
+          920
+        ]
+      ]
+    ],
+    "referenceProjection": [
+      [
+        0.88093363,
+        -0.02072844,
+        4.81518429
+      ],
+      [
+        0.03911918,
+        0.90427343,
+        -45.75623174
+      ],
+      [
+        1.42803e-06,
+        2.870917e-05,
+        1
+      ]
+    ],
+    "revision": 2,
+    "targets": [
+      {
+        "colorAnchorPx": [
+          583,
+          393
+        ],
+        "hueRange": [
+          95,
+          132
+        ],
+        "id": "blue_capacitor_front",
+        "label": "蓝色电容前半圈",
+        "marker": "BLUE CAP",
+        "pathPx": [
+          [
+            560.0,
+            449.0
+          ],
+          [
+            560.1,
+            460.2
+          ],
+          [
+            562.0,
+            474.0
+          ],
+          [
+            568.1,
+            484.7
+          ],
+          [
+            576.0,
+            494.0
+          ],
+          [
+            583.9,
+            501.5
+          ],
+          [
+            593.0,
+            508.0
+          ],
+          [
+            604.4,
+            514.6
+          ],
+          [
+            617.0,
+            520.0
+          ],
+          [
+            629.8,
+            522.9
+          ],
+          [
+            643.0,
+            524.0
+          ],
+          [
+            656.5,
+            523.7
+          ],
+          [
+            670.0,
+            521.0
+          ],
+          [
+            683.4,
+            514.6
+          ],
+          [
+            696.0,
+            506.0
+          ],
+          [
+            706.9,
+            496.6
+          ],
+          [
+            716.0,
+            486.0
+          ],
+          [
+            723.0,
+            473.7
+          ],
+          [
+            728.0,
+            461.0
+          ],
+          [
+            730.8,
+            447.9
+          ],
+          [
+            732,
+            438
+          ]
+        ]
+      },
+      {
+        "colorAnchorPx": [
+          1249,
+          497
+        ],
+        "hueRange": [
+          62,
+          99
+        ],
+        "id": "green_capacitor_front",
+        "label": "绿色电容前半圈",
+        "marker": "GREEN CAP",
+        "pathPx": [
+          [
+            1195.0,
+            498.0
+          ],
+          [
+            1196.9,
+            508.1
+          ],
+          [
+            1201.0,
+            521.0
+          ],
+          [
+            1208.9,
+            532.3
+          ],
+          [
+            1219.0,
+            543.0
+          ],
+          [
+            1230.0,
+            552.5
+          ],
+          [
+            1242.0,
+            561.0
+          ],
+          [
+            1254.8,
+            568.7
+          ],
+          [
+            1268.0,
+            575.0
+          ],
+          [
+            1281.4,
+            579.6
+          ],
+          [
+            1295.0,
+            582.0
+          ],
+          [
+            1308.5,
+            581.6
+          ],
+          [
+            1322.0,
+            579.0
+          ],
+          [
+            1335.9,
+            574.4
+          ],
+          [
+            1349.0,
+            568.0
+          ],
+          [
+            1360.4,
+            560.0
+          ],
+          [
+            1370.0,
+            551.0
+          ],
+          [
+            1377.4,
+            541.6
+          ],
+          [
+            1383.0,
+            532.0
+          ],
+          [
+            1386.8,
+            521.8
+          ],
+          [
+            1389,
+            514
+          ]
+        ]
+      }
+    ]
+  },
+  "photos": [
+    {
+      "filename": "NG-01-蓝电容缺胶与溢胶.png",
+      "verdict": "ng",
+      "result": {
+        "sequence": 2,
+        "status": "ng",
+        "located": true,
+        "pose": {
+          "boardCenterPx": [
+            869.3,
+            453.7
+          ],
+          "angleDeg": 0.0,
+          "imageSizePx": [
+            1672,
+            941
+          ],
+          "boardCornersPx": [
+            [
+              321.7,
+              168.9
+            ],
+            [
+              1409.3,
+              169.0
+            ],
+            [
+              1461.6,
+              728.6
+            ],
+            [
+              284.4,
+              748.2
+            ]
+          ],
+          "inliers": 36,
+          "matchPct": 52.2,
+          "reprojectionPx": 0.81,
+          "targetPaths": [
+            {
+              "id": "blue_capacitor_front",
+              "label": "蓝色电容前半圈",
+              "pathPx": [
+                [
+                  568.2,
+                  353.6
+                ],
+                [
+                  568.7,
+                  363.0
+                ],
+                [
+                  570.8,
+                  374.4
+                ],
+                [
+                  576.4,
+                  383.1
+                ],
+                [
+                  583.4,
+                  390.5
+                ],
+                [
+                  590.4,
+                  396.4
+                ],
+                [
+                  598.4,
+                  401.4
+                ],
+                [
+                  608.4,
+                  406.4
+                ],
+                [
+                  619.3,
+                  410.3
+                ],
+                [
+                  630.4,
+                  412.1
+                ],
+                [
+                  641.7,
+                  412.4
+                ],
+                [
+                  653.2,
+                  411.5
+                ],
+                [
+                  664.7,
+                  408.5
+                ],
+                [
+                  675.9,
+                  402.5
+                ],
+                [
+                  686.4,
+                  394.6
+                ],
+                [
+                  695.4,
+                  386.1
+                ],
+                [
+                  702.8,
+                  376.8
+                ],
+                [
+                  708.3,
+                  366.1
+                ],
+                [
+                  712.2,
+                  355.1
+                ],
+                [
+                  714.1,
+                  344.0
+                ],
+                [
+                  714.8,
+                  335.6
+                ]
+              ]
+            },
+            {
+              "id": "green_capacitor_front",
+              "label": "绿色电容前半圈",
+              "pathPx": [
+                [
+                  1116.6,
+                  362.6
+                ],
+                [
+                  1118.7,
+                  371.0
+                ],
+                [
+                  1122.8,
+                  381.8
+                ],
+                [
+                  1130.2,
+                  390.9
+                ],
+                [
+                  1139.4,
+                  399.5
+                ],
+                [
+                  1149.4,
+                  407.0
+                ],
+                [
+                  1160.2,
+                  413.6
+                ],
+                [
+                  1171.7,
+                  419.5
+                ],
+                [
+                  1183.5,
+                  424.2
+                ],
+                [
+                  1195.4,
+                  427.5
+                ],
+                [
+                  1207.4,
+                  428.8
+                ],
+                [
+                  1219.2,
+                  427.8
+                ],
+                [
+                  1230.8,
+                  424.9
+                ],
+                [
+                  1242.8,
+                  420.3
+                ],
+                [
+                  1254.0,
+                  414.2
+                ],
+                [
+                  1263.6,
+                  406.8
+                ],
+                [
+                  1271.6,
+                  398.7
+                ],
+                [
+                  1277.6,
+                  390.3
+                ],
+                [
+                  1282.1,
+                  381.8
+                ],
+                [
+                  1284.9,
+                  373.0
+                ],
+                [
+                  1286.5,
+                  366.2
+                ]
+              ]
+            }
+          ],
+          "boardVisibleEdgesPx": [
+            [
+              [
+                342.8,
+                168.4
+              ],
+              [
+                321.7,
+                168.9
+              ],
+              [
+                314.5,
+                200.1
+              ],
+              [
+                308.9,
+                257.1
+              ],
+              [
+                301.4,
+                351.1
+              ],
+              [
+                289.1,
+                477.4
+              ],
+              [
+                282.8,
+                609.8
+              ],
+              [
+                280.6,
+                738.2
+              ],
+              [
+                284.4,
+                748.2
+              ],
+              [
+                356.9,
+                753.7
+              ],
+              [
+                523.8,
+                756.9
+              ],
+              [
+                737.4,
+                758.5
+              ],
+              [
+                939.6,
+                755.7
+              ],
+              [
+                1164.9,
+                747.5
+              ],
+              [
+                1414.9,
+                733.7
+              ],
+              [
+                1461.6,
+                728.6
+              ],
+              [
+                1456.2,
+                631.2
+              ]
+            ],
+            [
+              [
+                1445.4,
+                501.8
+              ],
+              [
+                1438.3,
+                420.7
+              ],
+              [
+                1427.4,
+                319.5
+              ],
+              [
+                1418.6,
+                240.7
+              ],
+              [
+                1409.3,
+                169.0
+              ],
+              [
+                1376.8,
+                167.6
+              ]
+            ]
+          ]
+        },
+        "glue": {
+          "presence": true,
+          "coveragePct": 80.9,
+          "longestGapPx": 34.0,
+          "gapCenterPx": [
+            729.1,
+            455.7
+          ],
+          "widthP10Px": 11.0,
+          "widthP90Px": 26.0,
+          "widthMedianPx": 18.5,
+          "widthSpreadPx": 14.0,
+          "spillAreaPx2": 321,
+          "residueAreaPx2": 0
+        },
+        "findings": [
+          {
+            "key": "presence",
+            "label": "目标区检测到红胶",
+            "level": "observed"
+          },
+          {
+            "key": "continuity",
+            "label": "胶路覆盖不足或存在疑似缺口",
+            "level": "attention"
+          },
+          {
+            "key": "width",
+            "label": "胶宽在测试带内",
+            "level": "observed"
+          },
+          {
+            "key": "appearance",
+            "label": "宽度分布在测试范围内",
+            "level": "observed"
+          },
+          {
+            "key": "spill",
+            "label": "疑似越界溢胶",
+            "level": "attention"
+          },
+          {
+            "key": "residue",
+            "label": "未见明显区域外粘胶",
+            "level": "observed"
+          }
+        ],
+        "checks": [
+          {
+            "key": "glare",
+            "label": "胶路区域过曝占比",
+            "value": 0.0,
+            "unit": "%",
+            "minimum": null,
+            "maximum": 4,
+            "state": "pass"
+          },
+          {
+            "key": "dark",
+            "label": "胶路区域暗部占比",
+            "value": 14.0,
+            "unit": "%",
+            "minimum": null,
+            "maximum": 25,
+            "state": "pass"
+          },
+          {
+            "key": "focus",
+            "label": "胶路区域清晰度",
+            "value": 312.48,
+            "unit": "",
+            "minimum": 12,
+            "maximum": null,
+            "state": "pass"
+          },
+          {
+            "key": "coverage",
+            "label": "胶路覆盖率",
+            "value": 80.9,
+            "unit": "%",
+            "minimum": 92,
+            "maximum": null,
+            "state": "fail"
+          },
+          {
+            "key": "gap",
+            "label": "最长疑似缺口",
+            "value": 34.0,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 12,
+            "state": "fail"
+          },
+          {
+            "key": "thin",
+            "label": "胶宽 P10",
+            "value": 11.0,
+            "unit": "px",
+            "minimum": 6,
+            "maximum": null,
+            "state": "pass"
+          },
+          {
+            "key": "thick",
+            "label": "胶宽 P90",
+            "value": 26.0,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 26,
+            "state": "pass"
+          },
+          {
+            "key": "spread",
+            "label": "胶宽波动",
+            "value": 14.0,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 14,
+            "state": "pass"
+          },
+          {
+            "key": "spill",
+            "label": "越界溢胶面积",
+            "value": 321,
+            "unit": "px²",
+            "minimum": null,
+            "maximum": 100,
+            "state": "fail"
+          },
+          {
+            "key": "residue",
+            "label": "区域外粘胶面积",
+            "value": 0,
+            "unit": "px²",
+            "minimum": null,
+            "maximum": 100,
+            "state": "pass"
+          }
+        ],
+        "reason": "蓝色电容前半圈：超出当前配方范围：胶路覆盖率、最长疑似缺口；绿色电容前半圈：超出当前配方范围：越界溢胶面积；PCB 全板越界溢胶面积超限",
+        "regions": [
+          {
+            "id": "blue_capacitor_front",
+            "label": "蓝色电容前半圈",
+            "glue": {
+              "presence": true,
+              "coveragePct": 80.9,
+              "longestGapPx": 34.0,
+              "widthP10Px": 11.0,
+              "widthMedianPx": 16.0,
+              "widthP90Px": 19.0,
+              "widthSpreadPx": 8.0,
+              "spillAreaPx2": 38,
+              "residueAreaPx2": 0,
+              "gapCenterPx": [
+                729.1,
+                455.7
+              ]
+            },
+            "status": "ng",
+            "reason": "超出当前配方范围：胶路覆盖率、最长疑似缺口",
+            "checks": [
+              {
+                "key": "glare",
+                "label": "胶路区域过曝占比",
+                "value": 0.0,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 4,
+                "state": "pass"
+              },
+              {
+                "key": "dark",
+                "label": "胶路区域暗部占比",
+                "value": 13.73,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 25,
+                "state": "pass"
+              },
+              {
+                "key": "focus",
+                "label": "胶路区域清晰度",
+                "value": 437.91,
+                "unit": "",
+                "minimum": 12,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "coverage",
+                "label": "胶路覆盖率",
+                "value": 80.9,
+                "unit": "%",
+                "minimum": 92,
+                "maximum": null,
+                "state": "fail"
+              },
+              {
+                "key": "gap",
+                "label": "最长疑似缺口",
+                "value": 34.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 12,
+                "state": "fail"
+              },
+              {
+                "key": "thin",
+                "label": "胶宽 P10",
+                "value": 11.0,
+                "unit": "px",
+                "minimum": 6,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "thick",
+                "label": "胶宽 P90",
+                "value": 19.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 26,
+                "state": "pass"
+              },
+              {
+                "key": "spread",
+                "label": "胶宽波动",
+                "value": 8.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 14,
+                "state": "pass"
+              },
+              {
+                "key": "spill",
+                "label": "越界溢胶面积",
+                "value": 38,
+                "unit": "px²",
+                "minimum": null,
+                "maximum": 100,
+                "state": "pass"
+              }
+            ]
+          },
+          {
+            "id": "green_capacitor_front",
+            "label": "绿色电容前半圈",
+            "glue": {
+              "presence": true,
+              "coveragePct": 99.2,
+              "longestGapPx": 2.0,
+              "widthP10Px": 12.0,
+              "widthMedianPx": 21.0,
+              "widthP90Px": 26.0,
+              "widthSpreadPx": 14.0,
+              "spillAreaPx2": 283,
+              "residueAreaPx2": 0,
+              "gapCenterPx": [
+                1388.5,
+                515.9
+              ]
+            },
+            "status": "ng",
+            "reason": "超出当前配方范围：越界溢胶面积",
+            "checks": [
+              {
+                "key": "glare",
+                "label": "胶路区域过曝占比",
+                "value": 0.0,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 4,
+                "state": "pass"
+              },
+              {
+                "key": "dark",
+                "label": "胶路区域暗部占比",
+                "value": 14.0,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 25,
+                "state": "pass"
+              },
+              {
+                "key": "focus",
+                "label": "胶路区域清晰度",
+                "value": 312.48,
+                "unit": "",
+                "minimum": 12,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "coverage",
+                "label": "胶路覆盖率",
+                "value": 99.2,
+                "unit": "%",
+                "minimum": 92,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "gap",
+                "label": "最长疑似缺口",
+                "value": 2.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 12,
+                "state": "pass"
+              },
+              {
+                "key": "thin",
+                "label": "胶宽 P10",
+                "value": 12.0,
+                "unit": "px",
+                "minimum": 6,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "thick",
+                "label": "胶宽 P90",
+                "value": 26.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 26,
+                "state": "pass"
+              },
+              {
+                "key": "spread",
+                "label": "胶宽波动",
+                "value": 14.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 14,
+                "state": "pass"
+              },
+              {
+                "key": "spill",
+                "label": "越界溢胶面积",
+                "value": 283,
+                "unit": "px²",
+                "minimum": null,
+                "maximum": 100,
+                "state": "fail"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "filename": "NG-02-绿电容缺胶.png",
+      "verdict": "ng",
+      "result": {
+        "sequence": 2,
+        "status": "ng",
+        "located": true,
+        "pose": {
+          "boardCenterPx": [
+            781.5,
+            510.0
+          ],
+          "angleDeg": 3.78,
+          "imageSizePx": [
+            1672,
+            941
+          ],
+          "boardCornersPx": [
+            [
+              241.6,
+              180.6
+            ],
+            [
+              1342.9,
+              253.4
+            ],
+            [
+              1358.1,
+              823.9
+            ],
+            [
+              183.2,
+              782.0
+            ]
+          ],
+          "inliers": 84,
+          "matchPct": 73.7,
+          "reprojectionPx": 0.77,
+          "targetPaths": [
+            {
+              "id": "blue_capacitor_front",
+              "label": "蓝色电容前半圈",
+              "pathPx": [
+                [
+                  488.4,
+                  390.7
+                ],
+                [
+                  488.5,
+                  400.5
+                ],
+                [
+                  490.1,
+                  412.5
+                ],
+                [
+                  495.4,
+                  421.9
+                ],
+                [
+                  502.3,
+                  430.0
+                ],
+                [
+                  509.2,
+                  436.6
+                ],
+                [
+                  517.1,
+                  442.3
+                ],
+                [
+                  527.1,
+                  448.1
+                ],
+                [
+                  538.1,
+                  452.8
+                ],
+                [
+                  549.2,
+                  455.3
+                ],
+                [
+                  560.7,
+                  456.3
+                ],
+                [
+                  572.5,
+                  456.0
+                ],
+                [
+                  584.2,
+                  453.7
+                ],
+                [
+                  595.9,
+                  448.1
+                ],
+                [
+                  606.9,
+                  440.6
+                ],
+                [
+                  616.4,
+                  432.4
+                ],
+                [
+                  624.3,
+                  423.1
+                ],
+                [
+                  630.5,
+                  412.4
+                ],
+                [
+                  634.8,
+                  401.3
+                ],
+                [
+                  637.3,
+                  389.8
+                ],
+                [
+                  638.4,
+                  381.2
+                ]
+              ]
+            },
+            {
+              "id": "green_capacitor_front",
+              "label": "绿色电容前半圈",
+              "pathPx": [
+                [
+                  1041.0,
+                  434.0
+                ],
+                [
+                  1042.6,
+                  442.8
+                ],
+                [
+                  1046.1,
+                  454.0
+                ],
+                [
+                  1052.9,
+                  463.9
+                ],
+                [
+                  1061.6,
+                  473.2
+                ],
+                [
+                  1071.1,
+                  481.5
+                ],
+                [
+                  1081.4,
+                  488.9
+                ],
+                [
+                  1092.5,
+                  495.6
+                ],
+                [
+                  1103.9,
+                  501.1
+                ],
+                [
+                  1115.5,
+                  505.1
+                ],
+                [
+                  1127.3,
+                  507.2
+                ],
+                [
+                  1139.0,
+                  506.9
+                ],
+                [
+                  1150.7,
+                  504.6
+                ],
+                [
+                  1162.8,
+                  500.6
+                ],
+                [
+                  1174.2,
+                  495.1
+                ],
+                [
+                  1184.1,
+                  488.1
+                ],
+                [
+                  1192.5,
+                  480.3
+                ],
+                [
+                  1199.0,
+                  472.1
+                ],
+                [
+                  1203.9,
+                  463.7
+                ],
+                [
+                  1207.3,
+                  454.8
+                ],
+                [
+                  1209.3,
+                  448.0
+                ]
+              ]
+            }
+          ],
+          "boardVisibleEdgesPx": [
+            [
+              [
+                263.5,
+                181.5
+              ],
+              [
+                241.6,
+                180.6
+              ],
+              [
+                233.0,
+                213.1
+              ],
+              [
+                225.3,
+                272.9
+              ],
+              [
+                214.2,
+                371.1
+              ],
+              [
+                197.1,
+                502.4
+              ],
+              [
+                186.2,
+                639.3
+              ],
+              [
+                179.6,
+                771.5
+              ],
+              [
+                183.2,
+                782.0
+              ],
+              [
+                257.1,
+                791.5
+              ],
+              [
+                426.7,
+                803.6
+              ],
+              [
+                641.9,
+                816.5
+              ],
+              [
+                843.8,
+                824.1
+              ],
+              [
+                1067.0,
+                827.5
+              ],
+              [
+                1312.4,
+                826.5
+              ],
+              [
+                1358.1,
+                823.9
+              ],
+              [
+                1359.1,
+                726.1
+              ]
+            ],
+            [
+              [
+                1356.9,
+                595.2
+              ],
+              [
+                1355.2,
+                512.6
+              ],
+              [
+                1351.0,
+                408.9
+              ],
+              [
+                1347.4,
+                327.7
+              ],
+              [
+                1342.9,
+                253.4
+              ],
+              [
+                1310.8,
+                249.9
+              ]
+            ]
+          ]
+        },
+        "glue": {
+          "presence": true,
+          "coveragePct": 61.7,
+          "longestGapPx": 101.5,
+          "gapCenterPx": [
+            1362.9,
+            557.6
+          ],
+          "widthP10Px": 11.0,
+          "widthP90Px": 26.0,
+          "widthMedianPx": 19.5,
+          "widthSpreadPx": 13.3,
+          "spillAreaPx2": 65,
+          "residueAreaPx2": 0
+        },
+        "findings": [
+          {
+            "key": "presence",
+            "label": "目标区检测到红胶",
+            "level": "observed"
+          },
+          {
+            "key": "continuity",
+            "label": "胶路覆盖不足或存在疑似缺口",
+            "level": "attention"
+          },
+          {
+            "key": "width",
+            "label": "胶宽在测试带内",
+            "level": "observed"
+          },
+          {
+            "key": "appearance",
+            "label": "宽度分布在测试范围内",
+            "level": "observed"
+          },
+          {
+            "key": "spill",
+            "label": "未见明显越界溢胶",
+            "level": "observed"
+          },
+          {
+            "key": "residue",
+            "label": "未见明显区域外粘胶",
+            "level": "observed"
+          }
+        ],
+        "checks": [
+          {
+            "key": "glare",
+            "label": "胶路区域过曝占比",
+            "value": 0.0,
+            "unit": "%",
+            "minimum": null,
+            "maximum": 4,
+            "state": "pass"
+          },
+          {
+            "key": "dark",
+            "label": "胶路区域暗部占比",
+            "value": 14.45,
+            "unit": "%",
+            "minimum": null,
+            "maximum": 25,
+            "state": "pass"
+          },
+          {
+            "key": "focus",
+            "label": "胶路区域清晰度",
+            "value": 234.49,
+            "unit": "",
+            "minimum": 12,
+            "maximum": null,
+            "state": "pass"
+          },
+          {
+            "key": "coverage",
+            "label": "胶路覆盖率",
+            "value": 61.7,
+            "unit": "%",
+            "minimum": 92,
+            "maximum": null,
+            "state": "fail"
+          },
+          {
+            "key": "gap",
+            "label": "最长疑似缺口",
+            "value": 101.5,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 12,
+            "state": "fail"
+          },
+          {
+            "key": "thin",
+            "label": "胶宽 P10",
+            "value": 11.0,
+            "unit": "px",
+            "minimum": 6,
+            "maximum": null,
+            "state": "pass"
+          },
+          {
+            "key": "thick",
+            "label": "胶宽 P90",
+            "value": 26.0,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 26,
+            "state": "pass"
+          },
+          {
+            "key": "spread",
+            "label": "胶宽波动",
+            "value": 13.3,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 14,
+            "state": "pass"
+          },
+          {
+            "key": "spill",
+            "label": "越界溢胶面积",
+            "value": 65,
+            "unit": "px²",
+            "minimum": null,
+            "maximum": 100,
+            "state": "pass"
+          },
+          {
+            "key": "residue",
+            "label": "区域外粘胶面积",
+            "value": 0,
+            "unit": "px²",
+            "minimum": null,
+            "maximum": 100,
+            "state": "pass"
+          }
+        ],
+        "reason": "绿色电容前半圈：超出当前配方范围：胶路覆盖率、最长疑似缺口",
+        "regions": [
+          {
+            "id": "blue_capacitor_front",
+            "label": "蓝色电容前半圈",
+            "glue": {
+              "presence": true,
+              "coveragePct": 100.0,
+              "longestGapPx": 0.0,
+              "widthP10Px": 11.0,
+              "widthMedianPx": 16.0,
+              "widthP90Px": 24.3,
+              "widthSpreadPx": 13.3,
+              "spillAreaPx2": 65,
+              "residueAreaPx2": 0,
+              "gapCenterPx": null
+            },
+            "status": "ok",
+            "reason": "图像有效，所有胶路指标均在当前配方范围内",
+            "checks": [
+              {
+                "key": "glare",
+                "label": "胶路区域过曝占比",
+                "value": 0.0,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 4,
+                "state": "pass"
+              },
+              {
+                "key": "dark",
+                "label": "胶路区域暗部占比",
+                "value": 14.45,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 25,
+                "state": "pass"
+              },
+              {
+                "key": "focus",
+                "label": "胶路区域清晰度",
+                "value": 263.0,
+                "unit": "",
+                "minimum": 12,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "coverage",
+                "label": "胶路覆盖率",
+                "value": 100.0,
+                "unit": "%",
+                "minimum": 92,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "gap",
+                "label": "最长疑似缺口",
+                "value": 0.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 12,
+                "state": "pass"
+              },
+              {
+                "key": "thin",
+                "label": "胶宽 P10",
+                "value": 11.0,
+                "unit": "px",
+                "minimum": 6,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "thick",
+                "label": "胶宽 P90",
+                "value": 24.3,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 26,
+                "state": "pass"
+              },
+              {
+                "key": "spread",
+                "label": "胶宽波动",
+                "value": 13.3,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 14,
+                "state": "pass"
+              },
+              {
+                "key": "spill",
+                "label": "越界溢胶面积",
+                "value": 65,
+                "unit": "px²",
+                "minimum": null,
+                "maximum": 100,
+                "state": "pass"
+              }
+            ]
+          },
+          {
+            "id": "green_capacitor_front",
+            "label": "绿色电容前半圈",
+            "glue": {
+              "presence": true,
+              "coveragePct": 61.7,
+              "longestGapPx": 101.5,
+              "widthP10Px": 17.0,
+              "widthMedianPx": 23.0,
+              "widthP90Px": 26.0,
+              "widthSpreadPx": 9.0,
+              "spillAreaPx2": 0,
+              "residueAreaPx2": 0,
+              "gapCenterPx": [
+                1362.9,
+                557.6
+              ]
+            },
+            "status": "ng",
+            "reason": "超出当前配方范围：胶路覆盖率、最长疑似缺口",
+            "checks": [
+              {
+                "key": "glare",
+                "label": "胶路区域过曝占比",
+                "value": 0.0,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 4,
+                "state": "pass"
+              },
+              {
+                "key": "dark",
+                "label": "胶路区域暗部占比",
+                "value": 12.0,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 25,
+                "state": "pass"
+              },
+              {
+                "key": "focus",
+                "label": "胶路区域清晰度",
+                "value": 234.49,
+                "unit": "",
+                "minimum": 12,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "coverage",
+                "label": "胶路覆盖率",
+                "value": 61.7,
+                "unit": "%",
+                "minimum": 92,
+                "maximum": null,
+                "state": "fail"
+              },
+              {
+                "key": "gap",
+                "label": "最长疑似缺口",
+                "value": 101.5,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 12,
+                "state": "fail"
+              },
+              {
+                "key": "thin",
+                "label": "胶宽 P10",
+                "value": 17.0,
+                "unit": "px",
+                "minimum": 6,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "thick",
+                "label": "胶宽 P90",
+                "value": 26.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 26,
+                "state": "pass"
+              },
+              {
+                "key": "spread",
+                "label": "胶宽波动",
+                "value": 9.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 14,
+                "state": "pass"
+              },
+              {
+                "key": "spill",
+                "label": "越界溢胶面积",
+                "value": 0,
+                "unit": "px²",
+                "minimum": null,
+                "maximum": 100,
+                "state": "pass"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "filename": "NG-03-蓝电容溢胶.png",
+      "verdict": "ng",
+      "result": {
+        "sequence": 2,
+        "status": "ng",
+        "located": true,
+        "pose": {
+          "boardCenterPx": [
+            781.3,
+            510.6
+          ],
+          "angleDeg": 3.91,
+          "imageSizePx": [
+            1672,
+            941
+          ],
+          "boardCornersPx": [
+            [
+              242.4,
+              180.9
+            ],
+            [
+              1344.1,
+              256.2
+            ],
+            [
+              1355.5,
+              824.3
+            ],
+            [
+              183.1,
+              781.1
+            ]
+          ],
+          "inliers": 78,
+          "matchPct": 66.7,
+          "reprojectionPx": 0.89,
+          "targetPaths": [
+            {
+              "id": "blue_capacitor_front",
+              "label": "蓝色电容前半圈",
+              "pathPx": [
+                [
+                  489.2,
+                  391.4
+                ],
+                [
+                  489.2,
+                  401.2
+                ],
+                [
+                  490.8,
+                  413.3
+                ],
+                [
+                  496.1,
+                  422.6
+                ],
+                [
+                  503.0,
+                  430.8
+                ],
+                [
+                  509.9,
+                  437.3
+                ],
+                [
+                  517.8,
+                  443.0
+                ],
+                [
+                  527.7,
+                  448.8
+                ],
+                [
+                  538.7,
+                  453.5
+                ],
+                [
+                  549.8,
+                  456.1
+                ],
+                [
+                  561.3,
+                  457.1
+                ],
+                [
+                  573.1,
+                  456.9
+                ],
+                [
+                  584.9,
+                  454.5
+                ],
+                [
+                  596.6,
+                  449.0
+                ],
+                [
+                  607.6,
+                  441.5
+                ],
+                [
+                  617.1,
+                  433.3
+                ],
+                [
+                  625.1,
+                  424.1
+                ],
+                [
+                  631.2,
+                  413.4
+                ],
+                [
+                  635.6,
+                  402.3
+                ],
+                [
+                  638.1,
+                  390.9
+                ],
+                [
+                  639.2,
+                  382.3
+                ]
+              ]
+            },
+            {
+              "id": "green_capacitor_front",
+              "label": "绿色电容前半圈",
+              "pathPx": [
+                [
+                  1041.4,
+                  435.7
+                ],
+                [
+                  1043.0,
+                  444.5
+                ],
+                [
+                  1046.4,
+                  455.8
+                ],
+                [
+                  1053.2,
+                  465.6
+                ],
+                [
+                  1061.8,
+                  474.9
+                ],
+                [
+                  1071.2,
+                  483.2
+                ],
+                [
+                  1081.5,
+                  490.6
+                ],
+                [
+                  1092.6,
+                  497.3
+                ],
+                [
+                  1103.9,
+                  502.8
+                ],
+                [
+                  1115.5,
+                  506.8
+                ],
+                [
+                  1127.2,
+                  509.0
+                ],
+                [
+                  1138.9,
+                  508.6
+                ],
+                [
+                  1150.6,
+                  506.4
+                ],
+                [
+                  1162.7,
+                  502.4
+                ],
+                [
+                  1174.1,
+                  496.9
+                ],
+                [
+                  1184.1,
+                  490.0
+                ],
+                [
+                  1192.5,
+                  482.2
+                ],
+                [
+                  1199.0,
+                  474.1
+                ],
+                [
+                  1204.0,
+                  465.7
+                ],
+                [
+                  1207.4,
+                  456.9
+                ],
+                [
+                  1209.4,
+                  450.1
+                ]
+              ]
+            }
+          ],
+          "boardVisibleEdgesPx": [
+            [
+              [
+                264.4,
+                181.8
+              ],
+              [
+                242.4,
+                180.9
+              ],
+              [
+                233.7,
+                213.4
+              ],
+              [
+                225.9,
+                273.2
+              ],
+              [
+                214.6,
+                371.3
+              ],
+              [
+                197.4,
+                502.4
+              ],
+              [
+                186.3,
+                639.0
+              ],
+              [
+                179.6,
+                770.7
+              ],
+              [
+                183.1,
+                781.1
+              ],
+              [
+                257.0,
+                790.7
+              ],
+              [
+                426.4,
+                802.9
+              ],
+              [
+                641.3,
+                816.0
+              ],
+              [
+                842.8,
+                823.9
+              ],
+              [
+                1065.4,
+                827.5
+              ],
+              [
+                1309.9,
+                826.9
+              ],
+              [
+                1355.5,
+                824.3
+              ],
+              [
+                1357.1,
+                727.2
+              ]
+            ],
+            [
+              [
+                1355.8,
+                596.9
+              ],
+              [
+                1354.6,
+                514.7
+              ],
+              [
+                1351.1,
+                411.4
+              ],
+              [
+                1348.1,
+                330.4
+              ],
+              [
+                1344.1,
+                256.2
+              ],
+              [
+                1312.0,
+                252.6
+              ]
+            ]
+          ]
+        },
+        "glue": {
+          "presence": true,
+          "coveragePct": 100.0,
+          "longestGapPx": 0.0,
+          "gapCenterPx": null,
+          "widthP10Px": 12.1,
+          "widthP90Px": 49.0,
+          "widthMedianPx": 33.0,
+          "widthSpreadPx": 22.0,
+          "spillAreaPx2": 3048,
+          "residueAreaPx2": 0
+        },
+        "findings": [
+          {
+            "key": "presence",
+            "label": "目标区检测到红胶",
+            "level": "observed"
+          },
+          {
+            "key": "continuity",
+            "label": "胶路覆盖与连续性在测试阈值内",
+            "level": "observed"
+          },
+          {
+            "key": "width",
+            "label": "胶宽超出测试带",
+            "level": "attention"
+          },
+          {
+            "key": "appearance",
+            "label": "胶宽分布波动较大",
+            "level": "attention"
+          },
+          {
+            "key": "spill",
+            "label": "疑似越界溢胶",
+            "level": "attention"
+          },
+          {
+            "key": "residue",
+            "label": "未见明显区域外粘胶",
+            "level": "observed"
+          }
+        ],
+        "checks": [
+          {
+            "key": "glare",
+            "label": "胶路区域过曝占比",
+            "value": 0.0,
+            "unit": "%",
+            "minimum": null,
+            "maximum": 4,
+            "state": "pass"
+          },
+          {
+            "key": "dark",
+            "label": "胶路区域暗部占比",
+            "value": 11.49,
+            "unit": "%",
+            "minimum": null,
+            "maximum": 25,
+            "state": "pass"
+          },
+          {
+            "key": "focus",
+            "label": "胶路区域清晰度",
+            "value": 176.86,
+            "unit": "",
+            "minimum": 12,
+            "maximum": null,
+            "state": "pass"
+          },
+          {
+            "key": "coverage",
+            "label": "胶路覆盖率",
+            "value": 100.0,
+            "unit": "%",
+            "minimum": 92,
+            "maximum": null,
+            "state": "pass"
+          },
+          {
+            "key": "gap",
+            "label": "最长疑似缺口",
+            "value": 0.0,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 12,
+            "state": "pass"
+          },
+          {
+            "key": "thin",
+            "label": "胶宽 P10",
+            "value": 12.1,
+            "unit": "px",
+            "minimum": 6,
+            "maximum": null,
+            "state": "pass"
+          },
+          {
+            "key": "thick",
+            "label": "胶宽 P90",
+            "value": 49.0,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 26,
+            "state": "fail"
+          },
+          {
+            "key": "spread",
+            "label": "胶宽波动",
+            "value": 22.0,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 14,
+            "state": "fail"
+          },
+          {
+            "key": "spill",
+            "label": "越界溢胶面积",
+            "value": 3048,
+            "unit": "px²",
+            "minimum": null,
+            "maximum": 100,
+            "state": "fail"
+          },
+          {
+            "key": "residue",
+            "label": "区域外粘胶面积",
+            "value": 0,
+            "unit": "px²",
+            "minimum": null,
+            "maximum": 100,
+            "state": "pass"
+          }
+        ],
+        "reason": "蓝色电容前半圈：超出当前配方范围：胶宽 P90、胶宽波动、越界溢胶面积；PCB 全板越界溢胶面积超限",
+        "regions": [
+          {
+            "id": "blue_capacitor_front",
+            "label": "蓝色电容前半圈",
+            "glue": {
+              "presence": true,
+              "coveragePct": 100.0,
+              "longestGapPx": 0.0,
+              "widthP10Px": 27.0,
+              "widthMedianPx": 44.0,
+              "widthP90Px": 49.0,
+              "widthSpreadPx": 22.0,
+              "spillAreaPx2": 3029,
+              "residueAreaPx2": 0,
+              "gapCenterPx": null
+            },
+            "status": "ng",
+            "reason": "超出当前配方范围：胶宽 P90、胶宽波动、越界溢胶面积",
+            "checks": [
+              {
+                "key": "glare",
+                "label": "胶路区域过曝占比",
+                "value": 0.0,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 4,
+                "state": "pass"
+              },
+              {
+                "key": "dark",
+                "label": "胶路区域暗部占比",
+                "value": 11.49,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 25,
+                "state": "pass"
+              },
+              {
+                "key": "focus",
+                "label": "胶路区域清晰度",
+                "value": 176.86,
+                "unit": "",
+                "minimum": 12,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "coverage",
+                "label": "胶路覆盖率",
+                "value": 100.0,
+                "unit": "%",
+                "minimum": 92,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "gap",
+                "label": "最长疑似缺口",
+                "value": 0.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 12,
+                "state": "pass"
+              },
+              {
+                "key": "thin",
+                "label": "胶宽 P10",
+                "value": 27.0,
+                "unit": "px",
+                "minimum": 6,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "thick",
+                "label": "胶宽 P90",
+                "value": 49.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 26,
+                "state": "fail"
+              },
+              {
+                "key": "spread",
+                "label": "胶宽波动",
+                "value": 22.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 14,
+                "state": "fail"
+              },
+              {
+                "key": "spill",
+                "label": "越界溢胶面积",
+                "value": 3029,
+                "unit": "px²",
+                "minimum": null,
+                "maximum": 100,
+                "state": "fail"
+              }
+            ]
+          },
+          {
+            "id": "green_capacitor_front",
+            "label": "绿色电容前半圈",
+            "glue": {
+              "presence": true,
+              "coveragePct": 100.0,
+              "longestGapPx": 0.0,
+              "widthP10Px": 12.1,
+              "widthMedianPx": 22.0,
+              "widthP90Px": 26.0,
+              "widthSpreadPx": 13.9,
+              "spillAreaPx2": 19,
+              "residueAreaPx2": 0,
+              "gapCenterPx": null
+            },
+            "status": "ok",
+            "reason": "图像有效，所有胶路指标均在当前配方范围内",
+            "checks": [
+              {
+                "key": "glare",
+                "label": "胶路区域过曝占比",
+                "value": 0.0,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 4,
+                "state": "pass"
+              },
+              {
+                "key": "dark",
+                "label": "胶路区域暗部占比",
+                "value": 3.02,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 25,
+                "state": "pass"
+              },
+              {
+                "key": "focus",
+                "label": "胶路区域清晰度",
+                "value": 274.8,
+                "unit": "",
+                "minimum": 12,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "coverage",
+                "label": "胶路覆盖率",
+                "value": 100.0,
+                "unit": "%",
+                "minimum": 92,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "gap",
+                "label": "最长疑似缺口",
+                "value": 0.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 12,
+                "state": "pass"
+              },
+              {
+                "key": "thin",
+                "label": "胶宽 P10",
+                "value": 12.1,
+                "unit": "px",
+                "minimum": 6,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "thick",
+                "label": "胶宽 P90",
+                "value": 26.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 26,
+                "state": "pass"
+              },
+              {
+                "key": "spread",
+                "label": "胶宽波动",
+                "value": 13.9,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 14,
+                "state": "pass"
+              },
+              {
+                "key": "spill",
+                "label": "越界溢胶面积",
+                "value": 19,
+                "unit": "px²",
+                "minimum": null,
+                "maximum": 100,
+                "state": "pass"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "filename": "NG-04-区域外粘胶.png",
+      "verdict": "ng",
+      "result": {
+        "sequence": 2,
+        "status": "ng",
+        "located": true,
+        "pose": {
+          "boardCenterPx": [
+            841.9,
+            548.8
+          ],
+          "angleDeg": 3.82,
+          "imageSizePx": [
+            1800,
+            1013
+          ],
+          "boardCornersPx": [
+            [
+              261.0,
+              193.2
+            ],
+            [
+              1448.5,
+              272.5
+            ],
+            [
+              1460.2,
+              887.9
+            ],
+            [
+              197.7,
+              841.4
+            ]
+          ],
+          "inliers": 88,
+          "matchPct": 65.7,
+          "reprojectionPx": 1.03,
+          "targetPaths": [
+            {
+              "id": "blue_capacitor_front",
+              "label": "蓝色电容前半圈",
+              "pathPx": [
+                [
+                  526.4,
+                  420.3
+                ],
+                [
+                  526.5,
+                  430.9
+                ],
+                [
+                  528.2,
+                  444.0
+                ],
+                [
+                  533.9,
+                  454.1
+                ],
+                [
+                  541.3,
+                  462.9
+                ],
+                [
+                  548.7,
+                  469.9
+                ],
+                [
+                  557.2,
+                  476.1
+                ],
+                [
+                  567.9,
+                  482.3
+                ],
+                [
+                  579.7,
+                  487.4
+                ],
+                [
+                  591.7,
+                  490.2
+                ],
+                [
+                  604.1,
+                  491.2
+                ],
+                [
+                  616.7,
+                  491.0
+                ],
+                [
+                  629.4,
+                  488.4
+                ],
+                [
+                  642.0,
+                  482.4
+                ],
+                [
+                  653.8,
+                  474.3
+                ],
+                [
+                  664.1,
+                  465.5
+                ],
+                [
+                  672.7,
+                  455.5
+                ],
+                [
+                  679.3,
+                  443.9
+                ],
+                [
+                  684.1,
+                  431.9
+                ],
+                [
+                  686.8,
+                  419.6
+                ],
+                [
+                  687.9,
+                  410.2
+                ]
+              ]
+            },
+            {
+              "id": "green_capacitor_front",
+              "label": "绿色电容前半圈",
+              "pathPx": [
+                [
+                  1121.5,
+                  467.5
+                ],
+                [
+                  1123.1,
+                  477.0
+                ],
+                [
+                  1126.8,
+                  489.2
+                ],
+                [
+                  1134.1,
+                  499.8
+                ],
+                [
+                  1143.4,
+                  509.9
+                ],
+                [
+                  1153.6,
+                  518.9
+                ],
+                [
+                  1164.7,
+                  526.9
+                ],
+                [
+                  1176.6,
+                  534.1
+                ],
+                [
+                  1188.9,
+                  540.1
+                ],
+                [
+                  1201.3,
+                  544.4
+                ],
+                [
+                  1214.0,
+                  546.7
+                ],
+                [
+                  1226.6,
+                  546.3
+                ],
+                [
+                  1239.3,
+                  543.9
+                ],
+                [
+                  1252.3,
+                  539.6
+                ],
+                [
+                  1264.7,
+                  533.6
+                ],
+                [
+                  1275.4,
+                  526.1
+                ],
+                [
+                  1284.5,
+                  517.7
+                ],
+                [
+                  1291.6,
+                  508.8
+                ],
+                [
+                  1296.9,
+                  499.8
+                ],
+                [
+                  1300.6,
+                  490.2
+                ],
+                [
+                  1302.8,
+                  482.9
+                ]
+              ]
+            }
+          ],
+          "boardVisibleEdgesPx": [
+            [
+              [
+                284.6,
+                194.2
+              ],
+              [
+                261.0,
+                193.2
+              ],
+              [
+                251.6,
+                228.4
+              ],
+              [
+                243.3,
+                292.9
+              ],
+              [
+                231.3,
+                399.1
+              ],
+              [
+                212.8,
+                540.6
+              ],
+              [
+                201.0,
+                688.1
+              ],
+              [
+                194.0,
+                830.2
+              ],
+              [
+                197.7,
+                841.4
+              ],
+              [
+                277.1,
+                851.7
+              ],
+              [
+                459.1,
+                864.9
+              ],
+              [
+                690.2,
+                879.0
+              ],
+              [
+                907.1,
+                887.5
+              ],
+              [
+                1147.1,
+                891.4
+              ],
+              [
+                1411.0,
+                890.7
+              ],
+              [
+                1460.2,
+                887.9
+              ],
+              [
+                1462.1,
+                782.8
+              ]
+            ],
+            [
+              [
+                1460.8,
+                641.7
+              ],
+              [
+                1459.6,
+                552.7
+              ],
+              [
+                1455.9,
+                440.7
+              ],
+              [
+                1452.8,
+                353.0
+              ],
+              [
+                1448.5,
+                272.5
+              ],
+              [
+                1413.9,
+                268.7
+              ]
+            ]
+          ]
+        },
+        "glue": {
+          "presence": true,
+          "coveragePct": 100.0,
+          "longestGapPx": 0.0,
+          "gapCenterPx": null,
+          "widthP10Px": 10.0,
+          "widthP90Px": 25.0,
+          "widthMedianPx": 17.0,
+          "widthSpreadPx": 13.9,
+          "spillAreaPx2": 69,
+          "residueAreaPx2": 436
+        },
+        "findings": [
+          {
+            "key": "presence",
+            "label": "目标区检测到红胶",
+            "level": "observed"
+          },
+          {
+            "key": "continuity",
+            "label": "胶路覆盖与连续性在测试阈值内",
+            "level": "observed"
+          },
+          {
+            "key": "width",
+            "label": "胶宽在测试带内",
+            "level": "observed"
+          },
+          {
+            "key": "appearance",
+            "label": "宽度分布在测试范围内",
+            "level": "observed"
+          },
+          {
+            "key": "spill",
+            "label": "未见明显越界溢胶",
+            "level": "observed"
+          },
+          {
+            "key": "residue",
+            "label": "疑似区域外粘胶",
+            "level": "attention"
+          }
+        ],
+        "checks": [
+          {
+            "key": "glare",
+            "label": "胶路区域过曝占比",
+            "value": 0.0,
+            "unit": "%",
+            "minimum": null,
+            "maximum": 4,
+            "state": "pass"
+          },
+          {
+            "key": "dark",
+            "label": "胶路区域暗部占比",
+            "value": 24.18,
+            "unit": "%",
+            "minimum": null,
+            "maximum": 25,
+            "state": "pass"
+          },
+          {
+            "key": "focus",
+            "label": "胶路区域清晰度",
+            "value": 254.4,
+            "unit": "",
+            "minimum": 12,
+            "maximum": null,
+            "state": "pass"
+          },
+          {
+            "key": "coverage",
+            "label": "胶路覆盖率",
+            "value": 100.0,
+            "unit": "%",
+            "minimum": 92,
+            "maximum": null,
+            "state": "pass"
+          },
+          {
+            "key": "gap",
+            "label": "最长疑似缺口",
+            "value": 0.0,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 12,
+            "state": "pass"
+          },
+          {
+            "key": "thin",
+            "label": "胶宽 P10",
+            "value": 10.0,
+            "unit": "px",
+            "minimum": 6,
+            "maximum": null,
+            "state": "pass"
+          },
+          {
+            "key": "thick",
+            "label": "胶宽 P90",
+            "value": 25.0,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 26,
+            "state": "pass"
+          },
+          {
+            "key": "spread",
+            "label": "胶宽波动",
+            "value": 13.9,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 14,
+            "state": "pass"
+          },
+          {
+            "key": "spill",
+            "label": "越界溢胶面积",
+            "value": 69,
+            "unit": "px²",
+            "minimum": null,
+            "maximum": 100,
+            "state": "pass"
+          },
+          {
+            "key": "residue",
+            "label": "区域外粘胶面积",
+            "value": 436,
+            "unit": "px²",
+            "minimum": null,
+            "maximum": 100,
+            "state": "fail"
+          }
+        ],
+        "reason": "超出当前配方范围：区域外粘胶面积",
+        "regions": [
+          {
+            "id": "blue_capacitor_front",
+            "label": "蓝色电容前半圈",
+            "glue": {
+              "presence": true,
+              "coveragePct": 100.0,
+              "longestGapPx": 0.0,
+              "widthP10Px": 10.0,
+              "widthMedianPx": 15.0,
+              "widthP90Px": 23.1,
+              "widthSpreadPx": 13.1,
+              "spillAreaPx2": 69,
+              "residueAreaPx2": 0,
+              "gapCenterPx": null
+            },
+            "status": "ok",
+            "reason": "图像有效，所有胶路指标均在当前配方范围内",
+            "checks": [
+              {
+                "key": "glare",
+                "label": "胶路区域过曝占比",
+                "value": 0.0,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 4,
+                "state": "pass"
+              },
+              {
+                "key": "dark",
+                "label": "胶路区域暗部占比",
+                "value": 16.19,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 25,
+                "state": "pass"
+              },
+              {
+                "key": "focus",
+                "label": "胶路区域清晰度",
+                "value": 274.64,
+                "unit": "",
+                "minimum": 12,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "coverage",
+                "label": "胶路覆盖率",
+                "value": 100.0,
+                "unit": "%",
+                "minimum": 92,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "gap",
+                "label": "最长疑似缺口",
+                "value": 0.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 12,
+                "state": "pass"
+              },
+              {
+                "key": "thin",
+                "label": "胶宽 P10",
+                "value": 10.0,
+                "unit": "px",
+                "minimum": 6,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "thick",
+                "label": "胶宽 P90",
+                "value": 23.1,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 26,
+                "state": "pass"
+              },
+              {
+                "key": "spread",
+                "label": "胶宽波动",
+                "value": 13.1,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 14,
+                "state": "pass"
+              },
+              {
+                "key": "spill",
+                "label": "越界溢胶面积",
+                "value": 69,
+                "unit": "px²",
+                "minimum": null,
+                "maximum": 100,
+                "state": "pass"
+              }
+            ]
+          },
+          {
+            "id": "green_capacitor_front",
+            "label": "绿色电容前半圈",
+            "glue": {
+              "presence": true,
+              "coveragePct": 100.0,
+              "longestGapPx": 0.0,
+              "widthP10Px": 11.1,
+              "widthMedianPx": 19.0,
+              "widthP90Px": 25.0,
+              "widthSpreadPx": 13.9,
+              "spillAreaPx2": 0,
+              "residueAreaPx2": 0,
+              "gapCenterPx": null
+            },
+            "status": "ok",
+            "reason": "图像有效，所有胶路指标均在当前配方范围内",
+            "checks": [
+              {
+                "key": "glare",
+                "label": "胶路区域过曝占比",
+                "value": 0.0,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 4,
+                "state": "pass"
+              },
+              {
+                "key": "dark",
+                "label": "胶路区域暗部占比",
+                "value": 24.18,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 25,
+                "state": "pass"
+              },
+              {
+                "key": "focus",
+                "label": "胶路区域清晰度",
+                "value": 254.4,
+                "unit": "",
+                "minimum": 12,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "coverage",
+                "label": "胶路覆盖率",
+                "value": 100.0,
+                "unit": "%",
+                "minimum": 92,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "gap",
+                "label": "最长疑似缺口",
+                "value": 0.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 12,
+                "state": "pass"
+              },
+              {
+                "key": "thin",
+                "label": "胶宽 P10",
+                "value": 11.1,
+                "unit": "px",
+                "minimum": 6,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "thick",
+                "label": "胶宽 P90",
+                "value": 25.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 26,
+                "state": "pass"
+              },
+              {
+                "key": "spread",
+                "label": "胶宽波动",
+                "value": 13.9,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 14,
+                "state": "pass"
+              },
+              {
+                "key": "spill",
+                "label": "越界溢胶面积",
+                "value": 0,
+                "unit": "px²",
+                "minimum": null,
+                "maximum": 100,
+                "state": "pass"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "filename": "OK-01-双电容胶路.png",
+      "verdict": "ok",
+      "result": {
+        "sequence": 2,
+        "status": "ok",
+        "located": true,
+        "pose": {
+          "boardCenterPx": [
+            783.3,
+            510.7
+          ],
+          "angleDeg": 3.6,
+          "imageSizePx": [
+            1672,
+            941
+          ],
+          "boardCornersPx": [
+            [
+              243.4,
+              183.1
+            ],
+            [
+              1342.4,
+              252.2
+            ],
+            [
+              1364.4,
+              825.1
+            ],
+            [
+              182.8,
+              782.4
+            ]
+          ],
+          "inliers": 80,
+          "matchPct": 70.8,
+          "reprojectionPx": 0.83,
+          "targetPaths": [
+            {
+              "id": "blue_capacitor_front",
+              "label": "蓝色电容前半圈",
+              "pathPx": [
+                [
+                  488.3,
+                  390.8
+                ],
+                [
+                  488.3,
+                  400.6
+                ],
+                [
+                  490.0,
+                  412.6
+                ],
+                [
+                  495.3,
+                  421.9
+                ],
+                [
+                  502.2,
+                  430.0
+                ],
+                [
+                  509.0,
+                  436.6
+                ],
+                [
+                  516.9,
+                  442.2
+                ],
+                [
+                  526.9,
+                  448.0
+                ],
+                [
+                  537.8,
+                  452.7
+                ],
+                [
+                  548.9,
+                  455.2
+                ],
+                [
+                  560.4,
+                  456.1
+                ],
+                [
+                  572.2,
+                  455.9
+                ],
+                [
+                  583.9,
+                  453.5
+                ],
+                [
+                  595.6,
+                  447.9
+                ],
+                [
+                  606.5,
+                  440.4
+                ],
+                [
+                  616.0,
+                  432.2
+                ],
+                [
+                  623.9,
+                  423.0
+                ],
+                [
+                  630.0,
+                  412.2
+                ],
+                [
+                  634.4,
+                  401.2
+                ],
+                [
+                  636.8,
+                  389.7
+                ],
+                [
+                  637.8,
+                  381.1
+                ]
+              ]
+            },
+            {
+              "id": "green_capacitor_front",
+              "label": "绿色电容前半圈",
+              "pathPx": [
+                [
+                  1041.0,
+                  433.1
+                ],
+                [
+                  1042.7,
+                  441.9
+                ],
+                [
+                  1046.3,
+                  453.1
+                ],
+                [
+                  1053.2,
+                  463.0
+                ],
+                [
+                  1062.0,
+                  472.3
+                ],
+                [
+                  1071.6,
+                  480.6
+                ],
+                [
+                  1082.0,
+                  488.0
+                ],
+                [
+                  1093.2,
+                  494.7
+                ],
+                [
+                  1104.7,
+                  500.2
+                ],
+                [
+                  1116.4,
+                  504.2
+                ],
+                [
+                  1128.3,
+                  506.3
+                ],
+                [
+                  1140.0,
+                  505.9
+                ],
+                [
+                  1151.8,
+                  503.7
+                ],
+                [
+                  1163.9,
+                  499.6
+                ],
+                [
+                  1175.3,
+                  494.0
+                ],
+                [
+                  1185.3,
+                  487.1
+                ],
+                [
+                  1193.6,
+                  479.2
+                ],
+                [
+                  1200.1,
+                  471.0
+                ],
+                [
+                  1204.9,
+                  462.6
+                ],
+                [
+                  1208.2,
+                  453.7
+                ],
+                [
+                  1210.2,
+                  446.9
+                ]
+              ]
+            }
+          ],
+          "boardVisibleEdgesPx": [
+            [
+              [
+                265.1,
+                183.9
+              ],
+              [
+                243.4,
+                183.1
+              ],
+              [
+                234.7,
+                215.3
+              ],
+              [
+                226.8,
+                274.4
+              ],
+              [
+                215.4,
+                371.9
+              ],
+              [
+                197.9,
+                502.6
+              ],
+              [
+                186.5,
+                639.4
+              ],
+              [
+                179.4,
+                771.9
+              ],
+              [
+                182.8,
+                782.4
+              ],
+              [
+                256.7,
+                792.0
+              ],
+              [
+                426.3,
+                804.2
+              ],
+              [
+                642.2,
+                817.3
+              ],
+              [
+                845.2,
+                825.1
+              ],
+              [
+                1070.2,
+                828.6
+              ],
+              [
+                1318.1,
+                827.8
+              ],
+              [
+                1364.4,
+                825.1
+              ],
+              [
+                1364.2,
+                726.3
+              ]
+            ],
+            [
+              [
+                1360.5,
+                594.4
+              ],
+              [
+                1357.7,
+                511.4
+              ],
+              [
+                1352.3,
+                407.5
+              ],
+              [
+                1347.8,
+                326.3
+              ],
+              [
+                1342.4,
+                252.2
+              ],
+              [
+                1310.1,
+                248.8
+              ]
+            ]
+          ]
+        },
+        "glue": {
+          "presence": true,
+          "coveragePct": 99.2,
+          "longestGapPx": 2.0,
+          "gapCenterPx": [
+            1388.5,
+            515.9
+          ],
+          "widthP10Px": 9.0,
+          "widthP90Px": 23.0,
+          "widthMedianPx": 17.0,
+          "widthSpreadPx": 14.0,
+          "spillAreaPx2": 75,
+          "residueAreaPx2": 0
+        },
+        "findings": [
+          {
+            "key": "presence",
+            "label": "目标区检测到红胶",
+            "level": "observed"
+          },
+          {
+            "key": "continuity",
+            "label": "胶路覆盖与连续性在测试阈值内",
+            "level": "observed"
+          },
+          {
+            "key": "width",
+            "label": "胶宽在测试带内",
+            "level": "observed"
+          },
+          {
+            "key": "appearance",
+            "label": "宽度分布在测试范围内",
+            "level": "observed"
+          },
+          {
+            "key": "spill",
+            "label": "未见明显越界溢胶",
+            "level": "observed"
+          },
+          {
+            "key": "residue",
+            "label": "未见明显区域外粘胶",
+            "level": "observed"
+          }
+        ],
+        "checks": [
+          {
+            "key": "glare",
+            "label": "胶路区域过曝占比",
+            "value": 0.0,
+            "unit": "%",
+            "minimum": null,
+            "maximum": 4,
+            "state": "pass"
+          },
+          {
+            "key": "dark",
+            "label": "胶路区域暗部占比",
+            "value": 20.55,
+            "unit": "%",
+            "minimum": null,
+            "maximum": 25,
+            "state": "pass"
+          },
+          {
+            "key": "focus",
+            "label": "胶路区域清晰度",
+            "value": 212.82,
+            "unit": "",
+            "minimum": 12,
+            "maximum": null,
+            "state": "pass"
+          },
+          {
+            "key": "coverage",
+            "label": "胶路覆盖率",
+            "value": 99.2,
+            "unit": "%",
+            "minimum": 92,
+            "maximum": null,
+            "state": "pass"
+          },
+          {
+            "key": "gap",
+            "label": "最长疑似缺口",
+            "value": 2.0,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 12,
+            "state": "pass"
+          },
+          {
+            "key": "thin",
+            "label": "胶宽 P10",
+            "value": 9.0,
+            "unit": "px",
+            "minimum": 6,
+            "maximum": null,
+            "state": "pass"
+          },
+          {
+            "key": "thick",
+            "label": "胶宽 P90",
+            "value": 23.0,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 26,
+            "state": "pass"
+          },
+          {
+            "key": "spread",
+            "label": "胶宽波动",
+            "value": 14.0,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 14,
+            "state": "pass"
+          },
+          {
+            "key": "spill",
+            "label": "越界溢胶面积",
+            "value": 75,
+            "unit": "px²",
+            "minimum": null,
+            "maximum": 100,
+            "state": "pass"
+          },
+          {
+            "key": "residue",
+            "label": "区域外粘胶面积",
+            "value": 0,
+            "unit": "px²",
+            "minimum": null,
+            "maximum": 100,
+            "state": "pass"
+          }
+        ],
+        "reason": "蓝色和绿色电容的前半圈胶路均合格",
+        "regions": [
+          {
+            "id": "blue_capacitor_front",
+            "label": "蓝色电容前半圈",
+            "glue": {
+              "presence": true,
+              "coveragePct": 100.0,
+              "longestGapPx": 0.0,
+              "widthP10Px": 9.0,
+              "widthMedianPx": 16.0,
+              "widthP90Px": 23.0,
+              "widthSpreadPx": 14.0,
+              "spillAreaPx2": 75,
+              "residueAreaPx2": 0,
+              "gapCenterPx": null
+            },
+            "status": "ok",
+            "reason": "图像有效，所有胶路指标均在当前配方范围内",
+            "checks": [
+              {
+                "key": "glare",
+                "label": "胶路区域过曝占比",
+                "value": 0.0,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 4,
+                "state": "pass"
+              },
+              {
+                "key": "dark",
+                "label": "胶路区域暗部占比",
+                "value": 15.5,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 25,
+                "state": "pass"
+              },
+              {
+                "key": "focus",
+                "label": "胶路区域清晰度",
+                "value": 250.3,
+                "unit": "",
+                "minimum": 12,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "coverage",
+                "label": "胶路覆盖率",
+                "value": 100.0,
+                "unit": "%",
+                "minimum": 92,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "gap",
+                "label": "最长疑似缺口",
+                "value": 0.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 12,
+                "state": "pass"
+              },
+              {
+                "key": "thin",
+                "label": "胶宽 P10",
+                "value": 9.0,
+                "unit": "px",
+                "minimum": 6,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "thick",
+                "label": "胶宽 P90",
+                "value": 23.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 26,
+                "state": "pass"
+              },
+              {
+                "key": "spread",
+                "label": "胶宽波动",
+                "value": 14.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 14,
+                "state": "pass"
+              },
+              {
+                "key": "spill",
+                "label": "越界溢胶面积",
+                "value": 75,
+                "unit": "px²",
+                "minimum": null,
+                "maximum": 100,
+                "state": "pass"
+              }
+            ]
+          },
+          {
+            "id": "green_capacitor_front",
+            "label": "绿色电容前半圈",
+            "glue": {
+              "presence": true,
+              "coveragePct": 99.2,
+              "longestGapPx": 2.0,
+              "widthP10Px": 11.0,
+              "widthMedianPx": 18.0,
+              "widthP90Px": 22.0,
+              "widthSpreadPx": 11.0,
+              "spillAreaPx2": 0,
+              "residueAreaPx2": 0,
+              "gapCenterPx": [
+                1388.5,
+                515.9
+              ]
+            },
+            "status": "ok",
+            "reason": "图像有效，所有胶路指标均在当前配方范围内",
+            "checks": [
+              {
+                "key": "glare",
+                "label": "胶路区域过曝占比",
+                "value": 0.0,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 4,
+                "state": "pass"
+              },
+              {
+                "key": "dark",
+                "label": "胶路区域暗部占比",
+                "value": 20.55,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 25,
+                "state": "pass"
+              },
+              {
+                "key": "focus",
+                "label": "胶路区域清晰度",
+                "value": 212.82,
+                "unit": "",
+                "minimum": 12,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "coverage",
+                "label": "胶路覆盖率",
+                "value": 99.2,
+                "unit": "%",
+                "minimum": 92,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "gap",
+                "label": "最长疑似缺口",
+                "value": 2.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 12,
+                "state": "pass"
+              },
+              {
+                "key": "thin",
+                "label": "胶宽 P10",
+                "value": 11.0,
+                "unit": "px",
+                "minimum": 6,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "thick",
+                "label": "胶宽 P90",
+                "value": 22.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 26,
+                "state": "pass"
+              },
+              {
+                "key": "spread",
+                "label": "胶宽波动",
+                "value": 11.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 14,
+                "state": "pass"
+              },
+              {
+                "key": "spill",
+                "label": "越界溢胶面积",
+                "value": 0,
+                "unit": "px²",
+                "minimum": null,
+                "maximum": 100,
+                "state": "pass"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "filename": "OK-02-轻微覆盖差异.png",
+      "verdict": "ok",
+      "result": {
+        "sequence": 2,
+        "status": "ok",
+        "located": true,
+        "pose": {
+          "boardCenterPx": [
+            844.9,
+            548.0
+          ],
+          "angleDeg": 3.49,
+          "imageSizePx": [
+            1800,
+            1013
+          ],
+          "boardCornersPx": [
+            [
+              260.9,
+              194.9
+            ],
+            [
+              1452.0,
+              267.5
+            ],
+            [
+              1468.8,
+              888.0
+            ],
+            [
+              197.9,
+              841.7
+            ]
+          ],
+          "inliers": 73,
+          "matchPct": 69.5,
+          "reprojectionPx": 0.98,
+          "targetPaths": [
+            {
+              "id": "blue_capacitor_front",
+              "label": "蓝色电容前半圈",
+              "pathPx": [
+                [
+                  525.4,
+                  419.8
+                ],
+                [
+                  525.4,
+                  430.4
+                ],
+                [
+                  527.2,
+                  443.4
+                ],
+                [
+                  532.9,
+                  453.5
+                ],
+                [
+                  540.3,
+                  462.2
+                ],
+                [
+                  547.7,
+                  469.3
+                ],
+                [
+                  556.3,
+                  475.4
+                ],
+                [
+                  566.9,
+                  481.6
+                ],
+                [
+                  578.8,
+                  486.7
+                ],
+                [
+                  590.8,
+                  489.4
+                ],
+                [
+                  603.1,
+                  490.4
+                ],
+                [
+                  615.8,
+                  490.1
+                ],
+                [
+                  628.5,
+                  487.5
+                ],
+                [
+                  641.1,
+                  481.5
+                ],
+                [
+                  652.9,
+                  473.3
+                ],
+                [
+                  663.2,
+                  464.4
+                ],
+                [
+                  671.7,
+                  454.4
+                ],
+                [
+                  678.3,
+                  442.8
+                ],
+                [
+                  683.0,
+                  430.8
+                ],
+                [
+                  685.7,
+                  418.4
+                ],
+                [
+                  686.8,
+                  409.1
+                ]
+              ]
+            },
+            {
+              "id": "green_capacitor_front",
+              "label": "绿色电容前半圈",
+              "pathPx": [
+                [
+                  1122.8,
+                  464.8
+                ],
+                [
+                  1124.5,
+                  474.3
+                ],
+                [
+                  1128.3,
+                  486.5
+                ],
+                [
+                  1135.7,
+                  497.2
+                ],
+                [
+                  1145.2,
+                  507.3
+                ],
+                [
+                  1155.5,
+                  516.2
+                ],
+                [
+                  1166.8,
+                  524.3
+                ],
+                [
+                  1178.8,
+                  531.5
+                ],
+                [
+                  1191.2,
+                  537.5
+                ],
+                [
+                  1203.9,
+                  541.8
+                ],
+                [
+                  1216.7,
+                  544.0
+                ],
+                [
+                  1229.4,
+                  543.6
+                ],
+                [
+                  1242.2,
+                  541.2
+                ],
+                [
+                  1255.4,
+                  536.8
+                ],
+                [
+                  1267.8,
+                  530.7
+                ],
+                [
+                  1278.7,
+                  523.1
+                ],
+                [
+                  1287.8,
+                  514.6
+                ],
+                [
+                  1294.9,
+                  505.7
+                ],
+                [
+                  1300.2,
+                  496.6
+                ],
+                [
+                  1303.9,
+                  486.9
+                ],
+                [
+                  1306.1,
+                  479.5
+                ]
+              ]
+            }
+          ],
+          "boardVisibleEdgesPx": [
+            [
+              [
+                284.3,
+                195.7
+              ],
+              [
+                260.9,
+                194.9
+              ],
+              [
+                251.6,
+                229.9
+              ],
+              [
+                243.3,
+                294.2
+              ],
+              [
+                231.3,
+                399.8
+              ],
+              [
+                213.0,
+                541.0
+              ],
+              [
+                201.2,
+                688.3
+              ],
+              [
+                194.2,
+                830.5
+              ],
+              [
+                197.9,
+                841.7
+              ],
+              [
+                277.0,
+                852.0
+              ],
+              [
+                458.8,
+                865.1
+              ],
+              [
+                690.5,
+                879.2
+              ],
+              [
+                908.8,
+                887.8
+              ],
+              [
+                1151.1,
+                891.6
+              ],
+              [
+                1418.7,
+                890.8
+              ],
+              [
+                1468.8,
+                888.0
+              ],
+              [
+                1469.8,
+                781.6
+              ]
+            ],
+            [
+              [
+                1467.4,
+                639.1
+              ],
+              [
+                1465.5,
+                549.3
+              ],
+              [
+                1460.9,
+                436.5
+              ],
+              [
+                1457.0,
+                348.3
+              ],
+              [
+                1452.0,
+                267.5
+              ],
+              [
+                1416.9,
+                263.8
+              ]
+            ]
+          ]
+        },
+        "glue": {
+          "presence": true,
+          "coveragePct": 97.7,
+          "longestGapPx": 6.0,
+          "gapCenterPx": [
+            1387.9,
+            517.8
+          ],
+          "widthP10Px": 10.1,
+          "widthP90Px": 24.0,
+          "widthMedianPx": 17.0,
+          "widthSpreadPx": 13.9,
+          "spillAreaPx2": 19,
+          "residueAreaPx2": 0
+        },
+        "findings": [
+          {
+            "key": "presence",
+            "label": "目标区检测到红胶",
+            "level": "observed"
+          },
+          {
+            "key": "continuity",
+            "label": "胶路覆盖与连续性在测试阈值内",
+            "level": "observed"
+          },
+          {
+            "key": "width",
+            "label": "胶宽在测试带内",
+            "level": "observed"
+          },
+          {
+            "key": "appearance",
+            "label": "宽度分布在测试范围内",
+            "level": "observed"
+          },
+          {
+            "key": "spill",
+            "label": "未见明显越界溢胶",
+            "level": "observed"
+          },
+          {
+            "key": "residue",
+            "label": "未见明显区域外粘胶",
+            "level": "observed"
+          }
+        ],
+        "checks": [
+          {
+            "key": "glare",
+            "label": "胶路区域过曝占比",
+            "value": 0.0,
+            "unit": "%",
+            "minimum": null,
+            "maximum": 4,
+            "state": "pass"
+          },
+          {
+            "key": "dark",
+            "label": "胶路区域暗部占比",
+            "value": 11.97,
+            "unit": "%",
+            "minimum": null,
+            "maximum": 25,
+            "state": "pass"
+          },
+          {
+            "key": "focus",
+            "label": "胶路区域清晰度",
+            "value": 242.9,
+            "unit": "",
+            "minimum": 12,
+            "maximum": null,
+            "state": "pass"
+          },
+          {
+            "key": "coverage",
+            "label": "胶路覆盖率",
+            "value": 97.7,
+            "unit": "%",
+            "minimum": 92,
+            "maximum": null,
+            "state": "pass"
+          },
+          {
+            "key": "gap",
+            "label": "最长疑似缺口",
+            "value": 6.0,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 12,
+            "state": "pass"
+          },
+          {
+            "key": "thin",
+            "label": "胶宽 P10",
+            "value": 10.1,
+            "unit": "px",
+            "minimum": 6,
+            "maximum": null,
+            "state": "pass"
+          },
+          {
+            "key": "thick",
+            "label": "胶宽 P90",
+            "value": 24.0,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 26,
+            "state": "pass"
+          },
+          {
+            "key": "spread",
+            "label": "胶宽波动",
+            "value": 13.9,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 14,
+            "state": "pass"
+          },
+          {
+            "key": "spill",
+            "label": "越界溢胶面积",
+            "value": 19,
+            "unit": "px²",
+            "minimum": null,
+            "maximum": 100,
+            "state": "pass"
+          },
+          {
+            "key": "residue",
+            "label": "区域外粘胶面积",
+            "value": 0,
+            "unit": "px²",
+            "minimum": null,
+            "maximum": 100,
+            "state": "pass"
+          }
+        ],
+        "reason": "蓝色和绿色电容的前半圈胶路均合格",
+        "regions": [
+          {
+            "id": "blue_capacitor_front",
+            "label": "蓝色电容前半圈",
+            "glue": {
+              "presence": true,
+              "coveragePct": 100.0,
+              "longestGapPx": 0.0,
+              "widthP10Px": 11.9,
+              "widthMedianPx": 16.0,
+              "widthP90Px": 23.3,
+              "widthSpreadPx": 11.4,
+              "spillAreaPx2": 19,
+              "residueAreaPx2": 0,
+              "gapCenterPx": null
+            },
+            "status": "ok",
+            "reason": "图像有效，所有胶路指标均在当前配方范围内",
+            "checks": [
+              {
+                "key": "glare",
+                "label": "胶路区域过曝占比",
+                "value": 0.0,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 4,
+                "state": "pass"
+              },
+              {
+                "key": "dark",
+                "label": "胶路区域暗部占比",
+                "value": 5.64,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 25,
+                "state": "pass"
+              },
+              {
+                "key": "focus",
+                "label": "胶路区域清晰度",
+                "value": 242.9,
+                "unit": "",
+                "minimum": 12,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "coverage",
+                "label": "胶路覆盖率",
+                "value": 100.0,
+                "unit": "%",
+                "minimum": 92,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "gap",
+                "label": "最长疑似缺口",
+                "value": 0.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 12,
+                "state": "pass"
+              },
+              {
+                "key": "thin",
+                "label": "胶宽 P10",
+                "value": 11.9,
+                "unit": "px",
+                "minimum": 6,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "thick",
+                "label": "胶宽 P90",
+                "value": 23.3,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 26,
+                "state": "pass"
+              },
+              {
+                "key": "spread",
+                "label": "胶宽波动",
+                "value": 11.4,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 14,
+                "state": "pass"
+              },
+              {
+                "key": "spill",
+                "label": "越界溢胶面积",
+                "value": 19,
+                "unit": "px²",
+                "minimum": null,
+                "maximum": 100,
+                "state": "pass"
+              }
+            ]
+          },
+          {
+            "id": "green_capacitor_front",
+            "label": "绿色电容前半圈",
+            "glue": {
+              "presence": true,
+              "coveragePct": 97.7,
+              "longestGapPx": 6.0,
+              "widthP10Px": 10.1,
+              "widthMedianPx": 18.0,
+              "widthP90Px": 24.0,
+              "widthSpreadPx": 13.9,
+              "spillAreaPx2": 0,
+              "residueAreaPx2": 0,
+              "gapCenterPx": [
+                1387.9,
+                517.8
+              ]
+            },
+            "status": "ok",
+            "reason": "图像有效，所有胶路指标均在当前配方范围内",
+            "checks": [
+              {
+                "key": "glare",
+                "label": "胶路区域过曝占比",
+                "value": 0.0,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 4,
+                "state": "pass"
+              },
+              {
+                "key": "dark",
+                "label": "胶路区域暗部占比",
+                "value": 11.97,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 25,
+                "state": "pass"
+              },
+              {
+                "key": "focus",
+                "label": "胶路区域清晰度",
+                "value": 248.83,
+                "unit": "",
+                "minimum": 12,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "coverage",
+                "label": "胶路覆盖率",
+                "value": 97.7,
+                "unit": "%",
+                "minimum": 92,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "gap",
+                "label": "最长疑似缺口",
+                "value": 6.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 12,
+                "state": "pass"
+              },
+              {
+                "key": "thin",
+                "label": "胶宽 P10",
+                "value": 10.1,
+                "unit": "px",
+                "minimum": 6,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "thick",
+                "label": "胶宽 P90",
+                "value": 24.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 26,
+                "state": "pass"
+              },
+              {
+                "key": "spread",
+                "label": "胶宽波动",
+                "value": 13.9,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 14,
+                "state": "pass"
+              },
+              {
+                "key": "spill",
+                "label": "越界溢胶面积",
+                "value": 0,
+                "unit": "px²",
+                "minimum": null,
+                "maximum": 100,
+                "state": "pass"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "filename": "OK-03-均匀胶路.png",
+      "verdict": "ok",
+      "result": {
+        "sequence": 2,
+        "status": "ok",
+        "located": true,
+        "pose": {
+          "boardCenterPx": [
+            782.1,
+            510.2
+          ],
+          "angleDeg": 3.81,
+          "imageSizePx": [
+            1672,
+            941
+          ],
+          "boardCornersPx": [
+            [
+              243.9,
+              180.4
+            ],
+            [
+              1345.4,
+              253.8
+            ],
+            [
+              1356.1,
+              824.7
+            ],
+            [
+              182.9,
+              781.8
+            ]
+          ],
+          "inliers": 85,
+          "matchPct": 72.6,
+          "reprojectionPx": 0.94,
+          "targetPaths": [
+            {
+              "id": "blue_capacitor_front",
+              "label": "蓝色电容前半圈",
+              "pathPx": [
+                [
+                  489.6,
+                  390.9
+                ],
+                [
+                  489.6,
+                  400.7
+                ],
+                [
+                  491.2,
+                  412.8
+                ],
+                [
+                  496.4,
+                  422.2
+                ],
+                [
+                  503.3,
+                  430.3
+                ],
+                [
+                  510.1,
+                  436.9
+                ],
+                [
+                  518.0,
+                  442.6
+                ],
+                [
+                  527.9,
+                  448.3
+                ],
+                [
+                  538.9,
+                  453.1
+                ],
+                [
+                  550.0,
+                  455.6
+                ],
+                [
+                  561.5,
+                  456.6
+                ],
+                [
+                  573.2,
+                  456.4
+                ],
+                [
+                  585.0,
+                  454.0
+                ],
+                [
+                  596.7,
+                  448.4
+                ],
+                [
+                  607.7,
+                  440.9
+                ],
+                [
+                  617.3,
+                  432.7
+                ],
+                [
+                  625.3,
+                  423.5
+                ],
+                [
+                  631.5,
+                  412.7
+                ],
+                [
+                  635.9,
+                  401.6
+                ],
+                [
+                  638.4,
+                  390.1
+                ],
+                [
+                  639.5,
+                  381.5
+                ]
+              ]
+            },
+            {
+              "id": "green_capacitor_front",
+              "label": "绿色电容前半圈",
+              "pathPx": [
+                [
+                  1041.8,
+                  434.5
+                ],
+                [
+                  1043.4,
+                  443.4
+                ],
+                [
+                  1046.8,
+                  454.6
+                ],
+                [
+                  1053.5,
+                  464.5
+                ],
+                [
+                  1062.2,
+                  473.8
+                ],
+                [
+                  1071.6,
+                  482.1
+                ],
+                [
+                  1081.9,
+                  489.6
+                ],
+                [
+                  1092.9,
+                  496.3
+                ],
+                [
+                  1104.3,
+                  501.8
+                ],
+                [
+                  1115.9,
+                  505.8
+                ],
+                [
+                  1127.7,
+                  507.9
+                ],
+                [
+                  1139.4,
+                  507.6
+                ],
+                [
+                  1151.1,
+                  505.4
+                ],
+                [
+                  1163.2,
+                  501.4
+                ],
+                [
+                  1174.7,
+                  495.8
+                ],
+                [
+                  1184.7,
+                  488.8
+                ],
+                [
+                  1193.1,
+                  481.0
+                ],
+                [
+                  1199.7,
+                  472.8
+                ],
+                [
+                  1204.7,
+                  464.4
+                ],
+                [
+                  1208.1,
+                  455.5
+                ],
+                [
+                  1210.1,
+                  448.7
+                ]
+              ]
+            }
+          ],
+          "boardVisibleEdgesPx": [
+            [
+              [
+                265.8,
+                181.4
+              ],
+              [
+                243.9,
+                180.4
+              ],
+              [
+                235.1,
+                213.0
+              ],
+              [
+                227.1,
+                272.9
+              ],
+              [
+                215.6,
+                371.2
+              ],
+              [
+                198.0,
+                502.5
+              ],
+              [
+                186.6,
+                639.4
+              ],
+              [
+                179.5,
+                771.4
+              ],
+              [
+                182.9,
+                781.8
+              ],
+              [
+                256.7,
+                791.4
+              ],
+              [
+                425.8,
+                803.6
+              ],
+              [
+                640.6,
+                816.6
+              ],
+              [
+                842.2,
+                824.5
+              ],
+              [
+                1065.1,
+                828.0
+              ],
+              [
+                1310.3,
+                827.3
+              ],
+              [
+                1356.1,
+                824.7
+              ],
+              [
+                1357.9,
+                727.0
+              ]
+            ],
+            [
+              [
+                1356.7,
+                596.1
+              ],
+              [
+                1355.6,
+                513.4
+              ],
+              [
+                1352.3,
+                409.6
+              ],
+              [
+                1349.3,
+                328.3
+              ],
+              [
+                1345.4,
+                253.8
+              ],
+              [
+                1313.3,
+                250.2
+              ]
+            ]
+          ]
+        },
+        "glue": {
+          "presence": true,
+          "coveragePct": 100.0,
+          "longestGapPx": 0.0,
+          "gapCenterPx": null,
+          "widthP10Px": 10.0,
+          "widthP90Px": 25.0,
+          "widthMedianPx": 18.0,
+          "widthSpreadPx": 13.0,
+          "spillAreaPx2": 66,
+          "residueAreaPx2": 0
+        },
+        "findings": [
+          {
+            "key": "presence",
+            "label": "目标区检测到红胶",
+            "level": "observed"
+          },
+          {
+            "key": "continuity",
+            "label": "胶路覆盖与连续性在测试阈值内",
+            "level": "observed"
+          },
+          {
+            "key": "width",
+            "label": "胶宽在测试带内",
+            "level": "observed"
+          },
+          {
+            "key": "appearance",
+            "label": "宽度分布在测试范围内",
+            "level": "observed"
+          },
+          {
+            "key": "spill",
+            "label": "未见明显越界溢胶",
+            "level": "observed"
+          },
+          {
+            "key": "residue",
+            "label": "未见明显区域外粘胶",
+            "level": "observed"
+          }
+        ],
+        "checks": [
+          {
+            "key": "glare",
+            "label": "胶路区域过曝占比",
+            "value": 0.0,
+            "unit": "%",
+            "minimum": null,
+            "maximum": 4,
+            "state": "pass"
+          },
+          {
+            "key": "dark",
+            "label": "胶路区域暗部占比",
+            "value": 12.85,
+            "unit": "%",
+            "minimum": null,
+            "maximum": 25,
+            "state": "pass"
+          },
+          {
+            "key": "focus",
+            "label": "胶路区域清晰度",
+            "value": 224.81,
+            "unit": "",
+            "minimum": 12,
+            "maximum": null,
+            "state": "pass"
+          },
+          {
+            "key": "coverage",
+            "label": "胶路覆盖率",
+            "value": 100.0,
+            "unit": "%",
+            "minimum": 92,
+            "maximum": null,
+            "state": "pass"
+          },
+          {
+            "key": "gap",
+            "label": "最长疑似缺口",
+            "value": 0.0,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 12,
+            "state": "pass"
+          },
+          {
+            "key": "thin",
+            "label": "胶宽 P10",
+            "value": 10.0,
+            "unit": "px",
+            "minimum": 6,
+            "maximum": null,
+            "state": "pass"
+          },
+          {
+            "key": "thick",
+            "label": "胶宽 P90",
+            "value": 25.0,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 26,
+            "state": "pass"
+          },
+          {
+            "key": "spread",
+            "label": "胶宽波动",
+            "value": 13.0,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 14,
+            "state": "pass"
+          },
+          {
+            "key": "spill",
+            "label": "越界溢胶面积",
+            "value": 66,
+            "unit": "px²",
+            "minimum": null,
+            "maximum": 100,
+            "state": "pass"
+          },
+          {
+            "key": "residue",
+            "label": "区域外粘胶面积",
+            "value": 0,
+            "unit": "px²",
+            "minimum": null,
+            "maximum": 100,
+            "state": "pass"
+          }
+        ],
+        "reason": "蓝色和绿色电容的前半圈胶路均合格",
+        "regions": [
+          {
+            "id": "blue_capacitor_front",
+            "label": "蓝色电容前半圈",
+            "glue": {
+              "presence": true,
+              "coveragePct": 100.0,
+              "longestGapPx": 0.0,
+              "widthP10Px": 10.0,
+              "widthMedianPx": 15.0,
+              "widthP90Px": 22.0,
+              "widthSpreadPx": 12.0,
+              "spillAreaPx2": 66,
+              "residueAreaPx2": 0,
+              "gapCenterPx": null
+            },
+            "status": "ok",
+            "reason": "图像有效，所有胶路指标均在当前配方范围内",
+            "checks": [
+              {
+                "key": "glare",
+                "label": "胶路区域过曝占比",
+                "value": 0.0,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 4,
+                "state": "pass"
+              },
+              {
+                "key": "dark",
+                "label": "胶路区域暗部占比",
+                "value": 8.38,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 25,
+                "state": "pass"
+              },
+              {
+                "key": "focus",
+                "label": "胶路区域清晰度",
+                "value": 236.04,
+                "unit": "",
+                "minimum": 12,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "coverage",
+                "label": "胶路覆盖率",
+                "value": 100.0,
+                "unit": "%",
+                "minimum": 92,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "gap",
+                "label": "最长疑似缺口",
+                "value": 0.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 12,
+                "state": "pass"
+              },
+              {
+                "key": "thin",
+                "label": "胶宽 P10",
+                "value": 10.0,
+                "unit": "px",
+                "minimum": 6,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "thick",
+                "label": "胶宽 P90",
+                "value": 22.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 26,
+                "state": "pass"
+              },
+              {
+                "key": "spread",
+                "label": "胶宽波动",
+                "value": 12.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 14,
+                "state": "pass"
+              },
+              {
+                "key": "spill",
+                "label": "越界溢胶面积",
+                "value": 66,
+                "unit": "px²",
+                "minimum": null,
+                "maximum": 100,
+                "state": "pass"
+              }
+            ]
+          },
+          {
+            "id": "green_capacitor_front",
+            "label": "绿色电容前半圈",
+            "glue": {
+              "presence": true,
+              "coveragePct": 100.0,
+              "longestGapPx": 0.0,
+              "widthP10Px": 12.0,
+              "widthMedianPx": 21.0,
+              "widthP90Px": 25.0,
+              "widthSpreadPx": 13.0,
+              "spillAreaPx2": 0,
+              "residueAreaPx2": 0,
+              "gapCenterPx": null
+            },
+            "status": "ok",
+            "reason": "图像有效，所有胶路指标均在当前配方范围内",
+            "checks": [
+              {
+                "key": "glare",
+                "label": "胶路区域过曝占比",
+                "value": 0.0,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 4,
+                "state": "pass"
+              },
+              {
+                "key": "dark",
+                "label": "胶路区域暗部占比",
+                "value": 12.85,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 25,
+                "state": "pass"
+              },
+              {
+                "key": "focus",
+                "label": "胶路区域清晰度",
+                "value": 224.81,
+                "unit": "",
+                "minimum": 12,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "coverage",
+                "label": "胶路覆盖率",
+                "value": 100.0,
+                "unit": "%",
+                "minimum": 92,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "gap",
+                "label": "最长疑似缺口",
+                "value": 0.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 12,
+                "state": "pass"
+              },
+              {
+                "key": "thin",
+                "label": "胶宽 P10",
+                "value": 12.0,
+                "unit": "px",
+                "minimum": 6,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "thick",
+                "label": "胶宽 P90",
+                "value": 25.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 26,
+                "state": "pass"
+              },
+              {
+                "key": "spread",
+                "label": "胶宽波动",
+                "value": 13.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 14,
+                "state": "pass"
+              },
+              {
+                "key": "spill",
+                "label": "越界溢胶面积",
+                "value": 0,
+                "unit": "px²",
+                "minimum": null,
+                "maximum": 100,
+                "state": "pass"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "filename": "OK-04-连续胶路.png",
+      "verdict": "ok",
+      "result": {
+        "sequence": 2,
+        "status": "ok",
+        "located": true,
+        "pose": {
+          "boardCenterPx": [
+            782.3,
+            509.4
+          ],
+          "angleDeg": 3.82,
+          "imageSizePx": [
+            1672,
+            941
+          ],
+          "boardCornersPx": [
+            [
+              240.0,
+              178.9
+            ],
+            [
+              1347.6,
+              252.8
+            ],
+            [
+              1357.9,
+              824.5
+            ],
+            [
+              183.6,
+              781.4
+            ]
+          ],
+          "inliers": 42,
+          "matchPct": 53.2,
+          "reprojectionPx": 0.98,
+          "targetPaths": [
+            {
+              "id": "blue_capacitor_front",
+              "label": "蓝色电容前半圈",
+              "pathPx": [
+                [
+                  488.1,
+                  390.4
+                ],
+                [
+                  488.2,
+                  400.3
+                ],
+                [
+                  489.9,
+                  412.4
+                ],
+                [
+                  495.2,
+                  421.8
+                ],
+                [
+                  502.1,
+                  430.0
+                ],
+                [
+                  509.0,
+                  436.6
+                ],
+                [
+                  517.0,
+                  442.3
+                ],
+                [
+                  527.0,
+                  448.1
+                ],
+                [
+                  538.0,
+                  452.8
+                ],
+                [
+                  549.2,
+                  455.4
+                ],
+                [
+                  560.7,
+                  456.4
+                ],
+                [
+                  572.5,
+                  456.1
+                ],
+                [
+                  584.3,
+                  453.8
+                ],
+                [
+                  596.0,
+                  448.2
+                ],
+                [
+                  607.0,
+                  440.6
+                ],
+                [
+                  616.6,
+                  432.4
+                ],
+                [
+                  624.5,
+                  423.1
+                ],
+                [
+                  630.7,
+                  412.3
+                ],
+                [
+                  635.1,
+                  401.2
+                ],
+                [
+                  637.6,
+                  389.7
+                ],
+                [
+                  638.6,
+                  381.0
+                ]
+              ]
+            },
+            {
+              "id": "green_capacitor_front",
+              "label": "绿色电容前半圈",
+              "pathPx": [
+                [
+                  1042.7,
+                  434.3
+                ],
+                [
+                  1044.2,
+                  443.1
+                ],
+                [
+                  1047.7,
+                  454.4
+                ],
+                [
+                  1054.4,
+                  464.3
+                ],
+                [
+                  1063.1,
+                  473.7
+                ],
+                [
+                  1072.6,
+                  482.0
+                ],
+                [
+                  1083.0,
+                  489.5
+                ],
+                [
+                  1094.0,
+                  496.2
+                ],
+                [
+                  1105.5,
+                  501.7
+                ],
+                [
+                  1117.1,
+                  505.8
+                ],
+                [
+                  1128.9,
+                  507.9
+                ],
+                [
+                  1140.6,
+                  507.6
+                ],
+                [
+                  1152.4,
+                  505.3
+                ],
+                [
+                  1164.6,
+                  501.3
+                ],
+                [
+                  1176.1,
+                  495.7
+                ],
+                [
+                  1186.1,
+                  488.7
+                ],
+                [
+                  1194.6,
+                  480.9
+                ],
+                [
+                  1201.1,
+                  472.7
+                ],
+                [
+                  1206.2,
+                  464.3
+                ],
+                [
+                  1209.6,
+                  455.4
+                ],
+                [
+                  1211.6,
+                  448.6
+                ]
+              ]
+            }
+          ],
+          "boardVisibleEdgesPx": [
+            [
+              [
+                262.0,
+                179.8
+              ],
+              [
+                240.0,
+                178.9
+              ],
+              [
+                231.3,
+                211.7
+              ],
+              [
+                223.8,
+                271.9
+              ],
+              [
+                213.0,
+                370.6
+              ],
+              [
+                196.4,
+                502.2
+              ],
+              [
+                186.0,
+                639.2
+              ],
+              [
+                180.0,
+                771.0
+              ],
+              [
+                183.6,
+                781.4
+              ],
+              [
+                257.5,
+                791.0
+              ],
+              [
+                426.8,
+                803.2
+              ],
+              [
+                641.7,
+                816.3
+              ],
+              [
+                843.5,
+                824.2
+              ],
+              [
+                1066.6,
+                827.8
+              ],
+              [
+                1312.0,
+                827.1
+              ],
+              [
+                1357.9,
+                824.5
+              ],
+              [
+                1359.7,
+                727.1
+              ]
+            ],
+            [
+              [
+                1358.7,
+                596.2
+              ],
+              [
+                1357.6,
+                513.4
+              ],
+              [
+                1354.3,
+                409.4
+              ],
+              [
+                1351.5,
+                327.7
+              ],
+              [
+                1347.6,
+                252.8
+              ],
+              [
+                1315.3,
+                249.2
+              ]
+            ]
+          ]
+        },
+        "glue": {
+          "presence": true,
+          "coveragePct": 100.0,
+          "longestGapPx": 0.0,
+          "gapCenterPx": null,
+          "widthP10Px": 12.1,
+          "widthP90Px": 26.0,
+          "widthMedianPx": 19.0,
+          "widthSpreadPx": 13.9,
+          "spillAreaPx2": 64,
+          "residueAreaPx2": 0
+        },
+        "findings": [
+          {
+            "key": "presence",
+            "label": "目标区检测到红胶",
+            "level": "observed"
+          },
+          {
+            "key": "continuity",
+            "label": "胶路覆盖与连续性在测试阈值内",
+            "level": "observed"
+          },
+          {
+            "key": "width",
+            "label": "胶宽在测试带内",
+            "level": "observed"
+          },
+          {
+            "key": "appearance",
+            "label": "宽度分布在测试范围内",
+            "level": "observed"
+          },
+          {
+            "key": "spill",
+            "label": "未见明显越界溢胶",
+            "level": "observed"
+          },
+          {
+            "key": "residue",
+            "label": "未见明显区域外粘胶",
+            "level": "observed"
+          }
+        ],
+        "checks": [
+          {
+            "key": "glare",
+            "label": "胶路区域过曝占比",
+            "value": 0.0,
+            "unit": "%",
+            "minimum": null,
+            "maximum": 4,
+            "state": "pass"
+          },
+          {
+            "key": "dark",
+            "label": "胶路区域暗部占比",
+            "value": 1.47,
+            "unit": "%",
+            "minimum": null,
+            "maximum": 25,
+            "state": "pass"
+          },
+          {
+            "key": "focus",
+            "label": "胶路区域清晰度",
+            "value": 438.57,
+            "unit": "",
+            "minimum": 12,
+            "maximum": null,
+            "state": "pass"
+          },
+          {
+            "key": "coverage",
+            "label": "胶路覆盖率",
+            "value": 100.0,
+            "unit": "%",
+            "minimum": 92,
+            "maximum": null,
+            "state": "pass"
+          },
+          {
+            "key": "gap",
+            "label": "最长疑似缺口",
+            "value": 0.0,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 12,
+            "state": "pass"
+          },
+          {
+            "key": "thin",
+            "label": "胶宽 P10",
+            "value": 12.1,
+            "unit": "px",
+            "minimum": 6,
+            "maximum": null,
+            "state": "pass"
+          },
+          {
+            "key": "thick",
+            "label": "胶宽 P90",
+            "value": 26.0,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 26,
+            "state": "pass"
+          },
+          {
+            "key": "spread",
+            "label": "胶宽波动",
+            "value": 13.9,
+            "unit": "px",
+            "minimum": null,
+            "maximum": 14,
+            "state": "pass"
+          },
+          {
+            "key": "spill",
+            "label": "越界溢胶面积",
+            "value": 64,
+            "unit": "px²",
+            "minimum": null,
+            "maximum": 100,
+            "state": "pass"
+          },
+          {
+            "key": "residue",
+            "label": "区域外粘胶面积",
+            "value": 0,
+            "unit": "px²",
+            "minimum": null,
+            "maximum": 100,
+            "state": "pass"
+          }
+        ],
+        "reason": "蓝色和绿色电容的前半圈胶路均合格",
+        "regions": [
+          {
+            "id": "blue_capacitor_front",
+            "label": "蓝色电容前半圈",
+            "glue": {
+              "presence": true,
+              "coveragePct": 100.0,
+              "longestGapPx": 0.0,
+              "widthP10Px": 13.0,
+              "widthMedianPx": 18.0,
+              "widthP90Px": 26.0,
+              "widthSpreadPx": 13.0,
+              "spillAreaPx2": 64,
+              "residueAreaPx2": 0,
+              "gapCenterPx": null
+            },
+            "status": "ok",
+            "reason": "图像有效，所有胶路指标均在当前配方范围内",
+            "checks": [
+              {
+                "key": "glare",
+                "label": "胶路区域过曝占比",
+                "value": 0.0,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 4,
+                "state": "pass"
+              },
+              {
+                "key": "dark",
+                "label": "胶路区域暗部占比",
+                "value": 1.36,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 25,
+                "state": "pass"
+              },
+              {
+                "key": "focus",
+                "label": "胶路区域清晰度",
+                "value": 438.57,
+                "unit": "",
+                "minimum": 12,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "coverage",
+                "label": "胶路覆盖率",
+                "value": 100.0,
+                "unit": "%",
+                "minimum": 92,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "gap",
+                "label": "最长疑似缺口",
+                "value": 0.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 12,
+                "state": "pass"
+              },
+              {
+                "key": "thin",
+                "label": "胶宽 P10",
+                "value": 13.0,
+                "unit": "px",
+                "minimum": 6,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "thick",
+                "label": "胶宽 P90",
+                "value": 26.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 26,
+                "state": "pass"
+              },
+              {
+                "key": "spread",
+                "label": "胶宽波动",
+                "value": 13.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 14,
+                "state": "pass"
+              },
+              {
+                "key": "spill",
+                "label": "越界溢胶面积",
+                "value": 64,
+                "unit": "px²",
+                "minimum": null,
+                "maximum": 100,
+                "state": "pass"
+              }
+            ]
+          },
+          {
+            "id": "green_capacitor_front",
+            "label": "绿色电容前半圈",
+            "glue": {
+              "presence": true,
+              "coveragePct": 100.0,
+              "longestGapPx": 0.0,
+              "widthP10Px": 12.1,
+              "widthMedianPx": 20.0,
+              "widthP90Px": 26.0,
+              "widthSpreadPx": 13.9,
+              "spillAreaPx2": 0,
+              "residueAreaPx2": 0,
+              "gapCenterPx": null
+            },
+            "status": "ok",
+            "reason": "图像有效，所有胶路指标均在当前配方范围内",
+            "checks": [
+              {
+                "key": "glare",
+                "label": "胶路区域过曝占比",
+                "value": 0.0,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 4,
+                "state": "pass"
+              },
+              {
+                "key": "dark",
+                "label": "胶路区域暗部占比",
+                "value": 1.47,
+                "unit": "%",
+                "minimum": null,
+                "maximum": 25,
+                "state": "pass"
+              },
+              {
+                "key": "focus",
+                "label": "胶路区域清晰度",
+                "value": 446.76,
+                "unit": "",
+                "minimum": 12,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "coverage",
+                "label": "胶路覆盖率",
+                "value": 100.0,
+                "unit": "%",
+                "minimum": 92,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "gap",
+                "label": "最长疑似缺口",
+                "value": 0.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 12,
+                "state": "pass"
+              },
+              {
+                "key": "thin",
+                "label": "胶宽 P10",
+                "value": 12.1,
+                "unit": "px",
+                "minimum": 6,
+                "maximum": null,
+                "state": "pass"
+              },
+              {
+                "key": "thick",
+                "label": "胶宽 P90",
+                "value": 26.0,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 26,
+                "state": "pass"
+              },
+              {
+                "key": "spread",
+                "label": "胶宽波动",
+                "value": 13.9,
+                "unit": "px",
+                "minimum": null,
+                "maximum": 14,
+                "state": "pass"
+              },
+              {
+                "key": "spill",
+                "label": "越界溢胶面积",
+                "value": 0,
+                "unit": "px²",
+                "minimum": null,
+                "maximum": 100,
+                "state": "pass"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
