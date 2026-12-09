@@ -310,7 +310,7 @@ test("the monitor speaks the current stage and discards backlogged operation spe
   const old = [
     stage("ready", "机器人已就绪。", time - 4000),
     stage("pick", "机器人拾取物料中。", time - 2000),
-    stage("dispense", "正进行涂胶。", time - 1000),
+    stage("dispense", "正在进行涂胶。", time - 1000),
     stage("inspect", "视觉质检中。", time - 500),
   ];
   const oldQuality = [{
@@ -344,7 +344,7 @@ test("the monitor speaks the current stage and discards backlogged operation spe
     await render({ workcell: { ...workcell, robotWorkState: 2 }, operationAnnouncements: queued });
     assert.equal(spoken.at(-1), "机器人拾取物料中。");
 
-    const caughtUp = [...queued, stage("next-dispense", "正进行涂胶。", time + 3), stage("next-inspect", "视觉质检中。", time + 4)];
+    const caughtUp = [...queued, stage("next-dispense", "正在进行涂胶。", time + 3), stage("next-inspect", "视觉质检中。", time + 4)];
     await render({ operationAnnouncements: caughtUp });
     assert.equal(cancellations, 0);
     assert.deepEqual(spoken.slice(2), ["机器人拾取物料中。"]);
@@ -373,10 +373,10 @@ test("the monitor speaks the current stage and discards backlogged operation spe
     const loading = [...ready, stage("loading-pick", "机器人拾取物料中。", time + 7)];
     await render({ workcell: { ...workcell, robotWorkState: 2 }, operationAnnouncements: loading });
     assert.equal(delayedSettingsSignal.aborted, false);
-    const latest = [...loading, stage("current-dispense", "正进行涂胶。", time + 8)];
+    const latest = [...loading, stage("current-dispense", "正在进行涂胶。", time + 8)];
     await render({ workcell: { ...workcell, robotWorkState: 3 }, operationAnnouncements: latest });
     assert.equal(delayedSettingsSignal.aborted, true);
-    assert.deepEqual(spoken.slice(5), ["正进行涂胶。"]);
+    assert.deepEqual(spoken.slice(5), ["正在进行涂胶。"]);
 
     autoFinish = false;
     const firstReport = { ...oldQuality[0], id: "report-1", turnId: "turn-1", source: "live",

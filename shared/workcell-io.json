@@ -6,7 +6,7 @@
       "0": {"label":"原点状态","stage":null,"speech":"机器人原点等待中。"},
       "1": {"label":"就绪等待","stage":null,"speech":"机器人已就绪。"},
       "2": {"label":"拾取物料","stage":"dispense","speech":"机器人拾取物料中。"},
-      "3": {"label":"涂胶中","stage":"dispense","speech":"正进行涂胶。"},
+      "3": {"label":"涂胶中","stage":"dispense","speech":"正在进行涂胶。"},
       "4": {"label":"视觉检查中","stage":"inspect","speech":"视觉质检中。"},
       "5": {"label":"移动到成品区","stage":null,"end":"ok","speech":"工件移动到成品区。"},
       "6": {"label":"移动到废料区","stage":null,"end":"ng","speech":"工件移动到废料区。"},
