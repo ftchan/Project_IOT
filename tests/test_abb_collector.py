@@ -4,7 +4,9 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
+import time
 import unittest
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 from server.abb_collector import (
@@ -20,7 +22,7 @@ from server.operation import Workcell
 
 
 @contextmanager
-def mock_abb_rws(group=None, *, gripper=None, dispense=None, mode="AUTO"):
+def mock_abb_rws(group=None, *, gripper=None, dispense=None, mode="AUTO", joint=None, faults=None):
     rapid_source = "\n".join([
         "MODULE MainModule",
         "  PROC main()",
@@ -40,8 +42,15 @@ def mock_abb_rws(group=None, *, gripper=None, dispense=None, mode="AUTO"):
         def do_GET(self):
             parts = urlsplit(self.path)
             path = parts.path
+            status, delay = (faults or {}).get(path, (200, 0))
+            if delay:
+                time.sleep(delay)
+            if status != 200:
+                self.send_error(status)
+                return
             if path.endswith("/jointtarget"):
-                body = xml_state("ms-jointtarget", rax_1=15.5, rax_2=-20.0, rax_3=35.2, rax_4=0.0, rax_5=65.0, rax_6=-12.3)
+                body = xml_state("ms-jointtarget", rax_1=joint[0] if joint else 15.5, rax_2=-20.0,
+                                 rax_3=35.2, rax_4=0.0, rax_5=65.0, rax_6=-12.3)
             elif path.endswith("/robtarget"):
                 body = xml_state("ms-robtargets", x=310.0, y=-120.0, z=450.0)
             elif path.endswith("/execution"):
@@ -85,7 +94,10 @@ def mock_abb_rws(group=None, *, gripper=None, dispense=None, mode="AUTO"):
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # The client may have already timed out a deliberately slow request.
 
         def log_message(self, *args):
             pass
@@ -102,6 +114,40 @@ def mock_abb_rws(group=None, *, gripper=None, dispense=None, mode="AUTO"):
 
 
 class AbbLiveIntegrationTests(unittest.TestCase):
+    def test_slow_tcp_and_optional_reads_do_not_discard_moving_joint_samples(self):
+        joint = [15.5]
+        faults = {}
+        with TemporaryDirectory() as tmp, mock_abb_rws(gripper=[0], dispense=[0], mode="MANR", joint=joint, faults=faults) as url:
+            cell = Workcell(Path(tmp) / "workcell.json")
+            client = build_rws_client(url)
+            cache = RwsPollingCache()
+            initial = poll_abb_once(client, url, task="", cache=cache)
+            self.assertTrue(initial.tcpValid)
+            cell.observe("abb", initial)
+
+            joint[0] = 31.5
+            faults.update({
+                "/rw/motionsystem/mechunits/ROB_1/robtarget": (200, 1.0),
+                "/rw/rapid/execution": (503, 0),
+                "/rw/iosystem/signals/Local/DSQC/do_jiazhua": (200, 1.0),
+                "/rw/iosystem/signals/Local/DSQC/DO10_3": (200, 1.0),
+            })
+            cache.resources.pop("execution")
+            started = time.monotonic()
+            moved = poll_abb_once(client, url, task="", cache=cache)
+            self.assertLess(time.monotonic() - started, 1.6)
+            self.assertEqual(moved.joints[0], 31.5)
+            self.assertFalse(moved.tcpValid)
+            self.assertFalse(moved.gripperFresh)
+            self.assertFalse(moved.dispenseFresh)
+            self.assertIsNone(moved.execState)
+            cell.observe("abb", moved)
+            self.assertEqual(cell.status()["abb"], "online")
+
+            faults["/rw/motionsystem/mechunits/ROB_1/jointtarget"] = (503, 0)
+            with self.assertRaises(HTTPError):
+                poll_abb_once(client, url, task="", cache=cache)
+
     def test_manual_gripper_and_dispense_reads_are_fresh_with_cached_signal_list(self):
         gripper = [0]
         dispense = [0]

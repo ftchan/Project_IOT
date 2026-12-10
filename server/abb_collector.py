@@ -43,6 +43,9 @@ ROOT = Path(__file__).resolve().parents[1]
 LINE = PROCESS["line"]
 DEFAULT_ABB_URL = "http://192.168.125.1"
 RWS_TIMEOUT = 2.2
+RWS_OPTIONAL_TIMEOUT = 0.25
+RWS_SAMPLE_BUDGET = 1.0
+MANUAL_OUTPUT_INTERVAL = 0.12
 MAX_RWS_BYTES = 2 * 1024 * 1024
 MIN_MOTION_INTERVAL = 0.4
 IDLE_MOTION_INTERVAL = 1.2
@@ -108,11 +111,27 @@ def build_rws_client(url: str, user: str = "", password: str = ""):
 
 def rws_get(client, url: str, timeout: float = RWS_TIMEOUT) -> bytes:
     request = Request(url, headers={"Cache-Control": "no-cache"})
-    with client.open(request, timeout=timeout) as response:
-        data = response.read(MAX_RWS_BYTES + 1)
+    try:
+        with client.open(request, timeout=timeout) as response:
+            data = response.read(MAX_RWS_BYTES + 1)
+    except HTTPError as error:
+        error.close()
+        raise
     if len(data) > MAX_RWS_BYTES:
         raise ValueError("机器人 RWS 响应超过 2 MiB 限制")
     return data
+
+
+class RwsReadBudget:
+    def __init__(self, client, deadline):
+        self.client = client
+        self.deadline = deadline
+
+    def open(self, request, timeout):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("RWS optional reads reached the sample deadline")
+        return self.client.open(request, timeout=min(timeout, RWS_OPTIONAL_TIMEOUT, remaining))
 
 
 def _parse_rws_items(raw: bytes, kind: str | None = None, title: str | None = None) -> list[dict[str, str]]:
@@ -163,11 +182,7 @@ def rws_state(client, url: str, kind: str, title: str | None = None, timeout: fl
 def rws_optional_state(client, url: str, kind: str, title: str | None = None, timeout: float = RWS_TIMEOUT):
     try:
         return rws_state(client, url, kind, title=title, timeout=timeout)
-    except HTTPError as error:
-        if error.code in (400, 403, 404, 405, 501):
-            return None
-        raise
-    except (ValueError, ElementTree.ParseError, json.JSONDecodeError):
+    except (OSError, ValueError, ElementTree.ParseError):
         return None
 
 
@@ -356,7 +371,7 @@ class RwsPollingCache:
     def read(self, key, interval, fetch):
         now = time.monotonic()
         item = self.resources.get(key)
-        if item is not None and now - item[0] < interval:
+        if item is not None and now - item[0] < (min(interval, 0.4) if item[1] is None else interval):
             return item[1]
         value = fetch()
         self.resources[key] = time.monotonic(), value
@@ -373,6 +388,7 @@ def poll_abb_once(
     include_signals: bool = True,
     cache: RwsPollingCache | None = None,
 ) -> AbbObservation:
+    optional = RwsReadBudget(client, time.monotonic() + RWS_SAMPLE_BUDGET)
     base = base_url.rstrip("/")
     unit_url = f"{base}/rw/motionsystem/mechunits/{quote(unit, safe='')}"
     joints_row = rws_state(client, unit_url + "/jointtarget", "ms-jointtarget")
@@ -381,113 +397,74 @@ def poll_abb_once(
     def read(key, interval, fetch):
         return cache.read(key, interval, fetch) if cache else fetch()
 
+    use_default_tcp = not tool or bool(cache and cache.use_default_tcp)
     tcp_row = None
-    if tool and not (cache and cache.use_default_tcp):
+    if not use_default_tcp:
+        try:
+            tcp_row = rws_state(optional, unit_url + "/robtarget?" + urlencode({"coordinate": "Base", "tool": tool}),
+                                "ms-robtargets")
+        except HTTPError as error:
+            use_default_tcp = error.code in (400, 403, 404, 405, 501)
+        except (ValueError, ElementTree.ParseError):
+            use_default_tcp = True
+        except OSError:
+            pass
+    if use_default_tcp:
         tcp_row = rws_optional_state(
-            client,
-            unit_url + "/robtarget?" + urlencode({"coordinate": "Base", "tool": tool}),
-            "ms-robtargets",
-        )
-    if tcp_row is None:
-        tcp_row = rws_optional_state(
-            client,
+            optional,
             unit_url + "/robtarget?" + urlencode({"coordinate": "Base"}),
             "ms-robtargets",
         )
         if tcp_row is not None and cache:
             cache.use_default_tcp = True
     rotation, origin = transform if transform is not None else default_base_transform()
-    tcp_valid = bool(tcp_row and all(axis in tcp_row for axis in ("x", "y", "z")))
+    try:
+        coordinates = [float(tcp_row[axis]) for axis in "xyz"] if tcp_row else []
+    except (KeyError, ValueError):
+        coordinates = []
+    tcp_valid = bool(coordinates and all(map(math.isfinite, coordinates)))
     if tcp_valid:
-        position = (rotation @ (np.array([float(tcp_row[axis]) for axis in "xyz"]) / 1000.0) + origin).tolist()
+        position = (rotation @ (np.array(coordinates) / 1000.0) + origin).tolist()
     else:
         position = origin.tolist()
 
-    exec_row = read("execution", 1.0, lambda: rws_state(client, base + "/rw/rapid/execution", "rap-execution"))
-    exec_state = (exec_row.get("ctrlexecstate") or "").strip().lower()
+    exec_row = read("execution", 1.0, lambda: rws_optional_state(optional, base + "/rw/rapid/execution", "rap-execution"))
+    exec_state = (exec_row or {}).get("ctrlexecstate", "").strip().lower()
     if exec_state not in {"running", "stopped"}:
-        raise ValueError("RAPID 运行状态不可用")
+        exec_state = None
 
     running = exec_state == "running"
-    if cache:
+    if cache and exec_state is not None:
         if running != cache.running:
             cache.resources.pop("signals", None)
             cache.resources.pop("pointer", None)
             cache.resources.pop("opmode", None)
         cache.running = running
 
-    opmode_row = read("opmode", 8.0, lambda: rws_optional_state(client, base + "/rw/panel/opmode", "pnl-opmode"))
+    opmode_row = read("opmode", 8.0, lambda: rws_optional_state(optional, base + "/rw/panel/opmode", "pnl-opmode"))
     op_mode = (opmode_row.get("opmode") or "").strip().upper() if opmode_row else None
-
-    ctrl_row = read("ctrlstate", 4.0, lambda: rws_optional_state(client, base + "/rw/panel/ctrlstate", "pnl-ctrlstate"))
-    ctrl_state = (ctrl_row.get("ctrlstate") or "").strip().lower() if ctrl_row else None
-
-    speed_row = read("speedratio", 8.0, lambda: rws_optional_state(client, base + "/rw/panel/speedratio", "pnl-speedratio"))
-    speed_ratio = None
-    if speed_row and (raw_speed := (speed_row.get("speedratio") or "").strip()):
-        try:
-            speed_ratio = max(0, min(100, int(round(float(raw_speed)))))
-        except ValueError:
-            speed_ratio = None
-
-    module_name, routine_name, program, line = None, None, "", None
-    if task:
-        q_task = quote(task, safe="")
-        # RobotWare 6.0x exposes the live program pointer at /rw/rapid/tasks/{task}/execution
-        # with <li class="rap-pcp" title="pcp"><span class="module">...</span><span class="routine">...</span><span class="startline">...</span></li>.
-        exec_pcp = read("pointer", 1.6 if running else 6.0, lambda: rws_optional_state(
-            client,
-            f"{base}/rw/rapid/tasks/{q_task}/execution",
-            "rap-pcp",
-            title="pcp",
-        ))
-        if exec_pcp:
-            module_name = (exec_pcp.get("module") or "").strip() or None
-            routine_name = (exec_pcp.get("routine") or "").strip() or None
-            program = "/".join(v for v in (module_name, routine_name) if v)
-            row = (exec_pcp.get("startline") or "").strip()
-            line = int(row) if row.isdecimal() and int(row) > 0 else None
-        else:
-            # Other RobotWare versions expose /rw/rapid/tasks/{task}/pcp (class pcp-info, title progpointer).
-            pointer = read("fallback-pointer", 2.5 if running else 8.0, lambda: rws_optional_state(
-                client,
-                f"{base}/rw/rapid/tasks/{q_task}/pcp",
-                "pcp-info",
-                title="progpointer",
-            ))
-            if pointer:
-                module_name = (pointer.get("modulename") or pointer.get("modulemame") or "").strip() or None
-                routine_name = (pointer.get("routinename") or "").strip() or None
-                program = "/".join(v for v in (module_name, routine_name) if v)
-                row = (pointer.get("beginposition") or "").partition(",")[0].strip()
-                line = int(row) if row.isdecimal() and int(row) > 0 else None
-            else:
-                active_prog_name = read("active-program", 30.0, lambda: rws_active_program_name(client, base, task))
-                primary_mod = read("primary-module", 60.0, lambda: rws_primary_module_name(client, base, task))
-                module_name = primary_mod or None
-                program = "/".join(v for v in (active_prog_name, primary_mod) if v)
 
     signals, robot_io, group_state, fresh_outputs = (None, None, None, None)
     if include_signals:
         def read_signals():
             try:
-                values, bits = rws_signals(client, base, cache=cache)
+                values, bits = rws_signals(optional, base, cache=cache)
                 return values or None, bits or None
-            except (HTTPError, URLError, OSError, ValueError, ElementTree.ParseError, json.JSONDecodeError):
-                return None, None
+            except (OSError, ValueError, ElementTree.ParseError):
+                return None
 
         cached_signals = cache.resources.get("signals") if cache else None
         manual = op_mode in manual_robot_modes
         signal_interval = 1.5 if running else 6.0
         if manual and cache and any(address not in cache.manual_output_paths for address in manual_live_outputs):
             signal_interval = 0.4
-        signals, robot_io = read("signals", signal_interval, read_signals)
+        signals, robot_io = read("signals", signal_interval, read_signals) or (None, None)
         fresh_bulk = not cache or cache.resources.get("signals") is not cached_signals
         if fresh_bulk:
             group_state = robot_state_from_signals(signals)
         if cache and cache.group_path and not fresh_bulk:
             try:
-                row = rws_optional_state(client, f"{base}/rw/iosystem/signals/{cache.group_path}?json=1", "ios-signal")
+                row = rws_optional_state(optional, f"{base}/rw/iosystem/signals/{cache.group_path}?json=1", "ios-signal")
                 if row and row.get("type", "").upper() == "GO":
                     group_state = robot_state_from_signals([
                         AbbSignal(name=ROBOT_STATE_SIGNAL, type="GO", value=float(row["lvalue"])),
@@ -501,25 +478,83 @@ def poll_abb_once(
         if manual:
             fresh_outputs = set()
             if fresh_bulk:
+                if cache:
+                    cache.resources.pop("manual-outputs", None)
                 fresh_outputs.update(address for address in manual_live_outputs if address in (robot_io or {}))
             else:
-                direct_outputs = {}
-                for address, path in list(cache.manual_output_paths.items()):
-                    try:
-                        row = rws_optional_state(client, f"{base}/rw/iosystem/signals/{path}?json=1", "ios-signal")
-                        bit = output_level(row.get("lvalue", "").strip()) if row and row.get("type", "").upper() == "DO" else None
-                    except (HTTPError, URLError, OSError, ValueError):
-                        continue
-                    if bit is None:
-                        cache.manual_output_paths.pop(address)
-                    else:
-                        direct_outputs[address] = bit
+                def read_manual_outputs():
+                    outputs = {}
+                    for address, path in list(cache.manual_output_paths.items()):
+                        try:
+                            row = rws_state(optional, f"{base}/rw/iosystem/signals/{path}?json=1", "ios-signal")
+                        except HTTPError as error:
+                            if error.code in (400, 403, 404, 405, 501):
+                                cache.manual_output_paths.pop(address)
+                            continue
+                        except (OSError, ValueError, ElementTree.ParseError):
+                            continue
+                        bit = output_level(row.get("lvalue", "").strip()) if row.get("type", "").upper() == "DO" else None
+                        if bit is not None:
+                            outputs[address] = bit
+                    return outputs
+
+                cached_outputs = cache.resources.get("manual-outputs")
+                direct_outputs = read("manual-outputs", MANUAL_OUTPUT_INTERVAL, read_manual_outputs)
+                if cache.resources.get("manual-outputs") is not cached_outputs:
+                    fresh_outputs.update(direct_outputs)
                 if direct_outputs:
                     robot_io = {**(robot_io or {}), **direct_outputs}
                     signals = [signal.model_copy(update={"value": direct_outputs[address]})
                                if signal.type == "DO" and (address := output_address(signal.name)) in direct_outputs else signal
                                for signal in signals or ()]
-                    fresh_outputs.update(direct_outputs)
+
+    ctrl_row = read("ctrlstate", 4.0, lambda: rws_optional_state(optional, base + "/rw/panel/ctrlstate", "pnl-ctrlstate"))
+    ctrl_state = (ctrl_row.get("ctrlstate") or "").strip().lower() if ctrl_row else None
+
+    speed_row = read("speedratio", 8.0, lambda: rws_optional_state(optional, base + "/rw/panel/speedratio", "pnl-speedratio"))
+    speed_ratio = None
+    if speed_row and (raw_speed := (speed_row.get("speedratio") or "").strip()):
+        try:
+            speed_ratio = max(0, min(100, int(round(float(raw_speed)))))
+        except ValueError:
+            speed_ratio = None
+
+    module_name, routine_name, program, line = None, None, "", None
+    if task:
+        q_task = quote(task, safe="")
+        # RobotWare 6.0x exposes the live program pointer at /rw/rapid/tasks/{task}/execution
+        # with <li class="rap-pcp" title="pcp"><span class="module">...</span><span class="routine">...</span><span class="startline">...</span></li>.
+        exec_pcp = read("pointer", 1.6 if running else 6.0, lambda: rws_optional_state(
+            optional,
+            f"{base}/rw/rapid/tasks/{q_task}/execution",
+            "rap-pcp",
+            title="pcp",
+        ))
+        if exec_pcp:
+            module_name = (exec_pcp.get("module") or "").strip() or None
+            routine_name = (exec_pcp.get("routine") or "").strip() or None
+            program = "/".join(v for v in (module_name, routine_name) if v)
+            row = (exec_pcp.get("startline") or "").strip()
+            line = int(row) if row.isdecimal() and int(row) > 0 else None
+        else:
+            # Other RobotWare versions expose /rw/rapid/tasks/{task}/pcp (class pcp-info, title progpointer).
+            pointer = read("fallback-pointer", 2.5 if running else 8.0, lambda: rws_optional_state(
+                optional,
+                f"{base}/rw/rapid/tasks/{q_task}/pcp",
+                "pcp-info",
+                title="progpointer",
+            ))
+            if pointer:
+                module_name = (pointer.get("modulename") or pointer.get("modulemame") or "").strip() or None
+                routine_name = (pointer.get("routinename") or "").strip() or None
+                program = "/".join(v for v in (module_name, routine_name) if v)
+                row = (pointer.get("beginposition") or "").partition(",")[0].strip()
+                line = int(row) if row.isdecimal() and int(row) > 0 else None
+            else:
+                active_prog_name = read("active-program", 30.0, lambda: rws_active_program_name(optional, base, task))
+                primary_mod = read("primary-module", 60.0, lambda: rws_primary_module_name(optional, base, task))
+                module_name = primary_mod or None
+                program = "/".join(v for v in (active_prog_name, primary_mod) if v)
 
     return AbbObservation(
         running=running,
@@ -725,12 +760,15 @@ class AbbCollectorManager:
                     fetched_at, source = programs.get(mod_key, (0.0, None))
                     refresh = (not fetched_at or (source is None and now - fetched_at >= 60.0) or
                                (not obs.running and now - fetched_at >= 300.0))
-                    if refresh and (not self._program_fetched_at or now - self._program_fetched_at >= 10.0):
+                    deadline = started + RWS_SAMPLE_BUDGET
+                    if (refresh and deadline - time.monotonic() >= RWS_OPTIONAL_TIMEOUT and
+                            (not self._program_fetched_at or now - self._program_fetched_at >= 10.0)):
                         self._program_fetched_at = now
                         try:
                             base = cfg.url.rstrip("/")
-                            prog_name = rws_active_program_name(client, base, obs.task)
-                            source = fetch_rapid_module(client, base, obs.task, obs.module, obs.routine or "",
+                            program_client = RwsReadBudget(client, deadline)
+                            prog_name = rws_active_program_name(program_client, base, obs.task)
+                            source = fetch_rapid_module(program_client, base, obs.task, obs.module, obs.routine or "",
                                                        program_name=prog_name)
                         except (HTTPError, URLError, OSError, ValueError, ElementTree.ParseError, json.JSONDecodeError):
                             pass  # RAPID source may be unavailable while motion telemetry is healthy.
