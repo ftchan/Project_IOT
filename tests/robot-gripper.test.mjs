@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
-import { MathUtils, Object3D, Quaternion, Vector3 } from "three";
+import { BoxGeometry, MathUtils, Mesh, MeshStandardMaterial, Object3D, Quaternion, Vector3 } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { createServer } from "vite";
 
@@ -297,7 +297,12 @@ test("idle manual gantry follows its clamp without UV arrival or tray placement"
   assert.ok(board.position.equals(pickup));
 
   grip.position.set(.75, .23, .1);
-  assert.equal(sample({ "I1.7": 0, "Q1.7": 1 }), "gantry");
+  assert.equal(sample({ "I1.7": 0, "Q1.7": 1 }), "belt");
+  assert.ok(board.position.equals(pickup));
+  grip.position.copy(pickup);
+  assert.equal(sample({}), "belt");
+  sample({ "Q1.7": 0 });
+  assert.equal(sample({ "Q1.7": 1 }), "gantry");
   assert.ok(board.position.equals(grip.position));
   grip.position.set(.8, .12, .18);
   assert.equal(sample({ "Q1.7": undefined }), "gantry");
@@ -307,6 +312,93 @@ test("idle manual gantry follows its clamp without UV arrival or tray placement"
   assert.equal(sample({ "I1.7": 1 }), "released");
   assert.ok(board.position.equals(drop));
   assert.deepEqual(placements, []);
+});
+
+test("manual UV transport seats a nearby PCB, preserves its position across stops, and hands it to the gantry", t => {
+  const storage = pcbSessionStorage();
+  const { sample, runtime, abb, board, grip } = liveGantry(t, "manual", storage);
+  const originalDocument = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => null }) };
+  t.after(() => {
+    if (originalDocument === undefined) delete globalThis.document;
+    else globalThis.document = originalDocument;
+  });
+
+  const beltRoot = new Object3D();
+  const surface = new Mesh(new BoxGeometry(1, .1, .2), new MeshStandardMaterial());
+  surface.name = "belt";
+  beltRoot.add(surface);
+  const uv = new Conveyor(beltRoot, { belt: "belt" }, true, false);
+  const robotRoot = new Object3D();
+  robotRoot.name = "robot";
+  const robot = new Robot(robotRoot, {});
+  board.parent.add(beltRoot, robotRoot);
+  beltRoot.position.set(.54, .78, .18);
+  beltRoot.rotation.y = .4;
+  beltRoot.scale.set(1.3, 1.7, .9);
+  t.after(() => { uv.dispose(); surface.geometry.dispose(); robot.dispose(); });
+
+  const device = runtime.device;
+  runtime.device = kind => kind === "uv" ? { action: uv } : kind === "robot" ? { action: robot } : device(kind);
+  runtime.ioTravel = { belt: 0, uv: 0 };
+  runtime.position = new Vector3();
+  runtime.boardDirection = new Vector3();
+  runtime.boardRotation = new Quaternion();
+  runtime.parentRotation = new Quaternion();
+
+  const lift = processModel.workpieceSize[1] / 2;
+  const localBoard = () => beltRoot.worldToLocal(board.getWorldPosition(new Vector3()));
+  const grab = () => {
+    robot.tcp.position.copy(board.position);
+    robot.tcp.position.z -= processModel.robotGripOffset;
+    abb.io.DO10_4 = 0;
+    assert.equal(sample({ "Q8.7": 0 }), "robot");
+  };
+  const release = (gap, z = .03) => {
+    const point = beltRoot.localToWorld(new Vector3(.27, .05 + (lift + gap) / beltRoot.scale.y, z));
+    robot.tcp.position.copy(point);
+    robot.tcp.position.z -= processModel.robotGripOffset;
+    abb.io.DO10_4 = 1;
+    return { carrier: sample({}), point };
+  };
+  sample({});
+  for (const [gap, cross] of [[.021, .03], [-.021, .03], [0, .12]]) {
+    grab();
+    const { carrier, point } = release(gap, cross);
+    assert.equal(carrier, "released");
+    sample({ "Q8.7": 1 });
+    assert.ok(board.position.distanceTo(point) < 1e-7, `gap ${gap}, cross ${cross}: ${board.position.toArray()} vs ${point.toArray()}`);
+  }
+
+  grab();
+  assert.equal(release(.020).carrier, "uv");
+  const seated = localBoard();
+  assert.ok(seated.distanceTo(new Vector3(.27, .05 + lift / beltRoot.scale.y, .03)) < 1e-7);
+  sample({ "Q8.4": 1, "Q8.7": 0 });
+  assert.ok(localBoard().distanceTo(seated) < 1e-7);
+  sample({ "Q8.4": 0, "Q8.7": 1 });
+  const moving = localBoard();
+  assert.ok(moving.x < seated.x);
+  assert.ok(Math.abs(moving.y - seated.y) < 1e-7 && Math.abs(moving.z - seated.z) < 1e-7);
+  sample({ "I1.7": 1 });
+  assert.ok(localBoard().distanceTo(moving) < 1e-7);
+
+  runtime.saveManualPcbSnapshot();
+  const refreshed = liveGantry(t, "manual", storage);
+  assert.equal(refreshed.sample({}), "uv");
+  assert.ok(refreshed.board.position.equals(board.position));
+
+  runtime.handlers.readConveyorDirections = () => ({ uv: "reverse" });
+  sample({ "I1.7": 0 });
+  assert.ok(localBoard().distanceTo(seated) < 1e-7);
+  runtime.handlers.readConveyorDirections = () => ({ uv: "forward" });
+  for (let i = 0; i < 90; i++) sample({ "I1.7": 0 });
+  assert.ok(Math.abs(localBoard().x - uv.infraredStopX) < 1e-7);
+  grip.position.copy(board.position);
+  assert.equal(sample({ "Q1.7": 1, "I1.7": 1 }), "gantry");
+  grip.position.y += .12;
+  assert.equal(sample({ "Q1.7": 0 }), "released");
+  assert.ok(board.position.equals(grip.position));
 });
 
 test("adding PCBs preserves the held and released boards and queues new boards on the belt", t => {
@@ -327,8 +419,10 @@ test("adding PCBs preserves the held and released boards and queues new boards o
   assert.ok(!second.group.position.equals(first.group.position));
   assert.ok(!second.group.position.equals(third.group.position));
 
-  grip.position.set(.75, .23, .1);
+  grip.position.copy(pickup);
   assert.equal(sample({ "Q1.7": 1 }), "gantry");
+  grip.position.set(.75, .23, .1);
+  sample({});
   assert.ok(first.group.position.equals(grip.position));
   assert.ok(second.group.position.equals(pickup));
   assert.equal(runtime.addPcb(), true);
@@ -340,8 +434,14 @@ test("adding PCBs preserves the held and released boards and queues new boards o
   grip.position.set(.95, .55, .48);
   sample({ "Q1.7": 1 });
   assert.ok(first.group.position.equals(release));
-  assert.equal(second.carrier, "gantry");
-  assert.ok(second.group.position.equals(grip.position));
+  assert.equal(second.carrier, "belt");
+  assert.ok(second.group.position.equals(pickup));
+  grip.position.copy(third.group.position);
+  sample({ "Q1.7": 0 });
+  sample({ "Q1.7": 1 });
+  assert.equal(third.carrier, "gantry");
+  assert.ok(third.group.position.equals(grip.position));
+  assert.ok(second.group.position.equals(pickup));
 });
 
 test("switching either way between manual and automatic clears old PCBs and resets to infeed", t => {
@@ -352,8 +452,10 @@ test("switching either way between manual and automatic clears old PCBs and rese
   runtime.finishedBox = new BoardTrayContents([slot], "Finished PCB");
   runtime.wasteTray = new BoardTrayContents([slot], "Rejected PCB");
   const parent = board.parent;
-  grip.position.set(.75, .23, .1);
+  grip.position.copy(pickup);
   assert.equal(sample({ "Q1.7": 1 }), "gantry");
+  grip.position.set(.75, .23, .1);
+  sample({});
   runtime.finishedBox.place("manual-board", board);
   assert.equal(runtime.addPcb(), true);
   const extra = runtime.manualPcbs[1].group;
@@ -379,6 +481,7 @@ test("switching either way between manual and automatic clears old PCBs and rese
   assert.ok(board.position.equals(pickup));
   assert.equal(parent.getObjectByName("Rejected PCB"), undefined);
   assert.equal(runtime.manualPcbs.length, 1);
+  grip.position.copy(pickup);
   sample({ "Q1.7": 0 }, false);
   assert.equal(sample({ "Q1.7": 1 }, false), "gantry");
   assert.ok(board.position.equals(grip.position));
@@ -401,10 +504,11 @@ test("manual PCB reset clears held, released, queued and boxed boards", t => {
   assert.equal(runtime.addPcb(), true);
   assert.equal(runtime.addPcb(), true);
   const extraBoards = runtime.manualPcbs.slice(1);
-  grip.position.set(.75, .23, .1);
+  grip.position.copy(pickup);
   sample({ "Q1.7": 1 });
+  grip.position.set(.75, .23, .1);
   sample({ "Q1.7": 0 });
-  grip.position.set(.95, .55, .48);
+  grip.position.copy(pickup);
   sample({ "Q1.7": 1 });
   assert.deepEqual(runtime.manualPcbs.map(item => item.carrier), ["released", "gantry", "belt"]);
 
@@ -423,8 +527,9 @@ test("manual PCB reset clears held, released, queued and boxed boards", t => {
 test("manual PCB additions and reset survive rebuilding the monitor after refresh", t => {
   const storage = pcbSessionStorage();
   const before = liveGantry(t, "manual", storage);
-  before.grip.position.set(.75, .23, .1);
+  before.grip.position.copy(before.pickup);
   before.sample({ "Q1.7": 1 });
+  before.grip.position.set(.75, .23, .1);
   before.sample({ "Q1.7": 0 });
   assert.equal(before.runtime.addPcb(), true);
   assert.equal(before.runtime.addPcb(), true);
@@ -436,7 +541,7 @@ test("manual PCB additions and reset survive rebuilding the monitor after refres
   assert.deepEqual(refreshed.runtime.manualPcbs.map(({ group, carrier }) =>
     [carrier, group.position.toArray(), group.quaternion.toArray()]), expected);
 
-  refreshed.grip.position.set(.95, .55, .48);
+  refreshed.grip.position.copy(refreshed.pickup);
   refreshed.sample({ "Q1.7": 1 });
   refreshed.runtime.resetPcbs();
   const afterReset = liveGantry(t, "manual", storage);
@@ -451,8 +556,10 @@ test("manual PCB additions and reset survive rebuilding the monitor after refres
 test("automatic mode rejects both PCB commands and clears saved manual boards", t => {
   const storage = pcbSessionStorage();
   const manual = liveGantry(t, "manual", storage);
-  manual.grip.position.set(.75, .23, .1);
+  manual.grip.position.copy(manual.pickup);
   manual.sample({ "Q1.7": 1 });
+  manual.grip.position.set(.75, .23, .1);
+  manual.sample({});
   assert.equal(manual.runtime.addPcb(), true);
   manual.runtime.handlers.readWorkcell = () => ({ ...manual.workcell, liveMode: "auto" });
   assert.equal(manual.runtime.addPcb(), false);
@@ -497,7 +604,7 @@ test("automatic UV and gantry movement finish after ABB reports OK", t => {
 });
 
 for (const goShuchu of [undefined, 5]) {
-  test(`idle manual ABB carries the PCB by clamp state alone (${goShuchu})`, t => {
+  test(`idle manual ABB grips nearby PCBs without a cycle (${goShuchu})`, t => {
     const parent = new Object3D(), board = new Object3D(), root = new Object3D();
     root.name = "robot";
     parent.add(board, root);
@@ -528,6 +635,19 @@ for (const goShuchu of [undefined, 5]) {
 
     sample(dispense, 1, { plc: { "I2.2": 1, "I3.6": 1 } });
     at(pickup);
+    sample(dispense, 0);
+    at(pickup);
+    assert.equal(runtime.manualPcbs[0].carrier, "belt");
+    const tooHigh = pickup.clone().add(new Vector3(0, .056, 0));
+    sample(tooHigh, 1);
+    sample(tooHigh, 0);
+    at(pickup);
+    assert.equal(runtime.manualPcbs[0].carrier, "belt");
+    sample(pickup, 0);
+    assert.equal(runtime.manualPcbs[0].carrier, "belt");
+    sample(pickup, 1);
+    sample(pickup, 0);
+    assert.equal(runtime.manualPcbs[0].carrier, "robot");
     sample(dispense, 0);
     at(dispense);
     assert.equal(runtime.liveCycleId, "");

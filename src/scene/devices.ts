@@ -775,6 +775,48 @@ export class Conveyor {
     return this.root.localToWorld(target);
   }
 
+  seatWorkpiece(pcbGroup: Object3D, undersideOffset: number) {
+    const { beltBox, beltSurface } = this;
+    const parent = pcbGroup.parent;
+    if (!beltBox || !beltSurface || !parent) return false;
+
+    const underside = this.root.worldToLocal(pcbGroup.localToWorld(this.localProbe.set(0, -undersideOffset, 0)));
+    const rise = beltSurface.y - underside.y;
+    const verticalScale = this.scaleProbe.setFromMatrixColumn(this.root.matrixWorld, 1).length();
+    if (Math.abs(rise) * verticalScale > .020 + 1e-9 ||
+        underside.x < beltBox.min.x || underside.x > beltBox.max.x ||
+        underside.z < beltBox.min.z || underside.z > beltBox.max.z) return false;
+
+    const center = this.root.worldToLocal(pcbGroup.getWorldPosition(this.localProbe));
+    center.y += rise;
+    pcbGroup.position.copy(parent.worldToLocal(this.root.localToWorld(center)));
+    return true;
+  }
+
+  advanceSeatedWorkpieces(boards: readonly Object3D[], meters: number, reverse: boolean) {
+    const { beltBox, infraredLocalX } = this;
+    if (!boards.length || !beltBox || infraredLocalX === undefined) return;
+
+    this.root.updateWorldMatrix(true, false);
+    const axisScale = this.scaleProbe.setFromMatrixColumn(this.root.matrixWorld, 0).length();
+    const margin = PROCESS.workpieceSize[0] * .56 / axisScale;
+    const maxX = beltBox.max.x - margin;
+    const stop = reverse ? maxX : Math.min(infraredLocalX, maxX);
+    const direction = reverse ? 1 : -1;
+    const centers = boards.map(board => this.root.worldToLocal(board.getWorldPosition(new Vector3())));
+    // Stop the group together at the first board's limit so their spacing is preserved.
+    const available = Math.min(...centers.map(center => direction * (stop - center.x)));
+    const travel = direction * Math.min(meters / axisScale, Math.max(0, available));
+    if (travel === 0) return;
+
+    boards.forEach((board, index) => {
+      const center = centers[index];
+      center.x += travel;
+      const position = this.root.localToWorld(center);
+      board.position.copy(board.parent ? board.parent.worldToLocal(position) : position);
+    });
+  }
+
   getQueuedInfeedPoint(index: number, boardLength: number, target: Vector3) {
     if (!this.beltBox || this.infraredLocalX === undefined) return;
     this.root.updateWorldMatrix(true, false);

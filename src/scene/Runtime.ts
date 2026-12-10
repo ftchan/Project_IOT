@@ -31,7 +31,7 @@ export type Transform = Pick<Instance, "position" | "rotation" | "scale">;
 type Action = Robot | Gantry | VisionCamera | Dispenser | Conveyor;
 type Drawn = { instance: Instance; asset: Asset; group: Group; visual: Object3D; action?: Action; pcb?: Board };
 type WorkpieceCarrier = "belt" | "robot" | "released" | "uv" | "gantry" | "waste" | "finished";
-type ManualPcb = { group: Group; carrier: "belt" | "robot" | "gantry" | "released" };
+type ManualPcb = { group: Group; carrier: "belt" | "robot" | "gantry" | "released" | "uv" };
 type ManualPcbSnapshot = {
   sceneRevision: number;
   boards: { carrier: ManualPcb["carrier"]; position: Vec3; rotation: Rotation }[];
@@ -1393,7 +1393,7 @@ export class Runtime {
       const state: ManualPcbSnapshot | null = JSON.parse(raw);
       if (state?.sceneRevision !== this.bundle.document.sceneRevision ||
           !Array.isArray(state.boards) || !state.boards.length ||
-          !state.boards.every(board => board && ["belt", "robot", "gantry", "released"].includes(board.carrier) &&
+          !state.boards.every(board => board && ["belt", "robot", "gantry", "released", "uv"].includes(board.carrier) &&
             finiteTuple(board.position, 3) && finiteTuple(board.rotation, 4)) ||
           (state.robotClosed !== undefined && typeof state.robotClosed !== "boolean") ||
           (state.gantryClosed !== undefined && typeof state.gantryClosed !== "boolean")) return;
@@ -2002,8 +2002,9 @@ export class Runtime {
       for (const { carrier, grip, closed, wasClosed } of clamps) {
         let board = boards.find(item => item.carrier === carrier);
         if (!board && grip && closed === true && wasClosed !== true) {
-          board = boards.find(item => item.carrier === "released" && nearBoardPlacement(item.group.position, grip))
-            ?? boards.find(item => item.carrier === "belt");
+          board = boards.find(item => (item.carrier === "released" || item.carrier === "uv") &&
+            nearBoardPlacement(item.group.position, grip))
+            ?? boards.find(item => item.carrier === "belt" && nearBoardPlacement(item.group.position, grip));
           if (board) {
             queueChanged ||= board.carrier === "belt";
             board.carrier = carrier;
@@ -2014,7 +2015,8 @@ export class Runtime {
         if (grip && carrier === "robot" && robot instanceof Robot) this.followRobotWithBoard(board.group, parent, robot, grip);
         else if (grip) board.group.position.copy(grip);
         if (closed === false) {
-          board.carrier = "released";
+          const underside = pcb.pcb?.footprint.y ?? PROCESS.workpieceSize[1] / 2;
+          board.carrier = grip && uv instanceof Conveyor && uv.seatWorkpiece(board.group, underside) ? "uv" : "released";
           snapshotChanged = true;
         }
         this.invalidate();
@@ -2039,7 +2041,13 @@ export class Runtime {
         this.invalidate();
       }
       if (infeedRunning) this.moveIoBelt("belt", infeedTravel);
-      if (uvRunning) this.moveIoBelt("uv", uvTravel);
+      if (uvRunning) {
+        if (uv instanceof Conveyor) {
+          const seated = boards.filter(board => board.carrier === "uv").map(board => board.group);
+          uv.advanceSeatedWorkpieces(seated, Math.abs(uvTravel), uvReverse);
+        }
+        this.moveIoBelt("uv", uvTravel);
+      }
       return;
     }
 
