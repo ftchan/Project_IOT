@@ -1,4 +1,4 @@
-import { Check, ChevronDown, ChevronRight, PanelRight, Pause, Play, Repeat, Square, Workflow } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, CircuitBoard, PanelRight, Pause, Play, Repeat, RotateCcw, Square, Workflow } from "lucide-react";
 import {
   useEffect,
   useMemo,
@@ -95,6 +95,8 @@ interface Props {
   blueprintTelemetry: BlueprintLiveTelemetry | null;
   onTrace(): void;
   onReset(): void;
+  onAddPcb(): boolean;
+  onResetPcbs(): void;
   onStageHover(index: number | null): void;
   onStageFocus(index: number): void;
   onResume(): void;
@@ -885,6 +887,8 @@ function ProductPanel({
   const liveStage = mode === "following" && workcell?.liveRunning ? workcell.liveStage : null;
   const liveEnd = mode === "following" && !debugActive && !frame ? workcell?.liveEnd : null;
   const stopped = mode === "following" && !debugActive && !frame && workcell?.liveStopped;
+  const grippersOnly = mode === "following" && !debugActive && !frame && workcell?.liveMode === "manual" &&
+    !workcell.liveRunning && !liveEnd;
   const activeStageIndex = frame?.stageIndex ?? activeBlueprint?.stageIndex ?? STEPS.findIndex(step => step.id === liveStage);
   const elapsedDisplay = frame?.elapsed ?? activeBlueprint?.elapsed ?? liveEnd?.elapsed ?? (liveStage ? workcell?.liveElapsed ?? null : null);
   const jointAngles = frame?.abb.joints ?? abbLive?.joints ?? activeBlueprint?.joints;
@@ -931,25 +935,26 @@ function ProductPanel({
       <section className="production-hero" aria-label="当前作业摘要" data-progress={activeBlueprint ? "true" : undefined}>
         <div className="production-hero-main">
           <div className="production-summary-main">
-            <span className="production-summary-label">当前工序</span>
+            <span className="production-summary-label">{grippersOnly ? "当前状态" : "当前工序"}</span>
             <h2>
-              {stopped ? "作业强制结束" : liveEnd ? workpieceEndLabel(liveEnd) :
+              {stopped ? (grippersOnly ? "设备急停" : "作业强制结束") : liveEnd ? workpieceEndLabel(liveEnd) :
+                grippersOnly ? "手动夹爪跟踪" :
                 STEPS[activeStageIndex]?.label ?? frame?.stage ?? activeBlueprint?.stepLabel ??
                 (abbLive ? abbLive.running ? "机器人实机运行" : "机器人实机待机" : "等待数据")}
             </h2>
             <p className="production-summary-sub" role="status">{statusSubtitle}</p>
           </div>
-          <div className="production-summary-time">
+          {!grippersOnly && <div className="production-summary-time">
             <span className="production-summary-label">作业时长</span>
             <strong className="production-time">{formatDuration(elapsedDisplay)}</strong>
-          </div>
+          </div>}
         </div>
         <div className="production-device-bar" aria-label="现场控制器联机状态">
           <div className="production-device-item">
             <span className="production-device-name">机器人</span>
             <span className="ef-state-pill" data-tone={abbTone}>
               {abbOnline
-                ? `${abbOp?.label ?? "在线"} │ ${abbLive?.goShuchu != null ? robotStateLabel(abbLive.goShuchu) :
+                ? `${abbOp?.label ?? "在线"} │ ${!grippersOnly && abbLive?.goShuchu != null ? robotStateLabel(abbLive.goShuchu) :
                   abbLive?.running ? "运行中" : "待机"}`
                 : "未连接"}
             </span>
@@ -1047,7 +1052,7 @@ function ProductPanel({
           aria-labelledby="product-tab-overview"
           className="product-subview"
         >
-          <section className="product-section" aria-labelledby="stages-heading">
+          {!grippersOnly && <section className="product-section" aria-labelledby="stages-heading">
             <SectionHead
               id="stages-heading"
               title="作业工序"
@@ -1120,7 +1125,7 @@ function ProductPanel({
                 })}
               </tbody>
             </table>
-          </section>
+          </section>}
 
           <section className="product-section" aria-labelledby="abb-axes-heading">
             <SectionHead
@@ -1484,6 +1489,10 @@ function MonitorRail({ props, open }: { props: Props; open: boolean }) {
 
 export function Monitor(props: Props) {
   const { panelOpen, setPanelOpen } = props;
+  const [pcbMessage, setPcbMessage] = useState("");
+  const canAddPcb = props.mode === "following" && props.workcell?.liveMode === "manual" &&
+    !props.workcell.ioDebugEnabled && props.frame?.source !== "simulation";
+  useEffect(() => { if (!canAddPcb) setPcbMessage(""); }, [canAddPcb]);
   useEffect(() => {
     setPanelOpen(true);
   }, [props.tab, setPanelOpen]);
@@ -1505,7 +1514,23 @@ export function Monitor(props: Props) {
         trace={props.trace}
         onTrace={props.onTrace}
         onReset={props.onReset}
-      />
+      >
+        {canAddPcb && <>
+          <Button tone="plain" onClick={() => setPcbMessage(props.onAddPcb() ? "" : "进料带无空位")}
+            title="在普通传送带上新增一块 PCB">
+            <span className="viewport-tool-icon" aria-hidden="true"><CircuitBoard /></span>
+            <span>新增 PCB</span>
+          </Button>
+          <Button tone="plain" onClick={() => {
+            props.onResetPcbs();
+            setPcbMessage("");
+          }} title="清空画面中的 PCB，并在普通传送带上放回一块">
+            <span className="viewport-tool-icon" aria-hidden="true"><RotateCcw /></span>
+            <span>复位 PCB</span>
+          </Button>
+          {pcbMessage && <span className="viewport-tool-status" role="status">{pcbMessage}</span>}
+        </>}
+      </ViewportTools>
       <MonitorRail props={props} open={panelOpen} />
     </div>
   );

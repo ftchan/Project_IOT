@@ -208,7 +208,8 @@ def output_level(raw):
     return int(level) if level in (0, 1) else None
 
 
-def rws_signals(client, base_url: str, timeout: float = RWS_TIMEOUT, *, cache=None) -> tuple[list[AbbSignal], dict[str, int]]:
+def rws_signals(client, base_url: str, timeout: float = RWS_TIMEOUT, *, cache=None,
+                read_group_output=True) -> tuple[list[AbbSignal], dict[str, int]]:
     raw = rws_get(client, base_url + "/rw/iosystem/signals?json=1", timeout=timeout)
     rows = _parse_rws_items(raw)
     signals: list[AbbSignal] = []
@@ -223,8 +224,11 @@ def rws_signals(client, base_url: str, timeout: float = RWS_TIMEOUT, *, cache=No
             continue
         raw_val = (row.get("lvalue") or "").strip()
         if sig_type == "GO":
-            if cache and name.lower() == ROBOT_STATE_SIGNAL:
-                cache.group_path = rws_signal_path(row)
+            if name.lower() == ROBOT_STATE_SIGNAL:
+                if not read_group_output:
+                    continue
+                if cache:
+                    cache.group_path = rws_signal_path(row)
             try:
                 numeric = float(raw_val)
             except ValueError:
@@ -369,6 +373,7 @@ class RwsPollingCache:
         self.running = False
         self.use_default_tcp = False
         self.group_path = None
+        self.op_mode = None
         self.manual_output_paths = {}
         self.manual_outputs = {}
 
@@ -447,28 +452,34 @@ def poll_abb_once(
 
     opmode_row = read("opmode", 8.0, lambda: rws_optional_state(optional, base + "/rw/panel/opmode", "pnl-opmode"))
     op_mode = (opmode_row.get("opmode") or "").strip().upper() if opmode_row else None
+    if cache and op_mode and cache.op_mode != op_mode:
+        cache.op_mode = op_mode
+        cache.resources.pop("signals", None)
+        cache.resources.pop("manual-outputs", None)
+        cache.manual_outputs.clear()
 
     signals, robot_io, group_state, fresh_outputs = (None, None, None, None)
     if include_signals:
+        effective_mode = op_mode or (cache.op_mode if cache else None)
+        manual = effective_mode in manual_robot_modes
+        track_group = effective_mode == "AUTO"
+
         def read_signals():
             try:
-                values, bits = rws_signals(optional, base, cache=cache)
+                values, bits = rws_signals(optional, base, cache=cache, read_group_output=track_group)
                 return values or None, bits or None
             except (OSError, ValueError, ElementTree.ParseError):
                 return None
 
         cached_signals = cache.resources.get("signals") if cache else None
-        if cache and op_mode and op_mode not in manual_robot_modes:
-            cache.manual_outputs.clear()
-        manual = op_mode in manual_robot_modes or (op_mode is None and bool(cache and cache.manual_outputs))
         signal_interval = 1.5 if running else 6.0
         if manual and cache and any(address not in cache.manual_output_paths for address in manual_live_outputs):
             signal_interval = 0.4
         signals, robot_io = read("signals", signal_interval, read_signals) or (None, None)
         fresh_bulk = not cache or cache.resources.get("signals") is not cached_signals
-        if fresh_bulk:
+        if track_group and fresh_bulk:
             group_state = robot_state_from_signals(signals)
-        if cache and cache.group_path and not fresh_bulk:
+        if track_group and cache and cache.group_path and not fresh_bulk:
             try:
                 row = rws_optional_state(optional, f"{base}/rw/iosystem/signals/{cache.group_path}?json=1", "ios-signal")
                 if row and row.get("type", "").upper() == "GO":

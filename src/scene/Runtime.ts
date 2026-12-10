@@ -1,6 +1,6 @@
 import {
   ACESFilmicToneMapping, AmbientLight, Box3, BoxGeometry, BoxHelper, BufferAttribute, BufferGeometry,
-  CanvasTexture, Color, DirectionalLight, Fog, GridHelper, Group, HemisphereLight,
+  CanvasTexture, Color, DirectionalLight, Fog, GridHelper, Group, HemisphereLight, InstancedMesh,
   Mesh, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, Object3D, OrthographicCamera, Plane, PlaneGeometry, PMREMGenerator, RepeatWrapping,
   Points, PointsMaterial, Quaternion, Raycaster, Scene, ShadowMaterial, Spherical, Vector2, Vector3, WebGLRenderer, type Material,
 } from "three";
@@ -10,12 +10,12 @@ import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { clamp, frameFromHistory, lerp, PLC_STOP_SIGNAL, PROCESS, sampleIndexAt, smooth, STEPS, type AbbLiveData, type ConveyorDirections, type Cycle, type Frame, type IoPointStatus, type JointAngles, type LiveFrame, type PlcBits, type PlcRegisters, type SimulationFrame, type TracePoint, type Vec3, type WorkcellStatus } from "../sim/types";
-import { CONVEYOR_ARRIVAL, INFEED_SPEED, infeedRuns, readInfeedSignals } from "../sim/conveyorFeedback";
+import { INFEED_SPEED, infeedRuns, readInfeedSignals } from "../sim/conveyorFeedback";
 import { GantryFollower, type GantryPose } from "../sim/gantryFeedback";
 import { WORKCELL_BINDINGS, readBoundAction } from "../sim/workcellIo";
 import type { BlueprintLiveTelemetry, BlueprintProgram, BlueprintRunStatus } from "../blueprint/types";
 import { isRobotIoAddress } from "../blueprint/plcMemoryMap";
-import { ASSETS, DEFAULT_WORKBENCH_ID, FINISHED_BOX, WASTE_TRAY, getAssetFile, modelUrl, referencedModels, ROBOT_MODEL, sceneRobotJoints, usesRobotTool, type Asset, type AssetKind, type Instance, type SceneBundle } from "./document";
+import { ASSETS, DEFAULT_WORKBENCH_ID, FINISHED_BOX, WASTE_TRAY, getAssetFile, modelUrl, referencedModels, ROBOT_MODEL, sceneRobotJoints, usesRobotTool, type Asset, type AssetKind, type Instance, type Quaternion as Rotation, type SceneBundle } from "./document";
 import { BlueprintRunner, type ChoreographyScene } from "./BlueprintChoreography";
 import { Conveyor, Dispenser, Gantry, Robot, VisionCamera, type WristTool } from "./devices";
 import { canPlaceInWasteTray, infeedSensorPosition, WorkpieceMotion } from "./workpieceMotion";
@@ -31,13 +31,21 @@ export type Transform = Pick<Instance, "position" | "rotation" | "scale">;
 type Action = Robot | Gantry | VisionCamera | Dispenser | Conveyor;
 type Drawn = { instance: Instance; asset: Asset; group: Group; visual: Object3D; action?: Action; pcb?: Board };
 type WorkpieceCarrier = "belt" | "robot" | "released" | "uv" | "gantry" | "waste" | "finished";
-const newWorkpiece = (manual = false) => ({
-  manual,
+type ManualPcb = { group: Group; carrier: "belt" | "robot" | "gantry" | "released" };
+type ManualPcbSnapshot = {
+  sceneRevision: number;
+  boards: { carrier: ManualPcb["carrier"]; position: Vec3; rotation: Rotation }[];
+  robotClosed?: boolean;
+  gantryClosed?: boolean;
+};
+const manualPcbStorageKey = "pcb-cell-twin.manual-pcbs.v1";
+const finiteTuple = (value: unknown, size: number) =>
+  Array.isArray(value) && value.length === size && value.every(component => Number.isFinite(component));
+const newWorkpiece = () => ({
   carrier: "belt" as WorkpieceCarrier,
   atSensor: false,
   sensorConfirmed: false,
   robotClampConfirmed: false,
-  manualOpenSample: undefined as number | undefined,
   gantryClampConfirmed: false,
   cameraSeen: false,
   inspectionArmed: false,
@@ -49,7 +57,6 @@ const newWorkpiece = (manual = false) => ({
 
 const robotOpenRatio = .75;
 const manualPreviewCycle = "manual-io-preview";
-const manualGripCyclePrefix = "manual-grip/";
 const previewPointAddresses = new Set([
   WORKCELL_BINDINGS["infeed-belt"], WORKCELL_BINDINGS["infeed-sensor"], WORKCELL_BINDINGS["robot-gripper"],
   WORKCELL_BINDINGS["uv-belt"], WORKCELL_BINDINGS["uv-sensor"], WORKCELL_BINDINGS["uv-placement"], WORKCELL_BINDINGS["gantry-gripper"],
@@ -367,12 +374,14 @@ export class Runtime {
   private wasteTray?: BoardTrayContents<WasteBoardPose>;
   private finishedBox?: BoardTrayContents;
   private livePart = newWorkpiece();
-  private manualInfeedLevel?: boolean;
-  private manualInfeedPending = false;
-  private manualUvConsumed = false;
-  private manualBoardNumber = 0;
   private liveCycleId = "";
   private processingLiveWorkpiece = false;
+  private skippedPcbCycle?: string;
+  private pcbMode?: "auto" | "manual";
+  private manualPcbs?: ManualPcb[];
+  private manualRobotClosed?: boolean;
+  private manualGantryClosed?: boolean;
+  private manualOpenSample?: number;
   private monitorWorkcell: WorkcellStatus | null = null;
   private showingIoDebug = false;
   private fixture: Mesh<BoxGeometry, MeshStandardMaterial> | null = null;
@@ -543,6 +552,7 @@ export class Runtime {
     this.observer.observe(host);
     this.resetView();
     this.host.ownerDocument.addEventListener("visibilitychange", this.syncVisibility);
+    this.host.ownerDocument.defaultView?.addEventListener("pagehide", this.checkpointManualPcbs);
     this.unsubscribeTheme = subscribeTheme(this.syncTheme);
     this.syncTheme();
     this.syncVisibility();
@@ -706,6 +716,68 @@ export class Runtime {
       target.set(1.02, .68, 0);
     }
     this.moveView(position, target, { duration: animate ? 650 : 0 });
+  }
+
+  addPcb() {
+    const workcell = this.manualPcbWorkcell();
+    const pcb = this.device("pcb");
+    if (!workcell || !pcb?.instance.visible || !pcb.group.parent) return false;
+    if (this.pcbMode === "auto") {
+      this.resetPcbDisplay(this.liveCycleId, this.handlers.readAbbLive?.(), this.handlers.readPlcIo?.(), workcell);
+    }
+    this.pcbMode = "manual";
+    const boards = this.initializeManualPcbs(pcb);
+    const queued = boards.filter(board => board.carrier === "belt").length;
+    const group = this.cloneManualPcb(pcb);
+    if (!this.positionQueuedPcb(pcb, group, queued)) {
+      group.traverse(part => { if (part instanceof InstancedMesh) part.dispose(); });
+      return false;
+    }
+    pcb.group.parent.add(group);
+    boards.push({ group, carrier: "belt" });
+    this.saveManualPcbSnapshot();
+    this.editorPoseChanged();
+    return true;
+  }
+
+  resetPcbs() {
+    const workcell = this.manualPcbWorkcell();
+    const pcb = this.device("pcb");
+    if (!workcell || !pcb?.group.parent) return;
+    this.resetPcbDisplay(this.liveCycleId, this.handlers.readAbbLive?.(), this.handlers.readPlcIo?.(), workcell);
+    this.pcbMode = "manual";
+    this.manualPcbs = [{ group: pcb.group, carrier: "belt" }];
+    this.saveManualPcbSnapshot();
+  }
+
+  private manualPcbWorkcell() {
+    if (this.framing !== "monitor" || this.history || this.read?.()?.source === "simulation") return null;
+    const workcell = this.handlers.readWorkcell ? this.handlers.readWorkcell() : this.monitorWorkcell;
+    return workcell?.liveMode === "manual" && !workcell.ioDebugEnabled ? workcell : null;
+  }
+
+  private resetPcbDisplay(cycleId: string, abb: LiveFrame["abb"] | null | undefined,
+    plc: PlcBits | null | undefined, workcell: WorkcellStatus) {
+    this.clearManualPcbSnapshot();
+    const pcb = this.device("pcb");
+    if (!pcb) return;
+    const mode = workcell.liveMode;
+    const overrides = mode === "manual" ? workcell.manualIoOverrides : undefined;
+    this.skippedPcbCycle = cycleId;
+    this.clearManualPcbs();
+    this.manualRobotClosed = abb?.gripperFresh === false || readBoundAction("robot-gripper", plc, abb?.io, mode, overrides) !== false;
+    this.manualGantryClosed = readBoundAction("gantry-gripper", plc, abb?.io, mode, overrides) !== false;
+    this.finishedBox?.clear();
+    this.wasteTray?.clear();
+    this.livePart = newWorkpiece();
+    this.liveCycleId = "";
+    this.processingLiveWorkpiece = false;
+    this.positionBoardAtInfeed(pcb);
+    pcb.group.visible = pcb.instance.visible;
+    pcb.pcb?.coat(0, false);
+    const glue = this.device("glue")?.action;
+    if (glue instanceof Dispenser) glue.setResinEndpoint(null);
+    this.editorPoseChanged();
   }
 
   setFraming(framing: Framing) {
@@ -950,6 +1022,10 @@ export class Runtime {
       this.releaseGantryFeedback();
       this.finishedBox?.setVisible(!history);
       this.wasteTray?.setVisible(!history);
+      const pcb = this.device("pcb");
+      for (const { group } of this.manualPcbs ?? []) {
+        if (group !== pcb?.group) group.visible = !history && Boolean(pcb?.instance.visible);
+      }
       if (this.readHistoryTime) {
         this.restorePose();
         this.last = null;
@@ -1112,6 +1188,9 @@ export class Runtime {
   private clearAssembly() {
     this.finishedBox?.clear();
     this.wasteTray?.clear();
+    this.clearManualPcbs();
+    this.skippedPcbCycle = undefined;
+    this.pcbMode = undefined;
     this.clearLiveAbbTracking();
     this.gantryFollower.reset();
     this.controls.detach();
@@ -1254,19 +1333,135 @@ export class Runtime {
     return undefined;
   }
 
-  private positionBoardAtInfeed(pcb: Drawn) {
+  private positionBoardAtInfeed(pcb: Drawn, board = pcb.group) {
     const parent = pcb.group.parent;
     const belt = this.device("belt")?.action;
     const lift = (pcb.pcb?.footprint.y ?? PROCESS.workpieceSize[1] / 2) * pcb.instance.scale[1];
     const position = this.workpieceMotion?.pickup ?? (parent && belt instanceof Conveyor
       ? infeedSensorPosition(parent, belt, lift) : undefined);
-    if (position) pcb.group.position.copy(position);
-    else pcb.group.position.fromArray(this.compactLayout ? workpiece.infrared : PROCESS.legacyWorkpiece.infrared);
-    pcb.group.quaternion.fromArray(pcb.instance.rotation);
+    if (position) board.position.copy(position);
+    else board.position.fromArray(this.compactLayout ? workpiece.infrared : PROCESS.legacyWorkpiece.infrared);
+    board.quaternion.fromArray(pcb.instance.rotation);
     if (this.compactLayout) {
-      const yaw = this.workpieceMotion?.infeedYaw ?? boardYaw(pcb.group.position.toArray());
-      pcb.group.quaternion.copy(this.boardRotation.setFromAxisAngle(verticalAxis, yaw));
+      const yaw = this.workpieceMotion?.infeedYaw ?? boardYaw(board.position.toArray());
+      board.quaternion.copy(this.boardRotation.setFromAxisAngle(verticalAxis, yaw));
     }
+  }
+
+  private initializeManualPcbs(pcb: Drawn) {
+    if (!this.manualPcbs) {
+      this.livePart = newWorkpiece();
+      this.liveCycleId = "";
+      this.processingLiveWorkpiece = false;
+      this.positionBoardAtInfeed(pcb);
+      pcb.group.visible = pcb.instance.visible;
+      pcb.pcb?.coat(0, false);
+      const glue = this.device("glue")?.action;
+      if (glue instanceof Dispenser) glue.setResinEndpoint(null);
+      const parent = pcb.group.parent;
+      const saved = parent && this.readManualPcbSnapshot();
+      if (saved) {
+        this.manualRobotClosed = saved.robotClosed;
+        this.manualGantryClosed = saved.gantryClosed;
+        this.manualPcbs = saved.boards.map(({ carrier, position, rotation }, index) => {
+          const group = index === 0 ? pcb.group : this.cloneManualPcb(pcb);
+          if (index > 0) parent.add(group);
+          group.position.fromArray(position);
+          group.quaternion.fromArray(rotation);
+          return { group, carrier };
+        });
+      } else {
+        this.manualPcbs = [{ group: pcb.group, carrier: "belt" }];
+      }
+      this.invalidate();
+    }
+    return this.manualPcbs;
+  }
+
+  private cloneManualPcb(pcb: Drawn) {
+    const group = pcb.group.clone(true);
+    group.name = "进料 PCB";
+    delete group.userData.instanceId;
+    return group;
+  }
+
+  private readManualPcbSnapshot() {
+    if (this.framing !== "monitor" || !this.bundle) return;
+    try {
+      const raw = this.host?.ownerDocument.defaultView?.sessionStorage.getItem(manualPcbStorageKey);
+      if (!raw) return;
+      const state: ManualPcbSnapshot | null = JSON.parse(raw);
+      if (state?.sceneRevision !== this.bundle.document.sceneRevision ||
+          !Array.isArray(state.boards) || !state.boards.length ||
+          !state.boards.every(board => board && ["belt", "robot", "gantry", "released"].includes(board.carrier) &&
+            finiteTuple(board.position, 3) && finiteTuple(board.rotation, 4)) ||
+          (state.robotClosed !== undefined && typeof state.robotClosed !== "boolean") ||
+          (state.gantryClosed !== undefined && typeof state.gantryClosed !== "boolean")) return;
+      return state;
+    } catch {
+      return;
+    }
+  }
+
+  private checkpointManualPcbs = () => this.saveManualPcbSnapshot();
+
+  private saveManualPcbSnapshot() {
+    if (!this.bundle || !this.manualPcbs || !this.manualPcbWorkcell()) return;
+    const state: ManualPcbSnapshot = {
+      sceneRevision: this.bundle.document.sceneRevision,
+      boards: this.manualPcbs.map(({ group, carrier }) => ({
+        carrier, position: group.position.toArray(), rotation: group.quaternion.toArray(),
+      })),
+      robotClosed: this.manualRobotClosed,
+      gantryClosed: this.manualGantryClosed,
+    };
+    try {
+      this.host?.ownerDocument.defaultView?.sessionStorage.setItem(manualPcbStorageKey, JSON.stringify(state));
+    } catch { /* The scene still works when storage is unavailable. */ }
+  }
+
+  private clearManualPcbSnapshot() {
+    if (this.framing !== "monitor") return;
+    try {
+      this.host?.ownerDocument.defaultView?.sessionStorage.removeItem(manualPcbStorageKey);
+    } catch { /* The scene still works when storage is unavailable. */ }
+  }
+
+  private positionQueuedPcb(pcb: Drawn, board: Group, index: number) {
+    this.positionBoardAtInfeed(pcb, board);
+    if (index === 0) return true;
+    const belt = this.device("belt")?.action;
+    const parent = pcb.group.parent;
+    if (!parent) return false;
+    const size = pcb.pcb?.footprint;
+    const worldScale = pcb.group.getWorldScale(new Vector3());
+    const length = Math.max((size?.x ?? PROCESS.workpieceSize[0]) * worldScale.x,
+      (size?.z ?? PROCESS.workpieceSize[2]) * worldScale.z);
+    if (belt instanceof Conveyor) {
+      const point = belt.getQueuedInfeedPoint(index, length, new Vector3());
+      if (!point) return false;
+      parent.worldToLocal(point);
+      board.position.set(point.x, board.position.y, point.z);
+    } else {
+      const layout = this.compactLayout ? workpiece : PROCESS.legacyWorkpiece;
+      const upstream = new Vector3().fromArray(layout.infeed).sub(new Vector3().fromArray(layout.infrared));
+      const distance = index * (length + .015);
+      if (distance > upstream.length()) return false;
+      board.position.addScaledVector(upstream.normalize(), distance);
+    }
+    return true;
+  }
+
+  private clearManualPcbs() {
+    const main = this.device("pcb")?.group;
+    for (const { group } of this.manualPcbs ?? []) {
+      if (group === main) continue;
+      group.removeFromParent();
+      group.traverse(part => { if (part instanceof InstancedMesh) part.dispose(); });
+    }
+    this.manualPcbs = undefined;
+    this.manualRobotClosed = this.manualGantryClosed = undefined;
+    this.manualOpenSample = undefined;
   }
 
   private calibrateWorkpiece() {
@@ -1324,9 +1519,6 @@ export class Runtime {
     const gantryPose = this.gantryFollower.currentPose;
     this.ioPoseDirty = true;
     this.livePart = newWorkpiece();
-    this.manualInfeedLevel = undefined;
-    this.manualInfeedPending = false;
-    this.manualUvConsumed = false;
     this.liveCycleId = "";
     this.processingLiveWorkpiece = false;
     this.ioTravel.belt = this.ioTravel.uv = 0;
@@ -1671,25 +1863,38 @@ export class Runtime {
     debug: boolean, productionActive: boolean, points: readonly IoPointStatus[] | undefined, plc: PlcBits | null,
     replay?: { stage?: string; elapsed: number }) {
     const reset = this.ioPoseDirty;
-    const mode = this.monitorWorkcell?.liveMode;
+    const workcell = this.monitorWorkcell;
+    const mode = workcell?.liveMode;
+    const live = !debug && !this.history && !replay;
+    const observedCycle = productionActive
+      ? frame?.cycleId ?? this.history?.cycleId ?? this.handlers.readWorkcell?.()?.liveCycleId ?? ""
+      : null;
+    if (live && workcell && (mode === "auto" || mode === "manual")) {
+      // A telemetry gap can report unknown in between two readings of the same mode.
+      if (this.pcbMode && this.pcbMode !== mode) {
+        this.resetPcbDisplay(observedCycle ?? this.liveCycleId, abb, plc, workcell);
+      } else if (!this.pcbMode && mode === "auto") {
+        this.clearManualPcbSnapshot();
+      }
+      this.pcbMode = mode;
+    }
+    if (live && observedCycle !== null && observedCycle !== this.skippedPcbCycle) {
+      this.skippedPcbCycle = undefined;
+    }
+    // Keep late UV placement and completion samples from the cleared cycle off the reset PCB.
+    const resetCycleActive = live && observedCycle === this.skippedPcbCycle;
     const overrides = debug ? Object.fromEntries((points ?? []).flatMap(point =>
       typeof point.override === "boolean" ? [[point.address, point.override]] : [])) :
       !this.history && mode === "manual" ? this.monitorWorkcell?.manualIoOverrides : undefined;
     const localBits = Object.entries(overrides ?? {}).filter(([, value]) => typeof value === "boolean");
     const end = this.monitorWorkcell?.liveEnd;
-    const trackingManualGrip = this.processingLiveWorkpiece && this.liveCycleId.startsWith(manualGripCyclePrefix);
-    // Preserve the confirmed infeed board or ABB pickup if a telemetry gap changes the live cycle.
-    const keepManualBoard = !debug && !replay && !this.history && mode !== "auto" &&
-      this.processingLiveWorkpiece && this.livePart.manual &&
-      (this.livePart.carrier === "robot" || (this.livePart.carrier === "belt" && this.livePart.sensorConfirmed)) &&
-      end?.cycleId !== this.liveCycleId;
-    const realBoardEnding = this.processingLiveWorkpiece && !trackingManualGrip && !keepManualBoard &&
+    const manualGrip = live && (mode === "manual" || (mode !== "auto" && this.pcbMode === "manual"));
+    const manualPcb = manualGrip ? this.device("pcb") : undefined;
+    const manualBoards = manualPcb?.group.parent ? this.initializeManualPcbs(manualPcb) : undefined;
+    const realBoardEnding = !manualGrip && this.processingLiveWorkpiece &&
       this.liveCycleId !== manualPreviewCycle && !productionActive;
-    const manualPreview = !productionActive && !realBoardEnding && !keepManualBoard &&
+    const manualPreview = debug && !productionActive && !realBoardEnding &&
       localBits.some(([address]) => previewPointAddresses.has(address));
-    const manualGrip = (mode === "manual" || keepManualBoard) && !debug && !this.history && !replay && !manualPreview;
-    const photoeye = manualGrip ? plc?.[CONVEYOR_ARRIVAL.infeed] : undefined;
-    const uvPhotoeye = manualGrip ? plc?.[CONVEYOR_ARRIVAL.uv] : undefined;
     if (debug || localBits.length) plc = { ...plc, ...Object.fromEntries(localBits) } as PlcBits;
     const readSignal = (address: string) => isRobotIoAddress(address) ? abb?.io?.[address] : plc?.[address];
     const signals = new Map<string, boolean>();
@@ -1700,19 +1905,6 @@ export class Runtime {
       if (value != null) signals.set(point.action, Boolean(value));
     }
     const infeed = readInfeedSignals(plc, points, debug, mode, overrides);
-    if (debug || mode === "auto") {
-      this.manualInfeedLevel = undefined;
-      this.manualInfeedPending = false;
-    }
-    if (debug || mode === "auto" || (uvPhotoeye !== undefined && !uvPhotoeye)) this.manualUvConsumed = false;
-    if (photoeye !== undefined) {
-      const arrived = Boolean(photoeye);
-      if (!arrived) this.manualInfeedPending = false;
-      else if (this.manualInfeedLevel !== true) {
-        this.manualInfeedPending = !this.processingLiveWorkpiece || this.livePart.carrier !== "belt";
-      }
-      this.manualInfeedLevel = arrived;
-    }
     if (!debug) {
       for (const action of Object.keys(WORKCELL_BINDINGS) as (keyof typeof WORKCELL_BINDINGS)[]) {
         const value = readBoundAction(action, plc, abb?.io, mode, overrides);
@@ -1723,7 +1915,6 @@ export class Runtime {
       signals.set("uv-sensor", infeed.uvArrived);
     }
     const slideClosed = signals.get("gantry-gripper");
-    const slideClosing = slideClosed === true && this.ioActions.get("gantry-gripper") === false;
     for (const action of this.ioActions.keys()) {
       if (!signals.has(action)) this.setIoAction(action, undefined);
     }
@@ -1740,14 +1931,13 @@ export class Runtime {
     let closeCommand = signals.get("robot-gripper");
     if (manualGrip && !robotGripperOverride) {
       if (abb?.gripperFresh === false) closeCommand = undefined;
-      if (this.processingLiveWorkpiece && this.livePart.carrier === "robot") {
-        if (closeCommand === true) this.livePart.manualOpenSample = undefined;
+      if (this.manualPcbs?.some(board => board.carrier === "robot")) {
+        if (closeCommand === true) this.manualOpenSample = undefined;
         const observedAt = abb?.observedAtMs;
-        const uvRelease = uvPlacement === true && !this.livePart.uvPlaced;
-        if (closeCommand === false && observedAt !== undefined && !uvRelease) {
+        if (closeCommand === false && observedAt !== undefined) {
           // The same ABB sample reaches many render ticks. Confirm an open with a second reading.
-          this.livePart.manualOpenSample ??= observedAt;
-          if (observedAt <= this.livePart.manualOpenSample) closeCommand = undefined;
+          this.manualOpenSample ??= observedAt;
+          if (observedAt <= this.manualOpenSample) closeCommand = undefined;
         }
       }
     }
@@ -1775,16 +1965,12 @@ export class Runtime {
     const stopped = this.monitorWorkcell?.liveStopped || plc?.[PLC_STOP_SIGNAL] != null && Number(plc[PLC_STOP_SIGNAL]) === PROCESS.stopActiveLevel;
     const halted = stopped;
 
-    const pcb = productionActive || manualPreview || manualGrip || realBoardEnding ? this.device("pcb") : undefined;
+    const pcb = manualGrip ? manualPcb :
+      productionActive || manualPreview || realBoardEnding ? this.device("pcb") : undefined;
     const parent = pcb?.group.parent;
     const slideGrip = parent && gantry instanceof Gantry && gantry.grip && plc ?
       parent.worldToLocal(gantry.grip.getWorldPosition(this.hudPosition)) : undefined;
     const carrier = this.processingLiveWorkpiece ? this.livePart.carrier : undefined;
-    // An operator can load the UV pickup directly, without an ABB job or a UV placement pulse.
-    const manualUvPick = manualGrip && !realBoardEnding && !this.manualUvConsumed && uvPhotoeye &&
-      (!this.processingLiveWorkpiece || carrier === "belt" || carrier === "finished" || carrier === "waste") &&
-      pcb?.instance.visible && slideGrip && slideClosed === true && (slideClosing || nearBoardPlacement(slideGrip,
-        this.workpieceMotion?.uvExit ?? this.temp.fromArray((this.compactLayout ? workpiece : PROCESS.legacyWorkpiece).gantryIn)));
     // ABB can report OK while the PLC is still transporting or unloading the board.
     const finishingGantry = realBoardEnding && !replay && end?.cycleId === this.liveCycleId &&
       (end.status === "ok" || end.status === "completed") &&
@@ -1800,24 +1986,64 @@ export class Runtime {
       }
       parent.worldToLocal(robotGrip);
     }
-    const taughtPickup = PROCESS.manualReject.pickup;
-    // RWS can report the taught pickup pose before the smoothed scene pose reaches it.
-    const atTaughtPickup = manualGrip && abb?.tcpValid === true && abb.tool === PROCESS.manualReject.tool &&
-      abb.tcpM.every((value, axis) => value >= taughtPickup.minM[axis] && value <= taughtPickup.maxM[axis]);
     const dispensing = signals.get("dispense-needle") === true;
     const inspection = this.workpieceMotion?.inspection;
     const atInspection = robotGrip && inspection && nearBoardPlacement(robotGrip, inspection, .10, .10);
     const cameraRequested = signals.get("vision-trigger") === true;
-    const cameraHasBoard = Boolean(atInspection && cameraRequested);
-    // A new arrival prepares a board even when the controller keeps reporting the same group output.
-    const nextManualBoard = manualGrip && !realBoardEnding && !manualUvPick && this.manualInfeedPending &&
-      carrier !== "robot" && carrier !== "gantry" && !(carrier === "uv" && infeed.uvArrived);
-    const manualGripActive = manualGrip && !realBoardEnding && (manualUvPick || nextManualBoard || keepManualBoard || trackingManualGrip || Boolean(
-      pcb?.instance.visible && robotGrip && closeCommand === true &&
-      (atTaughtPickup || cameraHasBoard || nearBoardPlacement(robotGrip, this.workpieceMotion?.pickup ?? pcb.group.position)),
-    ));
 
-    if ((!productionActive && !manualPreview && !manualGripActive && !finishingGantry) || halted) {
+    if (manualBoards && pcb && parent && !halted) {
+      const boards = manualBoards;
+      const clamps = [
+        { carrier: "robot" as const, grip: robotGrip, closed: closeCommand, wasClosed: this.manualRobotClosed },
+        { carrier: "gantry" as const, grip: slideGrip, closed: slideClosed, wasClosed: this.manualGantryClosed },
+      ];
+      let queueChanged = false;
+      let snapshotChanged = false;
+      for (const { carrier, grip, closed, wasClosed } of clamps) {
+        let board = boards.find(item => item.carrier === carrier);
+        if (!board && grip && closed === true && wasClosed !== true) {
+          board = boards.find(item => item.carrier === "released" && nearBoardPlacement(item.group.position, grip))
+            ?? boards.find(item => item.carrier === "belt");
+          if (board) {
+            queueChanged ||= board.carrier === "belt";
+            board.carrier = carrier;
+            snapshotChanged = true;
+          }
+        }
+        if (!board) continue;
+        if (grip && carrier === "robot" && robot instanceof Robot) this.followRobotWithBoard(board.group, parent, robot, grip);
+        else if (grip) board.group.position.copy(grip);
+        if (closed === false) {
+          board.carrier = "released";
+          snapshotChanged = true;
+        }
+        this.invalidate();
+      }
+      if (queueChanged) {
+        boards.filter(board => board.carrier === "belt")
+          .forEach((board, index) => this.positionQueuedPcb(pcb, board.group, index));
+        this.editorPoseChanged();
+      }
+      if (closeCommand !== undefined && closeCommand !== this.manualRobotClosed) {
+        this.manualRobotClosed = closeCommand;
+        snapshotChanged = true;
+      }
+      if (slideClosed !== undefined && slideClosed !== this.manualGantryClosed) {
+        this.manualGantryClosed = slideClosed;
+        snapshotChanged = true;
+      }
+      if (snapshotChanged) this.saveManualPcbSnapshot();
+      if (belt instanceof Conveyor && (reset || this.ioInfeedRunning !== infeedRunning)) {
+        belt.setGuideOpening(infeedRunning ? .85 : 0);
+        this.ioInfeedRunning = infeedRunning;
+        this.invalidate();
+      }
+      if (infeedRunning) this.moveIoBelt("belt", infeedTravel);
+      if (uvRunning) this.moveIoBelt("uv", uvTravel);
+      return;
+    }
+
+    if (resetCycleActive || (!productionActive && !manualPreview && !finishingGantry) || halted) {
       if (this.processingLiveWorkpiece || this.ioInfeedRunning || reset) {
         if (!finishingGantry && this.processingLiveWorkpiece && (end?.status === "ok" || end?.status === "ng") && end.cycleId === this.liveCycleId) {
           if (pcb) this.placeObservedBoard(pcb, end.status, end.cycleId);
@@ -1831,7 +2057,7 @@ export class Runtime {
         if (glue instanceof Dispenser) glue.setResinEndpoint(null);
         this.invalidate();
       }
-      if (stopped || (!productionActive && !(trackingManualGrip && mode === "unknown"))) {
+      if (stopped || !productionActive) {
         this.processingLiveWorkpiece = false;
       }
       if (!halted && infeedRunning) this.moveIoBelt("belt", infeedTravel);
@@ -1841,22 +2067,14 @@ export class Runtime {
     if (!pcb || !parent) return;
     let cycleId = this.liveCycleId;
     if (manualPreview) cycleId = manualPreviewCycle;
-    else if (productionActive) cycleId = frame?.cycleId ?? this.history?.cycleId ?? this.handlers.readWorkcell?.()?.liveCycleId ?? "";
-    else if (!finishingGantry && !keepManualBoard && (!trackingManualGrip || nextManualBoard || manualUvPick)) {
-      cycleId = `${manualGripCyclePrefix}${++this.manualBoardNumber}`;
-    }
-    if (manualGrip && (trackingManualGrip || keepManualBoard) && productionActive) this.liveCycleId = cycleId;
-    if (!this.processingLiveWorkpiece || cycleId !== this.liveCycleId || nextManualBoard) {
+    else if (observedCycle !== null) cycleId = observedCycle;
+    if (!this.processingLiveWorkpiece || cycleId !== this.liveCycleId) {
       this.processingLiveWorkpiece = true;
       this.liveCycleId = cycleId;
-      this.livePart = newWorkpiece(manualGrip);
-      if (manualGrip) {
-        this.manualInfeedPending = false;
-        if (nextManualBoard) this.livePart.uvPlaced = uvPlacement === true;
-      }
+      this.livePart = newWorkpiece();
       this.positionBoardAtInfeed(pcb);
       const stage = replay?.stage ?? frame?.stage ?? this.monitorWorkcell?.liveStage;
-      if (!nextManualBoard && productionActive && infeed.uvArrived && (stage === "cure" || stage === "gantry")) {
+      if (productionActive && infeed.uvArrived && (stage === "cure" || stage === "gantry")) {
         this.livePart.carrier = "uv";
       }
       pcb.group.visible = pcb.instance.visible;
@@ -1864,9 +2082,8 @@ export class Runtime {
       this.invalidate();
     }
     const part = this.livePart;
-    const canPassToUv = part.carrier === "robot" || part.carrier === (manualGrip ? "released" : "belt") ||
-      (finishingGantry && part.carrier === "belt");
-    if (uvPlacement === true && !part.uvPlaced && canPassToUv && (!manualGrip || finishingGantry || closeCommand === false)) {
+    const canPassToUv = part.carrier === "robot" || part.carrier === "belt";
+    if (uvPlacement === true && !part.uvPlaced && canPassToUv) {
       const uvHandoff = this.workpieceMotion?.uvDwell ?? this.temp.fromArray(workpiece.uvDwell);
       pcb.group.position.copy(uvHandoff);
       part.carrier = "uv";
@@ -1874,7 +2091,7 @@ export class Runtime {
       part.uvPlaced = true;
       this.invalidate();
     }
-    if (!manualGrip || uvPlacement === false) part.uvPlaced = uvPlacement === true;
+    part.uvPlaced = uvPlacement === true;
     const robotState = manualPreview ? undefined : abb?.goShuchu;
     const onInfeed = part.carrier === "belt";
     const onUv = part.carrier === "uv";
@@ -1905,26 +2122,20 @@ export class Runtime {
     const inspectionDone = Boolean(plc?.[PROCESS.visionSignals.done]);
     const robotGrab = closeCommand === true && !part.robotClampConfirmed;
     const slideGrab = slideClosed === true && !part.gantryClampConfirmed;
-    if (robotGrip && (!manualGrip || closeCommand !== undefined)) part.robotClampConfirmed = closeCommand === true;
+    if (robotGrip) part.robotClampConfirmed = closeCommand === true;
     if (slideClosed !== undefined) part.gantryClampConfirmed = slideClosed;
     const atBoard = robotGrip && nearBoardPlacement(robotGrip, pcb.group.position);
-    const canGrab = manualGrip
-      ? (onInfeed && (atBoard || atTaughtPickup || cameraHasBoard ||
-        (part.sensorConfirmed && (dispensing || atInspection || cameraRequested)))) ||
-        (part.carrier === "released" && robotGrab && atBoard)
-      : onInfeed && robotState !== 5 && robotState !== 6 &&
+    const canGrab = onInfeed && robotState !== 5 && robotState !== 6 &&
         ((robotGrab && part.sensorConfirmed) || atBoard ||
           (robotState === 2 && (part.sensorConfirmed || robotGrab)) || robotState === 3 || robotState === 4);
-    if (!manualUvPick && robotGrip && closeCommand === true && canGrab) {
+    if (robotGrip && closeCommand === true && canGrab) {
       part.carrier = "robot";
-      part.manual = manualGrip;
       part.closed = true;
       part.inspectionArmed = !inspectionDone;
-    } else if (slideGrip && slideClosed === true && (manualUvPick || (onUv && part.atSensor &&
-        ((slideGrab && part.sensorConfirmed) || nearBoardPlacement(slideGrip, pcb.group.position))))) {
+    } else if (slideGrip && slideClosed === true && onUv && part.atSensor &&
+        ((slideGrab && part.sensorConfirmed) || nearBoardPlacement(slideGrip, pcb.group.position))) {
       part.carrier = "gantry";
       part.closed = true;
-      if (manualGrip && uvPhotoeye) this.manualUvConsumed = true;
       pcb.group.visible = pcb.instance.visible;
     }
 
@@ -1945,7 +2156,7 @@ export class Runtime {
         const tray = [...this.sceneObjects.values()].find(item => item.asset.filename === WASTE_TRAY.filename && item.group.visible);
         const landing = tray && waste && pcb.pcb && recordedWasteLanding(pcb.group, pcb.pcb.footprint, tray.group, waste);
         this.placeObservedBoard(pcb, "ng", cycleId, landing);
-      } else if (opened && !manualGrip && robotState === undefined && part.decision === "ng" && waste) {
+      } else if (opened && robotState === undefined && part.decision === "ng" && waste) {
         const parked = !this.history && !manualPreview && pcb.instance.visible && this.wasteTray?.place(`live:${cycleId}`, pcb.group);
         const release = parked || waste;
         pcb.group.position.copy(release.position);
@@ -1953,8 +2164,6 @@ export class Runtime {
         if (parked) pcb.group.visible = false;
         part.carrier = "waste";
         this.invalidate();
-      } else if (opened && manualGrip) {
-        part.carrier = "released";
       }
       if (opened || part.carrier !== "robot") {
         part.closed = false;
@@ -2335,6 +2544,7 @@ export class Runtime {
       this.gantryFollower.reset();
       this.finishedBox?.clear();
       this.wasteTray?.clear();
+      this.clearManualPcbs();
       this.restorePose(!debug);
     }
     if (recorded && playbackAt !== undefined) {
@@ -2522,6 +2732,7 @@ export class Runtime {
     this.loadGeneration++;
     this.unsubscribeTheme();
     this.host.ownerDocument.removeEventListener("visibilitychange", this.syncVisibility);
+    this.host.ownerDocument.defaultView?.removeEventListener("pagehide", this.checkpointManualPcbs);
     this.renderer.setAnimationLoop(null);
     this.cancelEditorDraw();
     this.observer.disconnect();

@@ -775,6 +775,15 @@ export class Conveyor {
     return this.root.localToWorld(target);
   }
 
+  getQueuedInfeedPoint(index: number, boardLength: number, target: Vector3) {
+    if (!this.beltBox || this.infraredLocalX === undefined) return;
+    this.root.updateWorldMatrix(true, false);
+    const scale = this.scaleProbe.setFromMatrixColumn(this.root.matrixWorld, 0).length();
+    const x = this.infraredLocalX + index * (boardLength + .015) / scale;
+    if (x + boardLength / (2 * scale) > this.beltBox.max.x) return;
+    return this.getBeltPoint(x, target);
+  }
+
   getLampCenter(target: Vector3) {
     return this.lampCenter ? this.root.localToWorld(target.copy(this.lampCenter)) : undefined;
   }

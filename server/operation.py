@@ -60,22 +60,8 @@ workpiece_end_speech = {
     "completed": "龙门已将电路板放入成品盒，手动作业完成。",
     "stopped": "作业已强制结束。",
 }
-gantry_pick_coordinates = ("VD900", "VD920")
 gantry_drop_coordinates = ("VD908", "VD924")
-gantry_position_registers = tuple(PROCESS["gantry"]["plcFeedback"][axis]["position"] for axis in ("y", "z"))
-gantry_position_tolerance_mm = 5
 manual_robot_modes = ("MANR", "MANF", "MANUAL")
-manual_reject = PROCESS["manualReject"]
-manual_robot_speech_stages = {2: "pickup", 3: "dispense", 4: "inspect"}
-manual_stage_speech = {
-    "infeed": "电路板已到进料位。",
-    "pickup": ROBOT_STATES[2]["speech"],
-    "dispense": ROBOT_STATES[3]["speech"],
-    "inspect": "收到质检拍照请求。",
-    "cure": "紫外固化灯已开启。",
-    "uv": "电路板正在通过固化输送带。",
-    "gantry": "龙门正在取料。",
-}
 address_pattern = re.compile(r"[IQ]\d{1,5}\.[0-7]")
 plc_signal_pattern = re.compile(r"[IQMV]\d{1,5}\.[0-7]")
 plc_register_pattern = re.compile(r"[MV][BWD]\d{1,5}")
@@ -516,18 +502,6 @@ def device_state(observation, now):
     return "online" if now - observation[1] <= sample_timeout else "stale"
 
 
-def gantry_at_position(positions, targets, addresses):
-    return all(position in positions and target in targets and
-               abs(positions[position] - targets[target]) <= gantry_position_tolerance_mm
-               for position, target in zip(gantry_position_registers, addresses, strict=True))
-
-
-def manual_reject_zone(observation, zone):
-    bounds = manual_reject[zone]
-    return observation.tcpValid is True and observation.tool == manual_reject["tool"] and all(
-        low <= value <= high for low, value, high in zip(bounds["minM"], observation.tcpM, bounds["maxM"], strict=True))
-
-
 class Workcell:
     def __init__(self, config_path, archive=None):
         self.path = Path(config_path)
@@ -553,6 +527,7 @@ class Workcell:
         self._live_stopped = False
         self._robot_level = None
         self._robot_level_at = 0.0
+        self._last_robot_mode = None
         self._live_end = None
         self._last_cycle_stamp = -1
         self._auto_started_at = None
@@ -560,14 +535,6 @@ class Workcell:
         self._auto_blocked_state = None
         self._auto_source_id = None
         self._auto_source_stage = None
-        self._manual_gantry_holding = False
-        self._manual_robot_holding = False
-        self._manual_robot_closed = None
-        self._manual_robot_at_waste = None
-        self._manual_infeed_level = None
-        self._manual_infeed_ready = False
-        self._manual_uv_loaded = False
-        self._manual_stage_sources = {}
         self.manual_overrides = {}
         self._production_run = None
         self._production_started_ms = None
@@ -683,6 +650,7 @@ class Workcell:
             self._live_access_token = uuid4().hex
             self._live_stopped = False
             self._robot_level = None
+            self._last_robot_mode = None
             self._auto_blocked_state = None
             self._vision_reset_marker = None
             self._operation_announcements.clear()
@@ -708,39 +676,10 @@ class Workcell:
             event["kind"] = kind
         self._operation_announcements.append(event)
 
-    def _announce_robot_stage(self, state, previous, stamp, *, manual=False):
+    def _announce_robot_stage(self, state, previous, stamp):
         speech = ROBOT_STATES.get(state, {}).get("speech")
         if state != previous and speech:
-            if manual and (stage := manual_robot_speech_stages.get(state)):
-                if self._manual_stage_sources.get(stage) == "signals":
-                    return
-                self._manual_stage_sources[stage] = "abb"
             self._announce_operation(speech, stamp, kind="stage")
-
-    def _announce_manual_stage(self, stage, stamp):
-        if stage not in self._manual_stage_sources:
-            self._manual_stage_sources[stage] = "signals"
-            self._announce_operation(manual_stage_speech[stage], stamp, kind="stage")
-
-    def _announce_manual_plc_stage(self, observation, previous, arrived, now, stamp):
-        io = observation.io
-        active = self._live_active(now)
-        placement = PROCESS["uvPlacementSignal"]
-        if io.get(placement) and (previous is None or not previous.io.get(placement)):
-            self._manual_uv_loaded = True
-        if self.abb[0].goShuchu is not None:
-            return
-        if arrived:
-            self._announce_operation(manual_stage_speech["infeed"], stamp, kind="stage")
-        if self._manual_gantry_holding:
-            self._announce_manual_stage("gantry", stamp)
-        elif self._manual_uv_loaded:
-            if io.get("Q8.4"):
-                self._announce_manual_stage("cure", stamp)
-            if io.get("Q8.7") and io.get(conveyor_arrival["uv"]) == 0:
-                self._announce_manual_stage("uv", stamp)
-        elif active and observation.stage == "inspect" and io.get(vision_signals["trigger"]):
-            self._announce_manual_stage("inspect", stamp)
 
     def reserve_quality_announcement(self, inspection_id):
         with self.lock:
@@ -1063,7 +1002,7 @@ class Workcell:
 
     def _live_active(self, now):
         return bool(not self.io_debug_enabled and device_state(self.plc, now) == "online" and
-                    not self._live_stopped and self._auto_cycle_id)
+                    self._last_robot_mode != "manual" and not self._live_stopped and self._auto_cycle_id)
 
     @property
     def _awaiting_next_board(self):
@@ -1079,13 +1018,6 @@ class Workcell:
         self._auto_started_at = None
         self._auto_cycle_id = None
         self._auto_source_stage = None
-        self._manual_gantry_holding = False
-        self._manual_robot_holding = False
-        self._manual_robot_closed = None
-        self._manual_robot_at_waste = None
-        self._manual_infeed_ready = False
-        self._manual_uv_loaded = False
-        self._manual_stage_sources.clear()
         self._production_run = None
         self._production_started_ms = None
         self.inspection_token = None
@@ -1106,6 +1038,8 @@ class Workcell:
         return f"{prefix}-{self._last_cycle_stamp}-{started:%Y%m%d%H%M}"
 
     def _auto_plc(self, observation, previous, now, stamp):
+        if self._last_robot_mode == "manual":
+            return observation
         io = observation.io
         old_io = previous.io if previous else {}
         robot = self.abb[0] if device_state(self.abb, now) == "online" else None
@@ -1113,12 +1047,7 @@ class Workcell:
         robot_io = (robot.io or {}) if robot else {}
         reported = observation.stage if observation.stage != self._auto_source_stage else None
         if self._auto_cycle_id is None:
-            waiting_for_pickup = (self._live_end and (self._live_end["status"] == "completed" or
-                                  self._live_end.get("source") == "manual-reject") and
-                                  self._robot_mode(now) == "manual" and robot_state in (1, *ROBOT_ENDS))
-            # A late ABB return to ready after fallback completion still belongs to the previous board.
-            if self._live_stopped or (not (self._manual_gantry_holding or self._manual_robot_holding) and
-                    (waiting_for_pickup or robot_state in (None, 0, 7, self._auto_blocked_state))):
+            if self._live_stopped or robot_state in (None, 0, 7, self._auto_blocked_state):
                 return observation
             source_id = observation.cycleId
             new_source = bool(source_id and source_id != self._auto_source_id and
@@ -1131,8 +1060,6 @@ class Workcell:
             self._production_started_ms = None
             self._live_end = None
             stage = ROBOT_STATES.get(robot_state, {}).get("stage") or (observation.stage if new_source else None)
-            if self._manual_robot_holding and not stage:
-                stage = "dispense"
         else:
             stage = previous.stage if previous else None
             if not self._live_stopped:
@@ -1143,53 +1070,9 @@ class Workcell:
             self._auto_source_stage = observation.stage
         return observation.model_copy(update={
             "running": True, "cycleId": self._auto_cycle_id,
-            "stage": "gantry" if self._manual_gantry_holding else stage or "infeed",
+            "stage": stage or "infeed",
             "elapsed": round(now - self._auto_started_at, 2),
         })
-
-    def _manual_gantry_release(self, observation, previous):
-        closed = observation.io.get("Q1.7")
-        if self._manual_gantry_holding and closed == 0:
-            self._manual_gantry_holding = False
-            positions = observation.registers
-            # The PLC can advance the programmed drop position in the same scan as the release.
-            targets = [positions]
-            if previous and previous.io.get("Q1.7") == 1:
-                targets.append(previous.registers)
-            return any(gantry_at_position(positions, target, gantry_drop_coordinates) and
-                       "VD900" in target and abs(positions["VD702"] - target["VD900"]) > gantry_position_tolerance_mm
-                       for target in targets)
-        if (closed == 1 and previous and previous.io.get("Q1.7") == 0 and
-                (observation.io.get(conveyor_arrival["uv"]) or previous.io.get(conveyor_arrival["uv"])) and
-                gantry_at_position(observation.registers, observation.registers, gantry_pick_coordinates)):
-            self._manual_gantry_holding = True
-        return False
-
-    def _manual_reject_release(self, observation, now):
-        at_waste = manual_reject_zone(observation, "release")
-        if not at_waste:
-            self._manual_robot_at_waste = None
-        if observation.gripperFresh is False:
-            return False
-        level = (observation.io or {}).get(ROBOT_GRIPPER["address"])
-        if level is None:
-            return False
-        closed = level == ROBOT_GRIPPER["closedLevel"]
-        was_closed = self._manual_robot_closed
-        self._manual_robot_closed = closed
-        if not closed:
-            held_at_waste = self._manual_robot_at_waste
-            delivered = (self._manual_robot_holding and held_at_waste is not None and
-                         now - held_at_waste <= sample_timeout)
-            self._manual_robot_holding = False
-            self._manual_robot_at_waste = None
-            return delivered
-        if self._manual_robot_holding and at_waste:
-            self._manual_robot_at_waste = now
-        elif was_closed is False and self._manual_infeed_ready and manual_reject_zone(observation, "pickup"):
-            self._manual_robot_holding = True
-            self._manual_infeed_ready = False
-        return False
 
     def _reset_plc_blueprint(self):
         self.plc_bp_state = "idle"
@@ -1420,14 +1303,6 @@ class Workcell:
             if self._auto_cycle_id:
                 self._end_live_work()
         if not plc_online or self._robot_mode(now) != "manual":
-            self._manual_gantry_holding = False
-            self._manual_robot_holding = False
-            self._manual_robot_closed = None
-            self._manual_robot_at_waste = None
-            self._manual_infeed_ready = False
-            self._manual_infeed_level = None
-            self._manual_uv_loaded = False
-            self._manual_stage_sources.clear()
             self.manual_overrides.clear()
 
     def _archive_live(self, device, plc, observation, now, stamp, elapsed, end_status=None):
@@ -1447,7 +1322,7 @@ class Workcell:
         plc, observed_at = self.plc
         return round(plc.elapsed + now - observed_at, 2)
 
-    def _finish_live_board(self, observation, now, stamp, status, *, source=None):
+    def _finish_live_board(self, observation, now, stamp, status):
         previous = self.plc[0]
         elapsed = self._live_elapsed(now)
         if observation.cycleId == previous.cycleId:
@@ -1457,16 +1332,8 @@ class Workcell:
         })
         self._archive_live("plc", terminal, terminal, now, stamp, elapsed, end_status=status)
         self._live_end = {"cycleId": previous.cycleId, "status": status, "elapsed": elapsed, "observedAtMs": stamp}
-        if source:
-            self._live_end["source"] = source
         self._announce_operation(workpiece_end_speech[status], stamp)
         self._auto_cycle_id = self._auto_started_at = None
-        self._manual_gantry_holding = False
-        self._manual_robot_holding = False
-        self._manual_robot_at_waste = None
-        self._manual_infeed_ready = False
-        self._manual_uv_loaded = False
-        self._manual_stage_sources.clear()
         self.inspection_token = None
         self._clear_bound_camera_trigger()
         if self.plc_bp_state != "idle" or self.plc_bp_waiting_for:
@@ -1517,29 +1384,17 @@ class Workcell:
                 self._plc_source = observation
                 if stop_signal in observation.io:
                     self._live_stopped = observation.io[stop_signal] == stop_active_level
-                manual = self._robot_mode(now) == "manual"
-                arrived = observation.io.get(conveyor_arrival["infeed"])
-                arrival_edge = bool(arrived and not self._manual_infeed_level)
-                if manual and arrived is not None:
-                    if arrival_edge:
-                        self._manual_infeed_ready = True
-                    self._manual_infeed_level = arrived
                 if self._live_stopped:
                     self._auto_blocked_state = self._robot_level
                     if was_active:
                         self._finish_live_board(observation, now, stamp, "stopped")
                     self._end_live_work()
-                elif manual and self._manual_gantry_release(observation, previous) and was_active:
-                    self._auto_blocked_state = self._robot_level
-                    self._finish_live_board(observation, now, stamp, "completed")
                 else:
                     observation = self._auto_plc(observation, previous, now, stamp)
                 if previous and previous.cycleId != observation.cycleId:
                     self.inspection_token = None
                     self._clear_bound_camera_trigger()
                 self.plc = (observation, now)
-                if manual and not self._live_stopped:
-                    self._announce_manual_plc_stage(observation, previous, arrival_edge, now, stamp)
             else:
                 if (
                     observation.statement is None
@@ -1560,44 +1415,49 @@ class Workcell:
                 prev_robot_io = dict(self.abb[0].io or {}) if self.abb else {}
                 self.abb = (observation, now)
                 self._expire_live(now)
-                manual = self._robot_mode(now) == "manual"
-                robot_state = observation.goShuchu
-                previous_spoken_state = self._robot_level
-                previous_robot_state = self._robot_level if now - self._robot_level_at <= sample_timeout else None
-                changed = robot_state is not None and robot_state != previous_robot_state
-                if changed and robot_state in ROBOT_ENDS:
-                    self._vision_reset_marker = self.sequence + 1
-                    self.live_capture_id = None
-                if robot_state is not None:
-                    self._robot_level, self._robot_level_at = robot_state, now
-                    if self._live_stopped:
-                        self._auto_blocked_state = robot_state
-                    elif robot_state != self._auto_blocked_state:
-                        self._auto_blocked_state = None
-                if device_state(self.plc, now) == "online" and not self._live_stopped:
-                    plc, plc_at = self.plc
-                    was_holding = self._manual_robot_holding
-                    reject_release = manual and self._manual_reject_release(observation, now)
-                    if self._live_active(now):
-                        result = ROBOT_ENDS.get(previous_robot_state) if robot_state == 1 else None
-                        if result or reject_release:
-                            self._auto_blocked_state = self._robot_level
-                            self._archive_live("abb", plc, observation, now, stamp, self._live_elapsed(now))
-                            self._finish_live_board(plc, now, stamp, result or "ng",
-                                                    source="manual-reject" if not result else None)
-                        elif not self._manual_gantry_holding:
-                            stage = infer_stage(plc.io, observation.io or {}, plc.stage, plc.io, prev_robot_io,
-                                                robot_state=robot_state)
-                            if stage != plc.stage:
-                                self.plc = (plc.model_copy(update={"stage": stage}), plc_at)
-                    else:
-                        self.plc = (self._auto_plc(self._plc_source, plc, now, stamp), plc_at)
-                    if manual and robot_state is None and self._live_active(now):
-                        if self._manual_robot_holding and not was_holding:
-                            self._announce_manual_stage("pickup", stamp)
-                        if observation.dispenseFresh is not False and (observation.io or {}).get("DO10_3"):
-                            self._announce_manual_stage("dispense", stamp)
-                self._announce_robot_stage(robot_state, previous_spoken_state, stamp, manual=manual)
+                robot_mode = self._robot_mode(now)
+                if robot_mode != "unknown" and robot_mode != self._last_robot_mode:
+                    if robot_mode == "manual":
+                        self._end_live_work()
+                        self._live_end = None
+                        self._vision_reset_marker = None
+                        self._robot_level = self._auto_blocked_state = None
+                    self._last_robot_mode = robot_mode
+                if self._last_robot_mode == "manual":
+                    signals = [signal for signal in observation.signals or ()
+                               if signal.type != "GO" or signal.name.strip().lower() != ROBOT_STATE_SIGNAL]
+                    observation = observation.model_copy(update={"goShuchu": None, "signals": signals or None})
+                    self.abb = (observation, now)
+                else:
+                    robot_state = observation.goShuchu
+                    previous_spoken_state = self._robot_level
+                    previous_robot_state = self._robot_level if now - self._robot_level_at <= sample_timeout else None
+                    changed = robot_state is not None and robot_state != previous_robot_state
+                    if changed and robot_state in ROBOT_ENDS:
+                        self._vision_reset_marker = self.sequence + 1
+                        self.live_capture_id = None
+                    if robot_state is not None:
+                        self._robot_level, self._robot_level_at = robot_state, now
+                        if self._live_stopped:
+                            self._auto_blocked_state = robot_state
+                        elif robot_state != self._auto_blocked_state:
+                            self._auto_blocked_state = None
+                    if device_state(self.plc, now) == "online" and not self._live_stopped:
+                        plc, plc_at = self.plc
+                        if self._live_active(now):
+                            result = ROBOT_ENDS.get(previous_robot_state) if robot_state == 1 else None
+                            if result:
+                                self._auto_blocked_state = self._robot_level
+                                self._archive_live("abb", plc, observation, now, stamp, self._live_elapsed(now))
+                                self._finish_live_board(plc, now, stamp, result)
+                            else:
+                                stage = infer_stage(plc.io, observation.io or {}, plc.stage, plc.io, prev_robot_io,
+                                                    robot_state=robot_state)
+                                if stage != plc.stage:
+                                    self.plc = (plc.model_copy(update={"stage": stage}), plc_at)
+                        else:
+                            self.plc = (self._auto_plc(self._plc_source, plc, now, stamp), plc_at)
+                    self._announce_robot_stage(robot_state, previous_spoken_state, stamp)
             self.sequence += 1
             if self._live_active(now):
                 self._live_end = None

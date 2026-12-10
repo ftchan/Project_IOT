@@ -78,120 +78,74 @@ class RealOperationTest(unittest.TestCase):
         self.assertIsNone(self.cell.snapshot()["frame"])
 
 
-    def test_manual_photo_requires_robot_inspection_and_plc_request(self):
-        self.abb = self.abb.model_copy(update={"opMode": "MANR"})
-        levels = {"I0.0": 1, "I0.3": 1, "Q8.6": 0, "Q1.5": 0, "M10.7": 0}
-
-        def plc(**changes):
-            levels.update(changes)
-            self.cell.observe("plc", PlcObservation(io=levels, running=False))
-            return self.cell.snapshot()
-
-        self.robot_state(0)
-        self.assertIsNone(plc(**{"Q8.6": 1, "M10.7": 1})["frame"])
-        manual = self.robot_state(2)
-        self.assertEqual(manual["liveMode"], "manual")
-        self.assertTrue(manual["liveRunning"])
-        cycle = manual["liveCycleId"]
-        self.assertIsNone(plc(**{"M10.7": 0, "Q1.5": 1})["liveCaptureId"])
-        self.robot_state(4)
-        self.assertIsNone(self.cell.snapshot()["liveCaptureId"])
-        trigger = plc(**{"M10.7": 1, "Q1.5": 0})["liveCaptureId"]
-        self.assertIsNotNone(trigger)
-        self.assertEqual(self.cell.capture_context()["cycleId"], cycle)
-        self.assertEqual(plc(**{"Q1.5": 1})["liveCaptureId"], trigger)
-
-        ended = plc(**{"I0.0": 0})
-        self.assertEqual(ended["workcell"]["liveEnd"]["status"], "stopped")
-        self.assertIsNone(ended["liveCaptureId"])
-        self.assertIsNone(self.cell.live_access()["productionRun"])
-        self.assertIsNone(plc(**{"I0.0": 1})["frame"])
-        self.assertFalse(self.robot_state(4)["liveRunning"])
-        self.assertTrue(self.robot_state(2)["liveRunning"])
-
-
-    def test_live_mode_metadata_does_not_end_the_board(self):
+    def test_switching_to_manual_clears_the_automatic_workpiece_and_camera_trigger(self):
         self.start_live()
         cycle = self.cell.status()["liveCycleId"]
-        run = self.cell.live_access()["productionRun"]
-        self.abb = self.abb.model_copy(update={"opMode": "MANR"})
-        manual = self.robot_state(3)
-        self.assertEqual(manual["liveMode"], "manual")
-        self.assertEqual(manual["liveCycleId"], cycle)
-        self.assertEqual(self.cell.live_access()["productionRun"], run)
-        self.abb = self.abb.model_copy(update={"opMode": "AUTO"})
-        self.assertEqual(self.robot_state(4)["liveCycleId"], cycle)
-        self.assertEqual(self.cell.status()["liveMode"], "auto")
-
-
-    def test_group_output_finishes_manual_boards_and_waits_for_new_robot_state(self):
-        self.abb = self.abb.model_copy(update={"opMode": "MANR"})
-        self.start_live()
-        first = self.cell.status()["liveCycleId"]
-        run = self.cell.live_access()["productionRun"]
         self.robot_state(4)
-        self.assertTrue(self.robot_state(5)["liveRunning"])
-        self.assertIsNotNone(self.cell.vision_reset_marker())
-        ended = self.robot_state(1)
-        self.assertFalse(ended["liveRunning"])
-        self.assertEqual(ended["liveEnd"]["status"], "ok")
-        self.assertEqual(ended["liveEnd"]["cycleId"], first)
-        self.assertEqual(self.cell.live_access()["productionRun"], run)
-        self.assertFalse(self.robot_state(1)["liveRunning"])
-        self.cell.observe("plc", PlcObservation(io={"I0.0": 1, "Q8.6": 1, "I3.6": 1}, running=False))
-        self.assertFalse(self.robot_state(1)["liveRunning"])
-        next_board = self.robot_state(2)
-        self.assertTrue(next_board["liveRunning"])
-        self.assertNotEqual(next_board["liveCycleId"], first)
-        self.assertTrue(self.robot_state(6)["liveRunning"])
+        self.cell.observe("plc", self.plc.model_copy(update={"io": {"I0.0": 1, "M10.7": 1}}))
+        self.assertIsNotNone(self.cell.snapshot()["liveCaptureId"])
+
+        self.abb = self.abb.model_copy(update={"opMode": "MANR"})
+        for level in (3, 4, 5, 1, 6, 1):
+            status = self.robot_state(level)
+            self.assertEqual(status["liveMode"], "manual")
+            self.assertFalse(status["liveRunning"])
+            self.assertIsNone(status["robotWorkState"])
+            self.assertIsNone(status["liveCycleId"])
+            self.assertIsNone(status["liveStage"])
+            self.assertIsNone(status["liveEnd"])
+            self.assertIsNone(self.cell.snapshot()["liveCaptureId"])
+        self.assertEqual(self.cell.capture_context()["mode"], "standalone")
+        self.assertIsNone(self.cell.vision_target())
+
+        self.abb = self.abb.model_copy(update={"opMode": "AUTO"})
+        self.assertNotEqual(self.robot_state(2)["liveCycleId"], cycle)
+        self.assertEqual(self.cell.status()["liveStage"], "dispense")
+        self.robot_state(6)
         self.assertEqual(self.robot_state(1)["liveEnd"]["status"], "ng")
 
-    def test_manual_gantry_finishes_at_the_taught_drop_position_without_an_abb_end(self):
+    def test_manual_never_records_clamp_actions_or_uv(self):
         archive = OperationArchive(self.mode_file.with_suffix(".sqlite3"))
         self.addCleanup(archive.close)
-        self.cell.archive = archive
         self.abb = self.abb.model_copy(update={"opMode": "MANR"})
-        self.robot_state(None)
-        targets = {"VD900": 418.0, "VD920": 180.0, "VD908": 145.0, "VD924": 190.0}
-
-        def plc(closed, y, z, *, arrived=False, drop=145.0):
-            self.now.return_value += 0.1
-            self.cell.observe("plc", PlcObservation(running=False,
-                io={stop_signal: stop_off, "I1.7": arrived, "Q1.7": closed},
-                registers={**targets, "VD908": drop, "VD702": y, "VD802": z}))
-            return self.cell.status()
-
-        plc(0, 145, 190)
-        plc(1, 145, 190)
-        self.assertIsNone(plc(0, 145, 190)["liveEnd"], "Opening an empty gripper cannot complete a job")
-        plc(0, 418, 180, arrived=True)
-        picked = plc(1, 418, 180)
-        cycle = picked["liveCycleId"]
-        self.assertTrue(picked["liveRunning"])
-        self.assertEqual(picked["liveStage"], "gantry")
-
-        self.assertIsNone(plc(0, 145, 175)["liveEnd"], "Opening above the drop height cannot complete a job")
-        self.assertIsNone(plc(0, 145, 190)["liveEnd"], "Moving to the drop position after opening does not count")
-
-        plc(0, 418, 180, arrived=True)
-        plc(1, 418, 180)
-        plc(1, 145, 190)
-        ended = plc(0, 145, 190, drop=280)["liveEnd"]
-        self.assertEqual((ended["cycleId"], ended["status"]), (cycle, "completed"))
-        self.assertFalse(self.robot_state(5)["liveRunning"])
-        self.assertFalse(self.robot_state(1)["liveRunning"], "A late ABB ready signal cannot start a duplicate job")
-        self.assertEqual(plc(0, 145, 190, drop=280)["liveEnd"], ended)
-        announcements = self.cell.snapshot()["operationAnnouncements"]
-        self.assertEqual(sum(event["text"] == "龙门已将电路板放入成品盒，手动作业完成。" for event in announcements), 1)
+        for fixed_state in (None, 1, 4, 6):
+            with self.subTest(fixed_state=fixed_state):
+                self.cell = Workcell(self.mode_file, archive)
+                self.robot_state(fixed_state)
+                for closed in (False, True, False):
+                    self.cell.observe("abb", self.abb.model_copy(update={
+                        "goShuchu": fixed_state, "io": {"DO10_4": int(not closed), "DO10_3": int(closed)},
+                    }))
+                    self.cell.observe("plc", PlcObservation(running=True, cycleId="external-id", stage="cure",
+                        io={stop_signal: stop_off, "Q1.7": closed, "I1.7": 1, "I3.6": closed, "Q8.4": closed,
+                            "I2.2": 1, "Q8.7": closed, "M10.7": closed}))
+                    snapshot = self.cell.snapshot()
+                    status = snapshot["workcell"]
+                    self.assertFalse(status["liveRunning"])
+                    self.assertFalse(status["liveStartLatched"])
+                    self.assertIsNone(status["liveCycleId"])
+                    self.assertIsNone(status["liveStage"])
+                    self.assertIsNone(status["liveElapsed"])
+                    self.assertIsNone(status["liveEnd"])
+                    self.assertIsNone(snapshot["frame"])
+                    self.assertIsNone(snapshot["liveCaptureId"])
+                self.assertFalse(self.cell.trace_recording_active())
+                self.assertIsNone(self.cell.live_access()["productionRun"])
+                self.assertIsNone(self.cell.vision_reset_marker())
+                self.assertEqual(self.cell.snapshot()["operationAnnouncements"], [])
         with archive.database() as db:
-            rows = db.execute("SELECT cycle_id, status, elapsed FROM operation_cycle_ends").fetchall()
-        self.assertEqual([tuple(row) for row in rows], [(cycle, "completed", ended["elapsed"])])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM operation_samples").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM operation_cycle_ends").fetchone()[0], 0)
 
-        plc(0, 418, 180, arrived=True, drop=280)
-        next_board = plc(1, 418, 180, drop=280)
-        self.assertTrue(next_board["liveRunning"])
-        self.assertNotEqual(next_board["liveCycleId"], cycle)
-        self.assertIsNone(next_board["liveEnd"])
+    def test_manual_ignores_group_output_after_reconnecting(self):
+        self.abb = self.abb.model_copy(update={"opMode": "MANR"})
+        self.cell.observe("plc", self.plc)
+        self.assertFalse(self.robot_state(6)["liveRunning"])
+        self.now.return_value += 3
+        self.cell.observe("plc", self.plc)
+        self.assertFalse(self.robot_state(1)["liveRunning"])
+        self.assertFalse(self.robot_state(2)["liveRunning"])
+        self.assertIsNone(self.cell.status()["robotWorkState"])
 
     def test_gantry_release_does_not_replace_the_abb_end_in_automatic_mode(self):
         self.start_live()
@@ -203,59 +157,6 @@ class RealOperationTest(unittest.TestCase):
                 registers={**targets, "VD702": y, "VD802": z}))
         self.assertTrue(self.cell.status()["liveRunning"])
         self.assertEqual(self.robot_state(1)["liveEnd"]["status"], "ok")
-
-    def test_manual_waste_release_ends_only_after_a_confirmed_pickup_and_fresh_open(self):
-        archive = OperationArchive(self.mode_file.with_suffix(".sqlite3"))
-        self.addCleanup(archive.close)
-        self.cell.archive = archive
-        self.abb = self.abb.model_copy(update={"opMode": "MANR", "tool": "tool0", "tcpValid": True})
-        pickup = [0.665, 0.859, -0.061]
-        waste = [0.469, 0.862, -0.254]
-        elsewhere = [0.54, 0.90, -0.23]
-
-        def abb(level, point, fresh=True):
-            self.now.return_value += 0.05
-            self.cell.observe("abb", self.abb.model_copy(update={
-                "goShuchu": None, "tcpM": point, "io": {"DO10_4": level}, "gripperFresh": fresh,
-            }))
-            return self.cell.status()
-
-        def arrival(present):
-            self.cell.observe("plc", PlcObservation(running=False, io={stop_signal: stop_off, "I2.2": present}))
-
-        abb(1, waste)
-        arrival(False)
-        abb(0, waste)
-        self.assertIsNone(abb(1, waste)["liveEnd"])
-        self.assertFalse(self.cell.status()["liveRunning"])
-
-        arrival(True)
-        arrival(False)
-        picked = abb(0, pickup)
-        cycle = picked["liveCycleId"]
-        self.assertTrue(picked["liveRunning"])
-        self.assertIsNone(abb(1, elsewhere)["liveEnd"])
-        self.assertIsNone(abb(1, waste)["liveEnd"], "Reaching the box with an open gripper does not count")
-
-        arrival(True)
-        abb(0, pickup)
-        abb(0, waste, fresh=False)
-        self.assertIsNone(abb(1, waste)["liveEnd"], "An open reading with no confirmed closed reading at the box does not count")
-
-        arrival(False)
-        arrival(True)
-        abb(0, pickup)
-        abb(0, waste)
-        self.assertIsNone(abb(1, waste, fresh=False)["liveEnd"])
-        ended = abb(1, waste)["liveEnd"]
-        self.assertEqual((ended["cycleId"], ended["status"], ended["source"]), (cycle, "ng", "manual-reject"))
-        self.assertEqual(abb(1, waste)["liveEnd"], ended)
-        self.assertFalse(self.robot_state(6)["liveRunning"])
-        self.assertFalse(self.robot_state(1)["liveRunning"])
-        self.assertEqual(self.cell.status()["liveEnd"], ended)
-        with archive.database() as db:
-            rows = db.execute("SELECT cycle_id, status FROM operation_cycle_ends").fetchall()
-        self.assertEqual([tuple(row) for row in rows], [(cycle, "ng")])
 
     def test_group_output_finishes_the_automatic_board_with_plc_still_running(self):
         self.start_live()
@@ -366,71 +267,15 @@ class RealOperationTest(unittest.TestCase):
         self.assertEqual([event.get("kind") for event in events], ["stage"] * 5 + [None, "stage"])
         self.assertEqual(self.cell.snapshot()["operationAnnouncements"], events)
 
-    def test_stage_speech_follows_robot_states_in_both_modes(self):
-        for mode in ("MANR", "AUTO"):
-            with self.subTest(mode=mode):
-                self.cell = Workcell(self.mode_file)
-                self.abb = self.abb.model_copy(update={"opMode": mode})
-                idle = {"I0.0": 1, "I1.7": 1, "Q8.4": 0, "Q8.7": 0}
-                self.cell.observe("plc", PlcObservation(io=idle, running=False))
-                self.robot_state(1)
-                self.robot_state(0)
-
-                belt = {**idle, "Q8.7": 1}
-                self.cell.observe("plc", PlcObservation(io=belt, running=False))
-                self.cell.observe("plc", PlcObservation(io={**belt, "Q8.4": 1}, running=False))
-                workcell = self.cell.snapshot()["workcell"]
-                self.assertEqual(workcell["robotWorkState"], 0)
-                self.assertEqual(workcell["liveStage"], "cure")
-                spoken = [event["text"] for event in self.cell.snapshot()["operationAnnouncements"]]
-                self.assertEqual(spoken, ["机器人已就绪。", "机器人原点等待中。"])
-
-                self.robot_state(3)
-                self.robot_state(3)
-                self.robot_state(6)
-                self.robot_state(7)
-                spoken = [event["text"] for event in self.cell.snapshot()["operationAnnouncements"]]
-                self.assertEqual(spoken, ["机器人已就绪。", "机器人原点等待中。", "正在进行涂胶。", "工件移动到废料区。"])
-
-    def test_manual_stage_speech_continues_from_real_io_without_group_output(self):
-        self.abb = self.abb.model_copy(update={"opMode": "MANR", "tool": "tool0", "tcpValid": True,
-                                               "tcpM": [0.665, 0.859, -0.061]})
-        io = {stop_signal: stop_off, "I2.2": 0, "I1.7": 0, "M10.7": 0, "Q1.7": 0}
-        positions = {"VD702": 418.0, "VD802": 180.0, "VD900": 418.0, "VD920": 180.0}
-
-        def plc(**changes):
-            io.update(changes)
-            self.cell.observe("plc", PlcObservation(running=False, io=io, registers=positions))
-
-        def abb(gripper, spray=0, state=None, fresh=True):
-            self.cell.observe("abb", self.abb.model_copy(update={"goShuchu": state,
-                "io": {"DO10_4": gripper, "DO10_3": spray}, "dispenseFresh": fresh}))
-
-        plc()
-        abb(1)
-        plc(**{"I2.2": 1})
-        plc()
-        abb(0)
-        abb(0, 1, fresh=False)
-        self.assertEqual(len(self.cell.snapshot()["operationAnnouncements"]), 2)
-        abb(0, 1)
-        abb(0, 1, state=3)
-        abb(0)
-        plc(**{"M10.7": 1})
-        plc()
-        abb(0, state=4)
-        abb(1)
-        plc(**{"M10.7": 0, uv_placement: 1, "Q8.4": 1})
-        plc(**{uv_placement: 0, "Q8.4": 0, "Q8.7": 1})
-        plc(**{"I1.7": 1, "Q8.7": 0})
-        plc(**{"Q1.7": 1})
-        plc()
-        events = self.cell.snapshot()["operationAnnouncements"]
-        self.assertEqual([event["text"] for event in events], [
-            "电路板已到进料位。", "机器人拾取物料中。", "正在进行涂胶。", "收到质检拍照请求。",
-            "紫外固化灯已开启。", "电路板正在通过固化输送带。", "龙门正在取料。",
-        ])
-        self.assertTrue(all(event["kind"] == "stage" for event in events))
+    def test_manual_mode_does_not_announce_group_output_or_plc_stages(self):
+        self.abb = self.abb.model_copy(update={"opMode": "MANR"})
+        for state in (1, 0, 3, 4, 6, 7):
+            self.robot_state(state)
+            self.cell.observe("plc", PlcObservation(io={"I0.0": 1, "I1.7": 1, "Q8.4": 1, "Q8.7": 1},
+                                                   running=False))
+        self.assertIsNone(self.cell.status()["robotWorkState"])
+        self.assertIsNone(self.cell.status()["liveStage"])
+        self.assertEqual(self.cell.snapshot()["operationAnnouncements"], [])
 
     def test_live_capture_and_dispense_speech_with_both_raw_plc_inputs_high(self):
         io = {"M0.1": 1, "M0.2": 1, "I0.0": 1, "I0.3": 1, "Q8.3": 0, "M10.7": 0, "Q1.5": 0}

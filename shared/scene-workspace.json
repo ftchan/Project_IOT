@@ -358,7 +358,7 @@
           ],
           "scale": [
             1,
-            1,
+            1.582,
             1
           ],
           "visible": true
@@ -390,7 +390,7 @@
         }
       ],
       "name": "CELL-01 工作台",
-      "sceneRevision": 23,
+      "sceneRevision": 25,
       "schemaVersion": 1,
       "units": "m",
       "workPlan": [
@@ -746,15 +746,15 @@
           "label": "PCB 工件",
           "parentId": "cell-01-workbench",
           "position": [
-            0.7306,
-            0.83958,
-            -0.51
+            0.89055457,
+            0.83958008,
+            0.1402
           ],
           "rotation": [
             0,
+            0.67895566,
             0,
-            0,
-            1
+            0.73417928
           ],
           "scale": [
             1,
@@ -815,7 +815,7 @@
         }
       ],
       "name": "CELL-01 工作台",
-      "sceneRevision": 22,
+      "sceneRevision": 23,
       "schemaVersion": 1,
       "units": "m",
       "workPlan": [
@@ -850,8 +850,10 @@
   },
   "supersedes": [
     "0b5dccbcc98a804e1c8611f16b01687c59de4eb47217526685be5db292724fea",
+    "1a69f59ddb97a9201c05f67cb53b48aa0cd0e64c612d45eb7ef592288514b8a7",
     "21147edfc34633a628fe5805a2f748aac375ce722798855f098535988d135409",
     "345e537cd76dc4fe6423624b5248b3c5a64f32aab0f399c5fe4bc4aa7a9637a3",
-    "4d0410f74a046872025825a372cff40263974f43db45be16b1c8192cfaa6cdb2"
+    "4d0410f74a046872025825a372cff40263974f43db45be16b1c8192cfaa6cdb2",
+    "acbfa8b995ff4671c0a9f153647a043d9ea387a50d0d8c02313e3eea0cd25324"
   ]
 }

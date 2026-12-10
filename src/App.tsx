@@ -700,6 +700,8 @@ export function App() {
         workcell={workcell}
         blueprintTelemetry={blueprintTelemetry}
         onTrace={() => setTrace(s => !s)} onReset={() => runtime.current?.resetView(true)}
+        onAddPcb={() => runtime.current?.addPcb() ?? false}
+        onResetPcbs={() => runtime.current?.resetPcbs()}
         onStageHover={index => runtime.current?.highlightStage(index)} onStageFocus={index => runtime.current?.focusStage(index)}
         onResume={resume} onReplay={replay}
         onOpenBlueprint={() => navigate("blueprint")} />;

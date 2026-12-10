@@ -187,12 +187,14 @@ class AbbLiveIntegrationTests(unittest.TestCase):
     def test_manual_gripper_and_dispense_reads_are_fresh_with_cached_signal_list(self):
         gripper = [0]
         dispense = [0]
-        with mock_abb_rws(gripper=gripper, dispense=dispense, mode="MANR") as url:
+        with mock_abb_rws(group=[6], gripper=gripper, dispense=dispense, mode="MANR") as url:
             client = build_rws_client(url)
             cache = RwsPollingCache()
             closed = poll_abb_once(client, url, task="", cache=cache)
             self.assertTrue(closed.gripperFresh)
             self.assertEqual(closed.io["DO10_4"], 0)
+            self.assertIsNone(closed.goShuchu)
+            self.assertTrue(all(signal.type != "GO" for signal in closed.signals))
             gripper[0] = 1
             dispense[0] = 1
             opened = poll_abb_once(client, url, task="", cache=cache)

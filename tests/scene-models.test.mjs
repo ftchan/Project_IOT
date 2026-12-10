@@ -49,6 +49,26 @@ function meshMaterials(group) {
 }
 
 for (const folder of ["", "monitor/"]) {
+  test("the published waste tray rim aligns with the fixed robot base in " + (folder || "editor models"), async () => {
+    const { assets, instances } = catalog.DEFAULT_SCENE;
+    const { makeTrayVisual } = await vite.ssrLoadModule("/src/scene/workpiecePlacement.ts");
+    const robot = instances.find(item => item.id === "robot-01");
+    const waste = instances.find(item => item.id === "waste-tray-01");
+    const [robotModel, wasteModel] = await Promise.all([robot, waste].map(instance =>
+      geometry(folder + assets.find(asset => asset.id === instance.assetId).filename)));
+    const base = robotModel.getObjectByName("Base_Fixed");
+    const tray = makeTrayVisual(wasteModel, false);
+    for (const [model, instance] of [[robotModel, robot], [new Group().add(tray), waste]]) {
+      model.position.fromArray(instance.position);
+      model.quaternion.fromArray(instance.rotation);
+      model.scale.fromArray(instance.scale);
+      model.updateMatrixWorld(true);
+    }
+    const bounds = new Box3().setFromObject(tray, true);
+    assert.ok(Math.abs(bounds.max.y - new Box3().setFromObject(base, true).max.y) < .0005);
+    assert.ok(Math.abs(bounds.min.y - waste.position[1]) < .0005);
+  });
+
   test("the finished box model preserves its vertex colors in " + folder + "成品区盒子.glb", async () => {
     const model = await geometry(folder + "成品区盒子.glb");
     const mesh = model.getObjectByProperty("isMesh", true);
@@ -248,6 +268,11 @@ test("the published PCB starts at the monitor's infeed sensor in the scene edito
     conveyor = new Conveyor(visual, asset.nodeBindings, false, belt.driven, true);
     const sensor = conveyor.getBeltPoint(conveyor.infraredStopX, new Vector3());
     assert.ok(sensor);
+    const pcbLength = processModel.workpieceSize[0] * pcb.scale[0] * parent.getWorldScale(new Vector3()).x;
+    const queued = conveyor.getQueuedInfeedPoint(1, pcbLength, new Vector3());
+    assert.ok(queued, "the published infeed has room for a second PCB");
+    assert.ok(Math.abs(queued.distanceTo(sensor) - pcbLength - .015) < 1e-6);
+    assert.equal(conveyor.getQueuedInfeedPoint(100, pcbLength, new Vector3()), undefined);
     const position = parent.worldToLocal(sensor);
     position.y += processModel.workpieceSize[1] / 2 * pcb.scale[1] + .000005;
     const yaw = Math.atan2(position.x - robot.position[0], position.z - robot.position[2]);

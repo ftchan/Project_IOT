@@ -770,6 +770,12 @@ svg {
   height: 18px;
   color: inherit;
 }
+.viewport-tool-status {
+  align-self: center;
+  color: var(--ef-ink);
+  font-size: .72rem;
+  text-align: center;
+}
 .viewport-tools .button[aria-pressed="true"] {
   border-color: var(--ef-ink);
   background: var(--ef-signal);
@@ -2830,8 +2836,11 @@ svg {
     bottom: var(--monitor-bottom, 16px);
     inset-inline: auto var(--edge);
     width: auto;
+    max-width: calc(100% - 2 * var(--edge));
     transform: none;
     flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: 4px;
   }
   .viewport-tools::before {

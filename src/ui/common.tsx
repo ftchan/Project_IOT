@@ -87,11 +87,13 @@ export function ViewportTools({
   onTrace,
   onReset,
   traceLabel = "TCP 轨迹",
+  children,
 }: {
   trace: boolean;
   onTrace(): void;
   onReset(): void;
   traceLabel?: string;
+  children?: ReactNode;
 }) {
   return (
     <Panel
@@ -111,6 +113,7 @@ export function ViewportTools({
         </span>
         <span>复位视角</span>
       </Button>
+      {children}
     </Panel>
   );
 }
@@ -271,11 +274,11 @@ export function liveOperationLabel(status: WorkcellStatus | null, abbLive?: AbbL
   if (status.liveEnd?.source === "manual-reject" && !status.liveRunning) return "已放入废料盒，等待下一块进料";
   if ((status.liveEnd?.status === "ok" || status.liveEnd?.status === "ng") && !status.liveRunning) {
     const value = status.liveEnd.status === "ok" ? 5 : 6;
-    const signal = status.liveMode === "auto" ? `${ROBOT_STATE_SIGNAL} ${value}→1` : `${ROBOT_STATE_SIGNAL}=${value}`;
+    const signal = `${ROBOT_STATE_SIGNAL} ${value}→1`;
     return `${signal} · ${workpieceEndLabel(status.liveEnd)}，等待下一块进料`;
   }
   if (status.liveMode === "manual" && status.plc === "online") {
-    return status.liveRunning ? "手动作业进行中" : "手动模式，等待 PLC 工序信号";
+    return "手动模式，跟随夹爪反馈";
   }
   if (status.blueprintRun?.mode === "plc") {
     if (status.blueprintRun.state === "running") return "PLC 信号驱动蓝图作业中";
