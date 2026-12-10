@@ -1,6 +1,6 @@
 import type * as Blockly from "blockly";
 import { PLC_PLAN_INPUT, WORK_PLAN_OUTPUT, type Operation } from "../scene/document";
-import { CONVEYOR_ARRIVAL } from "../sim/conveyorFeedback";
+import { CONVEYOR_ARRIVAL, currentConveyorArrivalAddress } from "../sim/conveyorFeedback";
 import { PROCESS, STEPS } from "../sim/types";
 import { describePlcAddress, describeRobotIoAddress, PLC_INPUT_OPTIONS, PLC_OUTPUT_OPTIONS,
   PLC_PLAN_INPUT_OPTIONS, PLC_Q_ONLY_OPTIONS, REAL_WORK_PLAN, ROBOT_DO_OPTIONS } from "./plcMemoryMap";
@@ -10,20 +10,6 @@ const MAX_EXPANDED_STEPS = 200;
 const READY = PROCESS.blueprintAutoReady;
 const FEEDBACK = PROCESS.blueprintFeedback;
 const UV = PROCESS.blueprintUv;
-
-function conveyorArrivalInput(block: Blockly.Block, conveyor: keyof typeof CONVEYOR_ARRIVAL) {
-  const arrival = CONVEYOR_ARRIVAL[conveyor];
-  const input = fieldString(block, "IN", arrival);
-  return input === (conveyor === "infeed" ? "M4.7" : "M4.4") ? arrival : input;
-}
-
-export function updateConveyorBlocks(workspace: Blockly.Workspace) {
-  for (const block of workspace.getAllBlocks(false)) {
-    const conveyor = block.type === "step_infeed_to_infrared" ? "infeed"
-      : block.type === "step_uv_convey_to_infrared" ? "uv" : undefined;
-    if (conveyor) block.setFieldValue(conveyorArrivalInput(block, conveyor), "IN");
-  }
-}
 
 type SerializedBlock = {
   type: string;
@@ -36,7 +22,6 @@ export function migrateBlueprintWorkspace(state: Record<string, unknown>): Recor
   const copy = structuredClone(state);
   const root = copy.blocks as { blocks?: SerializedBlock[] } | undefined;
   if (!Array.isArray(root?.blocks)) return copy;
-  const legacyInputs: Record<string, string> = { "M4.7": "I2.2", "M4.4": "I1.7", "I1.3": "DO10_4" };
   const validFields: Record<string, Record<string, [string, string][]>> = {
     plc_wait_input: { ADDR: PLC_INPUT_OPTIONS },
     plc_set_output: { ADDR: PLC_OUTPUT_OPTIONS },
@@ -48,10 +33,13 @@ export function migrateBlueprintWorkspace(state: Record<string, unknown>): Recor
     const next = block.next?.block ? migrate(block.next.block) : undefined;
     if (block.type === "robot_wait_di") return next;
     if (block.next) block.next = next ? { block: next } : undefined;
+    if (block.fields && block.type === "step_infeed_to_infrared") block.fields.IN = CONVEYOR_ARRIVAL.infeed;
+    if (block.fields && block.type === "step_uv_convey_to_infrared") block.fields.IN = CONVEYOR_ARRIVAL.uv;
     for (const [field, options] of Object.entries(validFields[block.type] ?? {})) {
       const value = block.fields?.[field];
       if (typeof value !== "string") continue;
-      const address = block.type === "plc_wait_input" || field === "IN" ? legacyInputs[value] ?? value : value;
+      const address = block.type === "plc_wait_input" || field === "IN"
+        ? (value === "I1.3" ? "DO10_4" : currentConveyorArrivalAddress(value)) : value;
       if (!options.some(([, point]) => point === address)) return next;
       block.fields![field] = address;
     }
@@ -164,7 +152,7 @@ export function compileWorkspace(
           break;
         case "step_infeed_to_infrared": {
           const outputAddress = fieldString(block, "OUT", "Q8.6");
-          const inputAddress = conveyorArrivalInput(block, "infeed");
+          const inputAddress = CONVEYOR_ARRIVAL.infeed;
           recordBinding("infeed", inputAddress, outputAddress);
           pushStep({
             blockId,
@@ -240,7 +228,7 @@ export function compileWorkspace(
         }
         case "step_uv_convey_to_infrared": {
           const outputAddress = fieldString(block, "OUT", "Q8.7");
-          const inputAddress = conveyorArrivalInput(block, "uv");
+          const inputAddress = CONVEYOR_ARRIVAL.uv;
           recordBinding("gantry", inputAddress, undefined);
           pushStep({
             blockId,

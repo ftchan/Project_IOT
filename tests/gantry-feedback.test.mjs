@@ -4,14 +4,14 @@ import { after, before, test } from "node:test";
 import { Group, Object3D } from "three";
 import { createServer } from "vite";
 
-let vite, GantryFollower, Gantry, Runtime, gantryReading;
+let vite, GantryFollower, Gantry, Runtime, gantryReading, gantryModelPosition, gantryPositionMm;
 
 before(async () => {
   vite = await createServer({
     configFile: false, cacheDir: "node_modules/.vite-gantry-test", appType: "custom",
     optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true, ws: false, hmr: false, watch: null },
   });
-  ({ GantryFollower, gantryReading } = await vite.ssrLoadModule("/src/sim/gantryFeedback.ts"));
+  ({ GantryFollower, gantryReading, gantryModelPosition, gantryPositionMm } = await vite.ssrLoadModule("/src/sim/gantryFeedback.ts"));
   ({ Gantry } = await vite.ssrLoadModule("/src/scene/devices.ts"));
   ({ Runtime } = await vite.ssrLoadModule("/src/scene/Runtime.ts"));
 });
@@ -22,25 +22,37 @@ function nearly(actual, expected) {
   assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} differs from ${expected}`);
 }
 
-test("monitor gripper feedback overrides and releases the published gantry jaw pose", () => {
+test("Q1.7 opens and closes the monitor jaws in live and local debug modes", () => {
   const root = new Group();
   root.name = "gantry";
   const jaw = new Object3D();
   jaw.name = "left_jaw";
   root.add(jaw);
   const gantry = new Gantry(root, { left: jaw.name });
-  const item = { action: gantry, instance: { driven: true, gantryGripperOpen: false } };
-  const runtime = Object.assign(Object.create(Runtime.prototype), { device: () => item, editorPoseChanged() {} });
+  const item = { action: gantry, instance: { driven: true, gantryGripperOpen: true } };
+  const runtime = Object.assign(Object.create(Runtime.prototype), {
+    device: kind => kind === "gantry" ? item : undefined,
+    handlers: {}, ioActions: new Map(), ioTickAt: 0, editorPoseChanged() {},
+  });
   runtime.restoreArticulation(item);
+  const published = jaw.position.x;
+  runtime.applyMonitorIo(50, null, null, false, false, [], { "Q1.7": 0 });
   const closed = jaw.position.x;
-  runtime.setIoAction("gantry-gripper", false, false);
-  assert.notEqual(jaw.position.x, closed);
-  runtime.setIoAction("gantry-gripper", undefined, false);
+  runtime.applyMonitorIo(100, null, null, false, false, [], { "Q1.7": 1 });
+  const open = jaw.position.x;
+  assert.ok(open < closed);
+  const point = { address: "Q1.7", action: "gantry-gripper" };
+  for (const [override, expected] of [[false, closed], [true, open], [null, published]]) {
+    runtime.applyMonitorIo(150, null, null, true, false, [{ ...point, override, active: Boolean(override) }], null);
+    nearly(jaw.position.x, expected);
+  }
+  runtime.monitorWorkcell = { liveMode: "manual", manualIoOverrides: { "Q1.7": false } };
+  runtime.applyMonitorIo(200, null, null, false, false, [], { "Q1.7": 1 });
   nearly(jaw.position.x, closed);
   gantry.dispose();
 });
 
-test("Y has a right-end zero and positive Z feedback lowers the model from its centered zero", () => {
+test("the measured PLC travel puts the gantry at its left and lower model limits", () => {
   const follower = new GantryFollower();
   const horizontal = new Group();
   const vertical = new Object3D();
@@ -55,30 +67,36 @@ test("Y has a right-end zero and positive Z feedback lowers the model from its c
   nearly(home.x, 0.22);
   nearly(home.y, 0.0025);
 
-  const below = follower.update({ VD702: 315, VD802: 157.5 }, 50);
-  const above = follower.update({ VD702: -315, VD802: -157.5 }, 100);
-  nearly(below.x, 0.05);
-  nearly(above.y, 0.07625);
-  nearly(below.y, -0.07125);
-  nearly(above.x, 0.05);
+  const middle = follower.update({ VD702: 206, VD802: 90 }, 50);
+  nearly(middle.x, 0.05);
+  nearly(middle.y, -0.07125);
 
-  const end = follower.update({ VD702: 700, VD802: -400 }, 150);
+  const end = follower.update({ VD702: 412, VD706: 0, VD802: 180, VD806: 0 }, 100);
   gantry.setX(end.x);
   gantry.setY(end.y);
   nearly(horizontal.position.x, -0.12);
-  nearly(vertical.position.y, 0.15);
-  nearly(follower.update({ VD802: 400 }, 200).y, -0.145);
+  nearly(vertical.position.y, -0.145);
+  assert.deepEqual(follower.update({ VD702: 418, VD802: 190 }, 150), end);
+  nearly(follower.update({ VD802: -157.5 }, 200).y, 0.07625);
   assert.equal(horizontal.position.y, 0);
   assert.equal(vertical.position.z, 0);
+});
+
+test("model positions round-trip to each axis's PLC range", () => {
+  for (const [axis, samples] of [["y", [0, 206, 412]], ["z", [-315, -157.5, 0, 90, 180]]]) {
+    for (const mm of samples) {
+      nearly(gantryPositionMm(axis, gantryModelPosition(axis, mm)), mm);
+    }
+  }
 });
 
 test("PLC mm/s sets model speed between samples and travel stops at the measured position", () => {
   const follower = new GantryFollower();
   follower.update({ VD702: 0, VD802: 0 }, 0);
-  const sample = { VD702: 315, VD706: 63, VD802: 315, VD806: 126 };
+  const sample = { VD702: 206, VD706: 41.2, VD802: 180, VD806: 36 };
   const next = follower.update(sample, 100);
   nearly(next.x, 0.22 - 0.34 / 100);
-  nearly(next.y, 0.0025 - 0.295 / 50);
+  nearly(next.y, 0.0025 - 0.1475 / 50);
   for (let i = 2; i <= 80; i++) follower.update(sample, i * 100);
   const atTarget = follower.update(sample, 8100);
   nearly(atTarget.x, 0.05);
@@ -95,7 +113,7 @@ test("position and velocity use separate Y and Z registers and keep a valid zero
     { positionMm: 90, speedMmS: 120 });
   const follower = new GantryFollower();
   follower.update({ VD702: 0, VD802: 0 }, 0);
-  const next = follower.update({ VD702: -315, VD706: 10, VD802: NaN, VD806: 30 }, 50, true);
+  const next = follower.update({ VD702: -206, VD706: 10, VD802: NaN, VD806: 30 }, 50, true);
   nearly(next.x, 0.05);
   nearly(next.y, 0.0025);
 });

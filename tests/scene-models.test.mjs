@@ -49,6 +49,48 @@ function meshMaterials(group) {
 }
 
 for (const folder of ["", "monitor/"]) {
+  test(`the UV lamp head clears the wrist without moving the supports in ${folder || "editor models"}`, async () => {
+    const { Conveyor } = await vite.ssrLoadModule("/src/scene/devices.ts");
+    const asset = catalog.DEFAULT_SCENE.assets.find(item => item.kind === "uv");
+    const source = await geometry(folder + asset.filename);
+    const reference = source.clone(true);
+    const originalDocument = globalThis.document;
+    globalThis.document = { createElement: () => ({ getContext: () => null }) };
+    let baseline, conveyor;
+    try {
+      baseline = new Conveyor(reference, asset.nodeBindings, true, false);
+      conveyor = new Conveyor(source, asset.nodeBindings, true, false, true);
+      const original = reference.getObjectByName("uv_lamp_housing");
+      const support = source.getObjectByName("uv_lamp_housing");
+      const head = support.getObjectByName("uv_lamp_head");
+      const shift = new Vector3(-.12, 0, .055);
+      assert.ok(support.position.equals(original.position));
+      assert.ok(head.position.equals(shift));
+      assert.equal(support.geometry.index.count + head.geometry.index.count, original.geometry.index.count);
+      const lowerVertices = geometry => {
+        const position = geometry.getAttribute("position");
+        const coordinates = new Set();
+        for (let i = 0; i < position.count; i++) {
+          if (position.getY(i) < .19) coordinates.add([position.getX(i), position.getY(i), position.getZ(i)].join(","));
+        }
+        return coordinates;
+      };
+      const fixed = lowerVertices(original.geometry);
+      assert.ok(fixed.size > 100);
+      assert.deepEqual(lowerVertices(support.geometry), fixed);
+      const lampShift = conveyor.getLampCenter(new Vector3()).sub(baseline.getLampCenter(new Vector3()));
+      assert.ok(lampShift.distanceTo(shift) < 1e-7);
+      const loading = conveyor.getUvLoadingPoint(.06, new Vector3());
+      const originalLoading = baseline.getUvLoadingPoint(.06, new Vector3());
+      assert.ok(loading.distanceTo(originalLoading.add(new Vector3(shift.x, 0, 0))) < 1e-7);
+    } finally {
+      baseline?.dispose();
+      conveyor?.dispose();
+      if (originalDocument === undefined) delete globalThis.document;
+      else globalThis.document = originalDocument;
+    }
+  });
+
   test("the published waste tray rim aligns with the fixed robot base in " + (folder || "editor models"), async () => {
     const { assets, instances } = catalog.DEFAULT_SCENE;
     const { makeTrayVisual } = await vite.ssrLoadModule("/src/scene/workpiecePlacement.ts");
@@ -165,7 +207,7 @@ for (const folder of ["", "monitor/"]) {
     const guideBottom = new Box3().setFromObject(guide, true).min.y - instance.position[1];
     assert.ok(Math.abs(guideBottom - .127) < .002);
     const bounds = new Box3().setFromObject(mount, true);
-    const expectedSize = new Vector3(.25247911 * .87, .899996 * .84, .759588 * 1.65);
+    const expectedSize = new Vector3(.25247911 * .87, .899996 * .84, .759588 * 1.58);
     const size = bounds.getSize(new Vector3());
     assert.ok(size.distanceTo(expectedSize) < .0005, `size ${size.toArray()} vs ${expectedSize.toArray()}`);
     const robotAsset = DEFAULT_SCENE.assets.find(a => a.kind === "robot");
@@ -173,7 +215,7 @@ for (const folder of ["", "monitor/"]) {
     const robotHeight = new Box3().setFromObject(robot, true).getSize(new Vector3()).y * processModel.robotBase.scale;
     assert.ok(Math.abs(size.y - robotHeight) < .01);
     const home = mount.worldToLocal(gantry.grip.getWorldPosition(new Vector3()));
-    assert.ok(home.distanceTo(new Vector3(-.102648, .12, .0952)) < 1e-7);
+    assert.ok(home.distanceTo(new Vector3(-.102648, processModel.gantry.gripHomeY, .0952)) < 1e-7);
     for (const [horizontal, vertical, calibrated, expectedX, expectedY] of [
       [-5, 5, false, -.12, .15],
       [-5, -5, true, -.18, -.145],
@@ -206,6 +248,87 @@ for (const folder of ["", "monitor/"]) {
     assert.ok(gap() === open && open > intermediate && intermediate > closed && closed > 0);
     assert.ok(gantry.grip.getWorldPosition(new Vector3()).equals(gripAt));
     gantry.dispose();
+  });
+
+  test(`live gantry feedback keeps the jaws just above the UV belt in ${folder || "editor models"}`, async () => {
+    const { Conveyor } = await vite.ssrLoadModule("/src/scene/devices.ts");
+    const { Runtime } = await vite.ssrLoadModule("/src/scene/Runtime.ts");
+    const { GantryFollower } = await vite.ssrLoadModule("/src/sim/gantryFeedback.ts");
+    const { finishedBoardSlots, makeTrayVisual } = await vite.ssrLoadModule("/src/scene/workpiecePlacement.ts");
+    async function load(id) {
+      const instance = catalog.DEFAULT_SCENE.instances.find(item => item.id === id);
+      const asset = catalog.DEFAULT_SCENE.assets.find(item => item.id === instance.assetId);
+      return { instance, asset, model: await geometry(folder + asset.filename) };
+    }
+    const [slide, belt, tray, pcbModel] = await Promise.all([
+      load("gantry-01"), load("uv-01"), load("finished-box-01"), geometry(folder + "pcb 电路板.glb"),
+    ]);
+    const gantry = new Gantry(slide.model, slide.asset.nodeBindings, true);
+    const board = new Board(pcbModel);
+    const originalDocument = globalThis.document;
+    globalThis.document = { createElement: () => ({ getContext: () => null }) };
+    let uv;
+    try {
+      uv = new Conveyor(belt.model, belt.asset.nodeBindings, true, true, true);
+      for (const { instance, model } of [slide, belt]) {
+        const mount = new Group().add(model);
+        mount.position.fromArray(instance.position);
+        mount.quaternion.fromArray(instance.rotation);
+        mount.scale.fromArray(instance.scale);
+        mount.updateMatrixWorld(true);
+      }
+      const runtime = Object.assign(Object.create(Runtime.prototype), {
+        compactLayout: true, gantryBeltBounds: new Box3(), lastShadowAt: 0,
+        device: kind => ({ action: kind === "uv" ? uv : gantry }), invalidate() {},
+      });
+      const follower = new GantryFollower();
+      const beltTop = uv.getBeltBounds(new Box3()).max.y;
+      function apply(y, z) {
+        const pose = follower.update({ VD702: y, VD802: z }, 0);
+        runtime.applyGantryFeedback(pose, 0);
+        return pose;
+      }
+      const jawBottom = () => Math.min(...["left", "right"].map(role => {
+        const jaw = slide.model.getObjectByName(slide.asset.nodeBindings[role]);
+        jaw.updateWorldMatrix(true, false);
+        return new Box3().setFromObject(jaw, true).min.y;
+      }));
+
+      gantry.setOpening(.9);
+      apply(412, 120);
+      const raised = jawBottom();
+      apply(412, 180);
+      assert.ok(raised - jawBottom() > .01);
+      assert.ok(jawBottom() - beltTop >= .0009 && jawBottom() - beltTop < .004);
+      gantry.setOpening(.12);
+      apply(412, 180);
+      assert.ok(jawBottom() - beltTop >= .0009 && jawBottom() - beltTop < .004);
+      const drop = apply(10, 180);
+      const dropHeight = jawBottom();
+      gantry.setY(drop.y);
+      assert.ok(Math.abs(jawBottom() - dropHeight) < 1e-8);
+
+      const trayMount = new Group().add(makeTrayVisual(tray.model, true));
+      trayMount.position.fromArray(tray.instance.position);
+      trayMount.quaternion.fromArray(tray.instance.rotation);
+      trayMount.scale.fromArray(tray.instance.scale);
+      trayMount.updateMatrixWorld(true);
+      const supports = trayMount.getObjectByName("成品托盘内侧承托条");
+      const supportHeight = new Box3().setFromObject(supports, true).max.y;
+      const leftSlot = finishedBoardSlots(new Group(), board.footprint, trayMount).at(-1);
+      assert.ok(leftSlot);
+      apply(145, 190);
+      const grip = gantry.grip.getWorldPosition(new Vector3());
+      assert.ok(grip.distanceTo(leftSlot.position) < .0001);
+      assert.ok(Math.abs(grip.y - board.footprint.y - supportHeight) < .0001);
+      assert.ok(jawBottom() > tray.instance.position[1]);
+    } finally {
+      gantry.dispose();
+      uv?.dispose();
+      board.dispose();
+      if (originalDocument === undefined) delete globalThis.document;
+      else globalThis.document = originalDocument;
+    }
   });
 }
 
@@ -342,12 +465,13 @@ test("OK boards use two box slots and the NG board stays in the waste tray durin
     const walls = new Box3().setFromObject(tray.group, true);
     for (const slot of [first, second]) {
       assert.ok(new Vector3(1, 0, 0).applyQuaternion(slot.rotation).distanceTo(new Vector3(0, 0, -1)) < 1e-6);
-      const lip = [-.061, .061].map(x => {
+      const support = [-.04, .04].map(x => {
         parent.localToWorld(down.ray.origin.set(slot.position.x + x, .9, slot.position.z));
         return down.intersectObject(tray.group, true)[0].point.y;
       });
+      const boardBottom = slot.position.y - board.footprint.y;
       const boardTop = slot.position.y + board.footprint.y;
-      assert.ok(Math.abs(boardTop - (lip[0] + lip[1]) / 2) < .004);
+      assert.ok(support.every(height => Math.abs(height - boardBottom) < 1e-7));
       assert.ok(walls.max.y - boardTop > .012);
       for (const end of [-1, 1]) {
         parent.localToWorld(down.ray.origin.copy(slot.position).setY(.9).setZ(slot.position.z + end * board.footprint.x / 2));
@@ -417,7 +541,7 @@ test("OK boards use two box slots and the NG board stays in the waste tray durin
     const reverse = draw("uv_convey_to_infrared", .88, 1, "ok", { uv: "reverse" });
     assert.ok(pcb.group.position.x > motion.uvDwell.x);
     assert.equal(reverse.io["Q8.7"], true);
-    assert.equal(reverse.io["I1.7"], false);
+    assert.equal(reverse.io["M4.4"], false);
     draw("gantry_place_finished", .44);
     const raised = gantry.action.grip.getWorldPosition(new Vector3()).y;
     const descending = draw("gantry_place_finished", .6);

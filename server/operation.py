@@ -25,6 +25,7 @@ BEIJING = timezone(timedelta(hours=8))
 stages = {step["id"]: index for index, step in enumerate(PROCESS["steps"])}
 io_actions = {action["id"] for action in PROCESS["ioActions"]}
 conveyor_arrival = PROCESS["conveyorArrival"]
+conveyor_arrival_aliases = PROCESS["conveyorArrivalAliases"]
 vision_signals = PROCESS["visionSignals"]
 start_signal = PROCESS["startSignal"]
 stop_signal = PROCESS["stopSignal"]
@@ -96,7 +97,7 @@ class Mapping(BaseModel):
 
 
 def current_plan(plan):
-    compatible = {"M4.7": "I2.2", "M4.4": "I1.7", "I1.3": "DO10_4", "Q1.6": "DO10_3"}
+    compatible = {**conveyor_arrival_aliases, "I1.3": "DO10_4", "Q1.6": "DO10_3"}
     current = []
     for entry in plan:
         values = {}
@@ -204,8 +205,11 @@ class BlueprintStepModel(BaseModel):
         elif self.kind == "set_gantry_y" and self.outputAddress == "Q0.1":
             self.outputAddress = None
             self.feedbackAddresses = ["VD802"]
-        if self.kind == "plc_wait_input":
-            self.address = {"M4.7": conveyor_arrival["infeed"], "M4.4": conveyor_arrival["uv"]}.get(self.address, self.address)
+        if self.kind == "plc_wait_input" and self.address in conveyor_arrival_aliases:
+            previous = self.address
+            self.address = conveyor_arrival_aliases[previous]
+            if self.label.startswith(f"等待 PLC {previous} "):
+                self.label = self.label.replace(previous, self.address, 1)
         for field in ("address", "inputAddress", "outputAddress"):
             address = getattr(self, field)
             if address and address != ROBOT_STATE_SIGNAL and address not in POINTS:

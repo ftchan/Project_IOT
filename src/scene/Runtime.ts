@@ -10,7 +10,7 @@ import { TransformControls } from "three/addons/controls/TransformControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { clamp, frameFromHistory, lerp, PLC_STOP_SIGNAL, PROCESS, sampleIndexAt, smooth, STEPS, type AbbLiveData, type ConveyorDirections, type Cycle, type Frame, type IoPointStatus, type JointAngles, type LiveFrame, type PlcBits, type PlcRegisters, type SimulationFrame, type TracePoint, type Vec3, type WorkcellStatus } from "../sim/types";
-import { INFEED_SPEED, infeedRuns, readInfeedSignals } from "../sim/conveyorFeedback";
+import { INFEED_SPEED, infeedRuns, readInfeedSignals, recordedConveyorArrival } from "../sim/conveyorFeedback";
 import { GantryFollower, type GantryPose } from "../sim/gantryFeedback";
 import { WORKCELL_BINDINGS, readBoundAction } from "../sim/workcellIo";
 import type { BlueprintLiveTelemetry, BlueprintProgram, BlueprintRunStatus } from "../blueprint/types";
@@ -432,6 +432,7 @@ export class Runtime {
   private readonly ioTravel = { belt: 0, uv: 0 };
   private readonly blueprintRunner = new BlueprintRunner();
   private readonly gantryFollower = new GantryFollower();
+  private readonly gantryBeltBounds = new Box3();
   private blueprintActive = false;
   private lastBlueprintReportAt = 0;
   private lastBlueprintStepKey = "";
@@ -1551,8 +1552,8 @@ export class Runtime {
     } else if (action instanceof Gantry) {
       const feedback = instance.driven ? gantryPose : undefined;
       action.setX(feedback?.x ?? 0);
-      action.setY(feedback?.y ?? 0);
       action.setOpening(sceneGantryOpening(action, instance.gantryGripperOpen));
+      action.setY(feedback?.y ?? 0, feedback?.y === undefined ? undefined : this.gantryFeedbackBelt());
     }
   }
 
@@ -1785,13 +1786,18 @@ export class Runtime {
     const gantry = this.device("gantry")?.action;
     if (!(gantry instanceof Gantry)) return;
     const movedX = pose.x !== undefined && gantry.setX(pose.x);
-    const movedY = pose.y !== undefined && gantry.setY(pose.y);
+    const movedY = pose.y !== undefined && gantry.setY(pose.y, this.gantryFeedbackBelt());
     if (!movedX && !movedY) return;
     if (time - this.lastShadowAt >= 180) {
       this.renderer.shadowMap.needsUpdate = true;
       this.lastShadowAt = time;
     }
     this.invalidate();
+  }
+
+  private gantryFeedbackBelt() {
+    const uv = this.compactLayout ? this.device("uv")?.action : undefined;
+    return uv instanceof Conveyor ? uv.getBeltBounds(this.gantryBeltBounds) : undefined;
   }
 
   private applyWorkcellReplay(cycle: Cycle, time: number, seconds: number, frame: Frame | null) {
@@ -1830,7 +1836,7 @@ export class Runtime {
     const sample = samples?.[index];
     const plc = sample && signalAt < sample.validUntil ? sample : undefined;
     const next = samples?.[index + 1];
-    const io = plc?.io ?? (samples ? null : robotSample?.plc.io ?? null);
+    const io = recordedConveyorArrival(plc?.io ?? (samples ? null : robotSample?.plc.io ?? null));
     let registers = plc?.registers ?? (samples ? undefined : robotSample?.plc.registers);
     if (plc && next && next.elapsed <= plc.validUntil) {
       const fraction = clamp((at - plc.elapsed) / (next.elapsed - plc.elapsed));
@@ -1900,8 +1906,9 @@ export class Runtime {
     const signals = new Map<string, boolean>();
     for (const point of points ?? []) {
       if (point.address.startsWith("VD")) continue;
-      const value = debug ? point.active : readSignal(point.address) ??
+      let value = debug ? point.active : readSignal(point.address) ??
         (isRobotIoAddress(point.address) ? point.robotValue : point.plcValue);
+      if (debug && point.action === "gantry-gripper") value = readBoundAction("gantry-gripper", plc, undefined);
       if (value != null) signals.set(point.action, Boolean(value));
     }
     const infeed = readInfeedSignals(plc, points, debug, mode, overrides);
@@ -2017,6 +2024,16 @@ export class Runtime {
         if (closed === false) {
           const underside = pcb.pcb?.footprint.y ?? PROCESS.workpieceSize[1] / 2;
           board.carrier = grip && uv instanceof Conveyor && uv.seatWorkpiece(board.group, underside) ? "uv" : "released";
+          if (carrier === "gantry" && board.carrier === "released") {
+            const slot = this.finishedBox?.slots.find(({ position }) =>
+              nearBoardPlacement(board.group.position, position, .025, .020) &&
+              !boards.some(other => other !== board && other.carrier === "released" &&
+                nearBoardPlacement(other.group.position, position, .025, .020)));
+            if (slot) {
+              board.group.position.copy(slot.position);
+              board.group.quaternion.copy(slot.rotation);
+            }
+          }
           snapshotChanged = true;
         }
         this.invalidate();

@@ -24,6 +24,8 @@ export type WasteBoardPose = BoardPose & { approachLift: number; toolPitch?: num
 const wasteDeckName = "废料托盘承托面";
 const wasteDeckGeometry = new BoxGeometry();
 const wasteDeckMaterial = new MeshStandardMaterial({ color: "#596979", roughness: .78, metalness: .22 });
+const finishedSupportsName = "成品托盘内侧承托条";
+const finishedSupportMaterial = new MeshStandardMaterial({ color: "#b39357", roughness: .78, metalness: .22 });
 
 export function makeTrayVisual(source: Group, finished: boolean) {
   const tray = new Group().add(source.clone(true));
@@ -41,6 +43,23 @@ export function makeTrayVisual(source: Group, finished: boolean) {
     deck.position.set(center.x, bounds.min.y + size.y * .73, center.z);
     deck.receiveShadow = true;
     tray.add(deck);
+  }
+  if (finished && source.getObjectByName("Finished_Box")) {
+    // The scanned rim leaves the PCB footprint open. Add the two inner bearing faces below the rim.
+    const supports = new Group();
+    supports.name = finishedSupportsName;
+    const alongZ = size.z >= size.x;
+    const thickness = .006 / scale;
+    for (const side of [-1, 1]) {
+      const support = new Mesh(wasteDeckGeometry, finishedSupportMaterial);
+      const across = side * .052 / scale;
+      support.scale.set(alongZ ? .044 / scale : size.x * .85, thickness, alongZ ? size.z * .85 : .044 / scale);
+      support.position.set(center.x + (alongZ ? across : 0), bounds.min.y + .08935 / scale - thickness / 2,
+        center.z + (alongZ ? 0 : across));
+      support.receiveShadow = true;
+      supports.add(support);
+    }
+    tray.add(supports);
   }
   tray.scale.setScalar(scale);
   tray.position.set(-center.x * scale, -bounds.min.y * scale, -center.z * scale);
@@ -109,20 +128,22 @@ function trayBounds(tray: Object3D, surface: Object3D = tray) {
   return localBounds;
 }
 
-function traySurface(tray: Object3D, bounds: Box3) {
+function traySurface(tray: Object3D, bounds: Box3, surface = tray) {
   const inverse = tray.matrixWorld.clone().invert();
   const ray = new Raycaster();
   ray.ray.direction.set(0, -1, 0).transformDirection(tray.matrixWorld);
   const point = new Vector3();
   return (x: number, z: number) => {
     ray.ray.origin.copy(point.set(x, bounds.max.y + .01, z)).applyMatrix4(tray.matrixWorld);
-    const hit = ray.intersectObject(tray, true)[0];
+    const hit = ray.intersectObject(surface, true)[0];
     return hit ? point.copy(hit.point).applyMatrix4(inverse).y : bounds.min.y;
   };
 }
 
 export function finishedBoardSlots(parent: Object3D, boardSize: Vector3, tray: Object3D): BoardPose[] {
-  const bounds = trayBounds(tray);
+  const supports = tray.getObjectByName(finishedSupportsName);
+  const rimSurface = supports ? tray.getObjectByName("Finished_Box") ?? tray : tray;
+  const bounds = trayBounds(tray, rimSurface);
   if (bounds.isEmpty()) return [];
   const size = bounds.getSize(new Vector3());
   const trayScale = tray.getWorldScale(new Vector3());
@@ -135,7 +156,7 @@ export function finishedBoardSlots(parent: Object3D, boardSize: Vector3, tray: O
   const halfAcross = boardSize.z * parentScale.z / (2 * acrossScale);
   const halfAlong = boardSize.x * parentScale.x / (2 * alongScale);
   if (halfAcross >= span / 2 || halfAlong >= length / 2) return [];
-  const heightAt = traySurface(tray, bounds);
+  const heightAt = traySurface(tray, bounds, rimSurface);
   const center = bounds.getCenter(new Vector3());
   const heightAtOffset = (cross: number, along: number) =>
     heightAt(center.x + (alongZ ? cross : along), center.z + (alongZ ? along : cross));
@@ -171,6 +192,16 @@ export function finishedBoardSlots(parent: Object3D, boardSize: Vector3, tray: O
     .premultiply(parent.getWorldQuaternion(new Quaternion()).invert());
   const boardTop = up.clone().applyQuaternion(rotation).multiplyScalar(boardSize.y);
   rotation.multiply(new Quaternion().setFromAxisAngle(up, alongZ ? Math.PI / 2 : Math.PI));
+  const slotPoint = (offset: number, height: number) => {
+    const point = center.clone().setY(height);
+    if (alongZ) point.z += offset;
+    else point.x += offset;
+    return parent.worldToLocal(tray.localToWorld(point));
+  };
+  if (supports) {
+    const top = trayBounds(tray, supports).max.y;
+    return offsets.map(offset => ({ position: slotPoint(offset, top).add(boardTop), rotation: rotation.clone() }));
+  }
   const rim = span * .45;
   return offsets.map(offset => {
     // Search outward from the opening for the two inner lips. The outer walls are higher.
@@ -187,10 +218,7 @@ export function finishedBoardSlots(parent: Object3D, boardSize: Vector3, tray: O
     }
     const top = lips.length ? lips.reduce((sum, height) => sum + height, 0) / lips.length : bounds.max.y;
     // The laminate's top sits at the opening height, with its thickness inside the slot.
-    const spot = center.clone().setY(top);
-    if (alongZ) spot.z += offset;
-    else spot.x += offset;
-    const position = parent.worldToLocal(tray.localToWorld(spot)).sub(boardTop);
+    const position = slotPoint(offset, top).sub(boardTop);
     return { position, rotation: rotation.clone() };
   });
 }

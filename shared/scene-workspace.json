@@ -298,7 +298,7 @@
           "position": [
             -0.865,
             0.718,
-            0.1150508
+            0.13063616
           ],
           "rotation": [
             0,
@@ -307,7 +307,7 @@
             0.7071067811865476
           ],
           "scale": [
-            1.65,
+            1.58,
             0.84,
             0.87
           ],
@@ -373,7 +373,7 @@
           "position": [
             -0.782176,
             0.718,
-            -0.07858
+            0.0567
           ],
           "rotation": [
             0,
@@ -383,14 +383,14 @@
           ],
           "scale": [
             1,
-            1,
+            1.292,
             1
           ],
           "visible": true
         }
       ],
       "name": "CELL-01 工作台",
-      "sceneRevision": 25,
+      "sceneRevision": 30,
       "schemaVersion": 1,
       "units": "m",
       "workPlan": [
@@ -723,7 +723,7 @@
           "position": [
             -0.865,
             0.718,
-            0.1150508
+            0.13063616
           ],
           "rotation": [
             0,
@@ -732,7 +732,7 @@
             0.7071067811865476
           ],
           "scale": [
-            1.65,
+            1.58,
             0.84,
             0.87
           ],
@@ -783,7 +783,7 @@
           ],
           "scale": [
             1,
-            1,
+            1.582,
             1
           ],
           "visible": true
@@ -798,7 +798,7 @@
           "position": [
             -0.782176,
             0.718,
-            -0.07858
+            0.0567
           ],
           "rotation": [
             0,
@@ -815,7 +815,7 @@
         }
       ],
       "name": "CELL-01 工作台",
-      "sceneRevision": 23,
+      "sceneRevision": 29,
       "schemaVersion": 1,
       "units": "m",
       "workPlan": [
@@ -852,8 +852,13 @@
     "0b5dccbcc98a804e1c8611f16b01687c59de4eb47217526685be5db292724fea",
     "1a69f59ddb97a9201c05f67cb53b48aa0cd0e64c612d45eb7ef592288514b8a7",
     "21147edfc34633a628fe5805a2f748aac375ce722798855f098535988d135409",
+    "2380664f254e4a883b9819ebc2151972f3dad42bbe4d049a18c17181b872baab",
+    "23e9fe5750796e2445880775627192010877efa00bc70fea506328a06760a7a3",
     "345e537cd76dc4fe6423624b5248b3c5a64f32aab0f399c5fe4bc4aa7a9637a3",
     "4d0410f74a046872025825a372cff40263974f43db45be16b1c8192cfaa6cdb2",
-    "acbfa8b995ff4671c0a9f153647a043d9ea387a50d0d8c02313e3eea0cd25324"
+    "acbfa8b995ff4671c0a9f153647a043d9ea387a50d0d8c02313e3eea0cd25324",
+    "b02fe10d431a044b0ad09107d299c8145ed62cf3ee508e65e1125de7ced7ff36",
+    "c2192d2281902a68a5f545c8ecd83aa441f9fc1b73ee171c7caa0b2810d109f9",
+    "ed4206589d6a9ae1f95037fe68384a09a8e1472b0f6e3637e450949bd2b0577e"
   ]
 }

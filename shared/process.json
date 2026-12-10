@@ -9,7 +9,8 @@
   "blueprintCaptureProgress": 0.66,
   "blueprintBeltArrivalProgress": 0.88,
   "blueprintVisionMoveDelay": 1.2,
-  "conveyorArrival": { "infeed": "I2.2", "uv": "I1.7" },
+  "conveyorArrival": { "infeed": "M4.7", "uv": "M4.4" },
+  "conveyorArrivalAliases": { "I2.2": "M4.7", "I1.7": "M4.4" },
   "visionSignals": { "done": "M10.4", "ok": "M10.5", "ng": "M10.6", "internalDone": "M10.0", "trigger": "M10.7" },
   "blueprintAutoReady": {
     "blockId": "step-auto-ready",
@@ -25,13 +26,13 @@
   },
   "blueprintFeedback": {
     "automatic_ready": ["go_shuchu"],
-    "infeed_to_infrared": ["Q8.6", "I2.2"],
+    "infeed_to_infrared": ["Q8.6", "M4.7"],
     "abb_pick_and_dispense": ["go_shuchu", "DO10_4", "DO10_3"],
     "abb_inspect_camera": ["go_shuchu", "M10.7", "Q1.5"],
     "abb_route_after_inspection": ["go_shuchu", "M10.0", "M10.4", "M10.5", "M10.6", "DO10_4", "I3.6"],
     "uv_convey_and_cure": ["I3.6", "Q8.4"],
-    "uv_convey_to_infrared": ["Q8.7", "I1.7"],
-    "gantry_pick_pcb": ["I1.7", "Q1.7", "VD702", "VD706", "VD802", "VD806"],
+    "uv_convey_to_infrared": ["Q8.7", "M4.4"],
+    "gantry_pick_pcb": ["M4.4", "Q1.7", "VD702", "VD706", "VD802", "VD806"],
     "gantry_place_finished": ["VD702", "VD802", "Q1.7", "go_shuchu"]
   },
   "ioActions": [
@@ -123,7 +124,7 @@
     "uvIn": [0.283, 0.83958, 0.48242],
     "uvDwell": [0.11956, 0.83958, 0.48242],
     "gantryIn": [-0.782176, 0.83958, 0.48242],
-    "outfeed": [-0.782176, 0.72110, -0.07858]
+    "outfeed": [-0.782176, 0.72110, 0.0567]
   },
   "legacyWorkpiece": {
     "fixture": [-1.247, 0.762, 0.223],
@@ -152,12 +153,11 @@
   "gantry": {
     "pickX": -0.12, "dropX": 0.22, "raisedY": 0.096,
     "pickY": 0.02474, "dropY": -0.11631,
-    "gripperDrop": 0.025, "railScaleY": 0.55, "railOffsetY": 0.168,
+    "gripHomeY": 0.286, "gripperDrop": 0.025, "railScaleY": 0.55, "railOffsetY": 0.168,
     "jawScaleY": 0.54, "jawPivotY": 0.1615,
     "plcFeedback": {
-      "travelMm": 630,
-      "y": { "position": "VD702", "speed": "VD706", "reference": "right-end", "modelMin": -0.12, "modelMax": 0.22 },
-      "z": { "position": "VD802", "speed": "VD806", "reference": "center", "modelMin": -0.145, "modelMax": 0.15 }
+      "y": { "position": "VD702", "speed": "VD706", "positiveTravelMm": 412, "negativeTravelMm": null, "modelMin": -0.12, "modelZero": 0.22, "modelMax": 0.22 },
+      "z": { "position": "VD802", "speed": "VD806", "positiveTravelMm": 180, "negativeTravelMm": 315, "modelMin": -0.145, "modelZero": 0.0025, "modelMax": 0.15 }
     }
   }
 }

@@ -38,10 +38,10 @@ class WorkcellCycleTest(unittest.TestCase):
                 plc = sim.frame(number, time)["plc"]
                 self.assertEqual(plc["infeedTravel"], 0)
                 self.assertTrue(plc["infrared"])
-                self.assertTrue(plc["io"]["I2.2"])
+                self.assertTrue(plc["io"]["M4.7"])
         grasp = self.sample(t["robotGrasp"])
         self.assertFalse(grasp["plc"]["infrared"])
-        self.assertFalse(grasp["plc"]["io"]["I2.2"])
+        self.assertFalse(grasp["plc"]["io"]["M4.7"])
         self.assertEqual(grasp["plc"]["infeedTravel"], 0)
         self.assertEqual(grasp["abb"]["opening"], sim.PROCESS["robotClosedOpening"])
         self.assertLess(math.dist(self.held_board(t["robotGrasp"]), self.part["infrared"]), 0.0001)
@@ -112,11 +112,15 @@ class WorkcellCycleTest(unittest.TestCase):
             self.assertTrue(signals["uvLampOn"])
             self.assertEqual(signals["beltTravel"], paused)
         self.assertFalse(self.sample(t["uvResume"])["plc"]["uvLampOn"])
-        self.assertGreater(self.sample(t["uvEnd"])["plc"]["beltTravel"], paused)
+        self.assertFalse(self.sample(t["uvEnd"] - .1)["plc"]["io"]["M4.4"])
+        arrived = self.sample(t["uvEnd"])["plc"]
+        self.assertTrue(arrived["io"]["M4.4"])
+        self.assertGreater(arrived["beltTravel"], paused)
 
     def test_slide_lowers_lifts_transfers_and_releases(self):
         t, positions = self.times, sim.PROCESS["gantry"]
         pickup = self.sample(t["gantryGrasp"])["plc"]
+        self.assertFalse(pickup["io"]["M4.4"])
         lifted = self.sample(t["gantryLift"])["plc"]
         placed = self.sample(t["gantryRelease"])["plc"]
         released = self.sample(t["gantryRelease"] + .5)["plc"]

@@ -21,7 +21,7 @@ after(async () => { await vite?.close(); });
 
 test("the shared workcell list exposes only the configured machine points", () => {
   assert.deepEqual(WORKCELL_POINTS.map(point => point.address).sort(), [
-    "I0.0", "I1.7", "I2.2", "I3.6", "Q1.5", "Q1.7", "Q8.4", "Q8.6", "Q8.7",
+    "I0.0", "M4.4", "M4.7", "I3.6", "Q1.5", "Q1.7", "Q8.4", "Q8.6", "Q8.7",
     "VD702", "VD706", "VD802", "VD806", "DO10_3", "DO10_4", "M10.0", "M10.4", "M10.5", "M10.6", "M10.7",
   ].sort());
 });

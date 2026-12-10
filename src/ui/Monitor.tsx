@@ -17,6 +17,7 @@ import {
   type PlcMemoryEntry,
 } from "../blueprint/plcMemoryMap";
 import type { BlueprintLiveTelemetry } from "../blueprint/types";
+import { CONVEYOR_ARRIVAL } from "../sim/conveyorFeedback";
 import { formatPlcNumber, GANTRY_PLC, gantryAxes, gantryReading } from "../sim/gantryFeedback";
 import { controlBlueprintRun, pulseBlueprintStart, saveRemoteBlueprint } from "../sim/ioDebug";
 import {
@@ -398,8 +399,8 @@ const ROBOT_PRIORITY = ioPriority([
 
 const PLC_PRIORITY = ioPriority([
   ["急停", ["I0.0"]],
-  ["普通传送带", ["Q8.6", "I2.2"]],
-  ["UV 输送与固化", ["I3.6", "Q8.7", "I1.7", "Q8.4"]],
+  ["普通传送带", ["Q8.6", CONVEYOR_ARRIVAL.infeed]],
+  ["UV 输送与固化", ["I3.6", "Q8.7", CONVEYOR_ARRIVAL.uv, "Q8.4"]],
   ["相机与视觉判定", ["Q1.5", "M10.7", "M10.0", "M10.4", "M10.5", "M10.6"]],
   ["龙门滑台与夹爪", ["VD702", "VD706", "VD802", "VD806", "Q1.7"]],
 ]);

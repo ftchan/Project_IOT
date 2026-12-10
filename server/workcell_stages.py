@@ -4,7 +4,7 @@ from .workcell_io import ROBOT_GRIPPER, ROBOT_STATES
 
 order = {stage: index for index, stage in enumerate(("infeed", "dispense", "inspect", "cure", "gantry"))}
 plc_stage_actions = {
-    "infeed": ("Q8.6", "I2.2"),
+    "infeed": ("Q8.6", "M4.7"),
     "dispense": (),
     "inspect": ("M10.7",),
     "cure": ("I3.6", "Q8.4", "Q8.7"),

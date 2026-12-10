@@ -15,6 +15,7 @@ export interface WorkcellPoint {
 
 export const WORKCELL_POINTS = config.points as WorkcellPoint[];
 export const WORKCELL_BINDINGS = config.bindings;
+export const GANTRY_GRIPPER_CLOSED_LEVEL = WORKCELL_BINDINGS["gantry-gripper"].activeLevel;
 export const ROBOT_STATE_SIGNAL = config.robot.signal;
 export function robotStateLabel(state?: RobotWorkState | null) {
   return state == null ? "未读取" : config.robot.states[state]?.label ?? "未读取";
@@ -37,7 +38,8 @@ type ManualOverrides = WorkcellStatus["manualIoOverrides"];
 export function readBoundAction(action: keyof typeof WORKCELL_BINDINGS, io: PlcBits | null | undefined,
   robotIo: PlcBits | null | undefined, _mode?: WorkcellStatus["liveMode"], overrides?: ManualOverrides) {
   const binding = WORKCELL_BINDINGS[action];
-  const activeLevel = action === "robot-gripper" ? config.robot.gripper.closedLevel : 1;
+  const activeLevel = action === "robot-gripper" ? config.robot.gripper.closedLevel :
+    "activeLevel" in binding ? binding.activeLevel : 1;
   for (const address of [...binding.output, ...binding.feedback]) {
     const override = overrides?.[address];
     if (typeof override === "boolean") return Number(override) === activeLevel;

@@ -3,6 +3,20 @@ import { readBoundAction } from "./workcellIo";
 
 export const CONVEYOR_ARRIVAL = PROCESS.conveyorArrival;
 export const INFEED_SPEED = 0.18;
+const arrivalAliases = new Map(Object.entries(PROCESS.conveyorArrivalAliases));
+
+export function currentConveyorArrivalAddress(address: string) {
+  return arrivalAliases.get(address) ?? address;
+}
+
+export function recordedConveyorArrival(io: PlcBits | null): PlcBits | null {
+  if (!io) return null;
+  const arrival: Record<string, boolean | 0 | 1> = {};
+  for (const [previous, current] of arrivalAliases) {
+    if (io[current] === undefined && io[previous] !== undefined) arrival[current] = io[previous];
+  }
+  return Object.keys(arrival).length ? { ...io, ...arrival } : io;
+}
 
 export interface InfeedSignals {
   requested: boolean;

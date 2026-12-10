@@ -238,6 +238,10 @@ export class Robot {
   }
 }
 
+const gantryLiftMin = -.145;
+const gantryLiftMax = .15;
+const uvPickupJawClearance = .001;
+
 export class Gantry {
   readonly grip: Object3D | undefined;
   readonly defaultOpening: number;
@@ -250,8 +254,10 @@ export class Gantry {
   private readonly chainMax: ReturnType<typeof morphTarget>;
   private readonly hoses: ReturnType<typeof morphTarget>;
   private readonly guideGeometry?: BoxGeometry;
+  private readonly jaws: Object3D[];
+  private readonly jawBounds = new Box3();
 
-  constructor(root: Object3D, bindings: Bindings, compact = false) {
+  constructor(private readonly root: Object3D, bindings: Bindings, compact = false) {
     const chain = at(root, bindings, "chain");
     this.chainMin = morphTarget(chain, "horizontal_min");
     this.chainMax = morphTarget(chain, "horizontal_max");
@@ -261,6 +267,7 @@ export class Gantry {
     const lift = at(root, bindings, "y");
     const left = at(root, bindings, "left");
     const right = at(root, bindings, "right");
+    this.jaws = [left, right].filter(jaw => jaw !== undefined);
     const chassis = root.getObjectByName("Gantry_Root");
     const machine = root.getObjectByName("Machine_Axes");
     const fixed = root.getObjectByName("Fixed_Frame");
@@ -297,7 +304,8 @@ export class Gantry {
         grip.position.set(nativeAxes ? .155 : .121, .29767015, .261);
         lift.add(grip);
       }
-      const offset = new Vector3(-.102648, .145 - (compact ? PROCESS.gantry.gripperDrop : 0), .0952)
+      const gripHomeY = compact ? PROCESS.gantry.gripHomeY : .145;
+      const offset = new Vector3(-.102648, gripHomeY, .0952)
         .sub(grip.getWorldPosition(new Vector3())).divide(scale);
       carriage.position.y += offset.x;
       carriage.position.x += offset.z;
@@ -361,13 +369,37 @@ export class Gantry {
     return true;
   }
 
-  setY(meters: number) {
-    const y = MathUtils.clamp(meters, -0.145, 0.15);
+  setY(meters: number, belt?: Box3) {
+    const y = MathUtils.clamp(belt ? this.fitTravelOverBelt(meters, belt) : meters, gantryLiftMin, gantryLiftMax);
     if (y === this.y) return false;
     this.y = y;
     this.slideY(y);
     this.hoses(Math.max(0, y / 0.15));
     return true;
+  }
+
+  private fitTravelOverBelt(meters: number, belt: Box3) {
+    const bounds = this.jawBounds.makeEmpty();
+    for (const jaw of this.jaws) {
+      jaw.updateWorldMatrix(true, false);
+      bounds.expandByObject(jaw);
+    }
+    const verticalScale = this.root.matrixWorld.elements[5];
+    if (bounds.isEmpty() || verticalScale <= 0) return meters;
+
+    const distance = Math.hypot(
+      Math.max(0, belt.min.x - bounds.max.x, bounds.min.x - belt.max.x),
+      Math.max(0, belt.min.z - bounds.max.z, bounds.min.z - belt.max.z),
+    );
+    const jawWidth = Math.max(bounds.max.x - bounds.min.x, bounds.max.z - bounds.min.z);
+    const influence = 1 - MathUtils.smoothstep(distance, 0, jawWidth);
+    if (influence === 0) return meters;
+
+    // Fit the full stroke to the belt at the pickup end and blend back to normal travel beyond the jaws' reach.
+    const clearY = this.y + (belt.max.y + uvPickupJawClearance - bounds.min.y) / verticalScale;
+    const lower = MathUtils.clamp(clearY, gantryLiftMin, gantryLiftMax);
+    const travel = MathUtils.inverseLerp(gantryLiftMax, gantryLiftMin, meters);
+    return MathUtils.lerp(meters, MathUtils.lerp(gantryLiftMax, lower, travel), influence);
   }
 
   setOpening(ratio: number, offset = 0) {
@@ -660,7 +692,7 @@ export class Conveyor {
   private reversed = false;
   private materials: MeshStandardMaterial[] = [];
   private emitters: MeshStandardMaterial[] = [];
-  private readonly beltGeometries: BufferGeometry[] = [];
+  private readonly ownedGeometries: BufferGeometry[] = [];
   private readonly beltSurface: Vector3 | undefined;
   private readonly beltBox: Box3 | undefined;
   private infraredLocalX: number | undefined;
@@ -741,11 +773,14 @@ export class Conveyor {
     if (driven && surface) this.addInfrared(root, surface);
 
     const housing = root.getObjectByName(bindings.housing ?? "uv_lamp_housing");
+    const lamp = at(root, bindings, "lamp");
+    if (ultraviolet && levelBelt && housing instanceof Mesh && lamp && housing.parent === lamp.parent) {
+      this.positionLampHead(housing, lamp);
+    }
     if (housing) {
       const bounds = new Box3().setFromObject(housing, true);
       if (!bounds.isEmpty()) this.lampHousingEnd = bounds.applyMatrix4(root.matrixWorld.clone().invert()).max.x;
     }
-    const lamp = at(root, bindings, "lamp");
     if (lamp) {
       lamp.traverse(child => {
         if (!(child instanceof Mesh)) return;
@@ -768,11 +803,70 @@ export class Conveyor {
     }
   }
 
+  private positionLampHead(housing: Mesh, emitter: Object3D) {
+    const source: BufferGeometry = housing.geometry;
+    const position = source.getAttribute("position");
+    const index = source.getIndex();
+    const standFaces: number[] = [];
+    const headFaces: number[] = [];
+    const center = new Vector3();
+    const point = new Vector3();
+    // Split the scanned housing at the upper mounting seam to keep both uprights fixed.
+    for (let i = 0; i < (index?.count ?? position.count); i += 3) {
+      const a = index?.getX(i) ?? i;
+      const b = index?.getX(i + 1) ?? i + 1;
+      const c = index?.getX(i + 2) ?? i + 2;
+      center.fromBufferAttribute(position, a).add(point.fromBufferAttribute(position, b))
+        .add(point.fromBufferAttribute(position, c)).divideScalar(3);
+      const onHead = center.y >= .22 && (center.x > .22 ||
+        (center.x > .201 && center.z > -.108 && center.z < .112));
+      (onHead ? headFaces : standFaces).push(a, b, c);
+    }
+    if (!headFaces.length || !standFaces.length) return;
+
+    const extract = (vertices: number[]) => {
+      const part = new BufferGeometry();
+      const remap = new Map<number, number>();
+      part.setIndex(vertices.map(vertex => {
+        const mapped = remap.get(vertex);
+        if (mapped !== undefined) return mapped;
+        const next = remap.size;
+        remap.set(vertex, next);
+        return next;
+      }));
+      for (const [name, attribute] of Object.entries(source.attributes)) {
+        const values = new Float32Array(remap.size * attribute.itemSize);
+        remap.forEach((i, vertex) => {
+          for (let component = 0; component < attribute.itemSize; component++) {
+            values[i * attribute.itemSize + component] = attribute.getComponent(vertex, component);
+          }
+        });
+        part.setAttribute(name, new Float32BufferAttribute(values, attribute.itemSize));
+      }
+      return part;
+    };
+    housing.geometry = extract(standFaces);
+    const head = new Mesh(extract(headFaces), housing.material);
+    head.name = "uv_lamp_head";
+    head.castShadow = housing.castShadow;
+    head.receiveShadow = housing.receiveShadow;
+    head.position.set(-.12, 0, .055);
+    housing.add(head);
+    emitter.position.add(head.position);
+    this.ownedGeometries.push(housing.geometry, head.geometry);
+  }
+
   getBeltPoint(longitudinal: number, target: Vector3) {
     if (!this.beltSurface) return;
     target.copy(this.beltSurface);
     target.x = longitudinal;
     return this.root.localToWorld(target);
+  }
+
+  getBeltBounds(target: Box3) {
+    if (!this.beltBox) return;
+    this.root.updateWorldMatrix(true, false);
+    return target.copy(this.beltBox).applyMatrix4(this.root.matrixWorld);
   }
 
   seatWorkpiece(pcbGroup: Object3D, undersideOffset: number) {
@@ -862,7 +956,7 @@ export class Conveyor {
         geometry.computeBoundingBox();
         geometry.computeBoundingSphere();
         part.geometry = geometry;
-        this.beltGeometries.push(geometry);
+        this.ownedGeometries.push(geometry);
       }
     });
   }
@@ -1020,7 +1114,7 @@ export class Conveyor {
   }
 
   dispose() {
-    for (const resource of [...this.textures.map(entry => entry.tex), ...this.materials, ...this.emitters, ...this.beltGeometries]) resource.dispose();
+    for (const resource of [...this.textures.map(entry => entry.tex), ...this.materials, ...this.emitters, ...this.ownedGeometries]) resource.dispose();
     const sensorMaterials = new Set<Material>();
     this.sensor?.traverse(object => {
       if (!(object instanceof Mesh)) return;

@@ -3,7 +3,7 @@
   "plan": [
     {
       "stage": "infeed",
-      "input": "I2.2",
+      "input": "M4.7",
       "output": "Q8.6"
     },
     {
@@ -23,17 +23,17 @@
     },
     {
       "stage": "gantry",
-      "input": "I1.7",
+      "input": "M4.4",
       "output": "Q1.7"
     }
   ],
   "ioPoints": [
     {
-      "address": "I2.2",
+      "address": "M4.7",
       "action": "infeed-sensor"
     },
     {
-      "address": "I1.7",
+      "address": "M4.4",
       "action": "uv-sensor"
     },
     {
@@ -111,11 +111,11 @@
         "duration": 3.2,
         "active": null,
         "address": null,
-        "inputAddress": "I2.2",
+        "inputAddress": "M4.7",
         "outputAddress": "Q8.6",
         "feedbackAddresses": [
           "Q8.6",
-          "I2.2"
+          "M4.7"
         ],
         "inspectionMode": null,
         "target": null
@@ -190,11 +190,11 @@
         "duration": 3.2,
         "active": null,
         "address": null,
-        "inputAddress": "I2.2",
+        "inputAddress": "M4.7",
         "outputAddress": "Q8.6",
         "feedbackAddresses": [
           "Q8.6",
-          "I2.2"
+          "M4.7"
         ],
         "inspectionMode": null,
         "target": null
@@ -287,11 +287,11 @@
         "duration": 3.6,
         "active": null,
         "address": null,
-        "inputAddress": "I1.7",
+        "inputAddress": "M4.4",
         "outputAddress": "Q8.7",
         "feedbackAddresses": [
           "Q8.7",
-          "I1.7"
+          "M4.4"
         ],
         "inspectionMode": null,
         "target": null
@@ -308,7 +308,7 @@
         "inputAddress": null,
         "outputAddress": "Q1.7",
         "feedbackAddresses": [
-          "I1.7",
+          "M4.4",
           "Q1.7",
           "VD702",
           "VD706",
@@ -361,7 +361,7 @@
                     "id": "step-infeed-ng",
                     "fields": {
                       "OUT": "Q8.6",
-                      "IN": "I2.2"
+                      "IN": "M4.7"
                     },
                     "next": {
                       "block": {
@@ -393,7 +393,7 @@
                                     "id": "step-infeed",
                                     "fields": {
                                       "OUT": "Q8.6",
-                                      "IN": "I2.2"
+                                      "IN": "M4.7"
                                     },
                                     "next": {
                                       "block": {
@@ -433,7 +433,7 @@
                                                         "id": "step-uv-sensor",
                                                         "fields": {
                                                           "OUT": "Q8.7",
-                                                          "IN": "I1.7"
+                                                          "IN": "M4.4"
                                                         },
                                                         "next": {
                                                           "block": {
@@ -511,11 +511,11 @@
         "duration": 3.2,
         "active": null,
         "address": null,
-        "inputAddress": "I2.2",
+        "inputAddress": "M4.7",
         "outputAddress": "Q8.6",
         "feedbackAddresses": [
           "Q8.6",
-          "I2.2"
+          "M4.7"
         ],
         "inspectionMode": null,
         "target": null
@@ -590,11 +590,11 @@
         "duration": 3.2,
         "active": null,
         "address": null,
-        "inputAddress": "I2.2",
+        "inputAddress": "M4.7",
         "outputAddress": "Q8.6",
         "feedbackAddresses": [
           "Q8.6",
-          "I2.2"
+          "M4.7"
         ],
         "inspectionMode": null,
         "target": null
@@ -687,11 +687,11 @@
         "duration": 3.6,
         "active": null,
         "address": null,
-        "inputAddress": "I1.7",
+        "inputAddress": "M4.4",
         "outputAddress": "Q8.7",
         "feedbackAddresses": [
           "Q8.7",
-          "I1.7"
+          "M4.4"
         ],
         "inspectionMode": null,
         "target": null
@@ -708,7 +708,7 @@
         "inputAddress": null,
         "outputAddress": "Q1.7",
         "feedbackAddresses": [
-          "I1.7",
+          "M4.4",
           "Q1.7",
           "VD702",
           "VD706",
@@ -761,7 +761,7 @@
                     "id": "step-infeed-ng",
                     "fields": {
                       "OUT": "Q8.6",
-                      "IN": "I2.2"
+                      "IN": "M4.7"
                     },
                     "next": {
                       "block": {
@@ -793,7 +793,7 @@
                                     "id": "step-infeed",
                                     "fields": {
                                       "OUT": "Q8.6",
-                                      "IN": "I2.2"
+                                      "IN": "M4.7"
                                     },
                                     "next": {
                                       "block": {
@@ -833,7 +833,7 @@
                                                         "id": "step-uv-sensor",
                                                         "fields": {
                                                           "OUT": "Q8.7",
-                                                          "IN": "I1.7"
+                                                          "IN": "M4.4"
                                                         },
                                                         "next": {
                                                           "block": {

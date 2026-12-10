@@ -3,7 +3,7 @@ import { clamp, PROCESS, type PlcRegisters } from "./types";
 export const GANTRY_PLC = PROCESS.gantry.plcFeedback;
 export const gantryAxes = ["y", "z"] as const;
 type GantryAxis = typeof gantryAxes[number];
-type AxisCalibration = typeof GANTRY_PLC.y;
+type AxisCalibration = typeof GANTRY_PLC[GantryAxis];
 export type GantryPose = { x?: number; y?: number };
 
 export const formatPlcNumber = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 3, useGrouping: false });
@@ -21,31 +21,39 @@ function finiteReading(raw: number | undefined) {
 }
 
 function modelPosition(calibration: AxisCalibration, positionMm: number) {
-  const span = calibration.modelMax - calibration.modelMin;
-  const fraction = calibration.reference === "right-end"
-    ? 1 - Math.abs(positionMm) / GANTRY_PLC.travelMm
-    : 0.5 - positionMm / GANTRY_PLC.travelMm;
-  return calibration.modelMin + span * clamp(fraction);
+  const { negativeTravelMm, positiveTravelMm, modelMin, modelZero, modelMax } = calibration;
+  if (negativeTravelMm !== null && positionMm < 0) {
+    return modelZero + (modelMax - modelZero) * clamp(-positionMm / negativeTravelMm);
+  }
+  // The horizontal axis measures distance from the right end, regardless of the reading's sign.
+  return modelMin + (modelZero - modelMin) * clamp(1 - Math.abs(positionMm) / positiveTravelMm);
 }
 
 export function gantryModelPosition(axis: GantryAxis, positionMm: number) {
   return modelPosition(GANTRY_PLC[axis], positionMm);
 }
 
+function positionMm(calibration: AxisCalibration, position: number) {
+  const { negativeTravelMm, positiveTravelMm, modelMin, modelZero, modelMax } = calibration;
+  if (negativeTravelMm !== null && position > modelZero) {
+    return -negativeTravelMm * clamp((position - modelZero) / (modelMax - modelZero));
+  }
+  return positiveTravelMm * clamp((modelZero - position) / (modelZero - modelMin));
+}
+
 export function gantryPositionMm(axis: GantryAxis, position: number) {
-  const calibration = GANTRY_PLC[axis];
-  const fraction = clamp((position - calibration.modelMin) / (calibration.modelMax - calibration.modelMin));
-  return (calibration.reference === "right-end" ? 1 - fraction : 0.5 - fraction) * GANTRY_PLC.travelMm;
+  return positionMm(GANTRY_PLC[axis], position);
 }
 
 function followAxis(current: number | undefined, calibration: AxisCalibration,
-  positionMm: number | undefined, speedMmS: number | undefined, seconds: number, immediate: boolean) {
-  if (positionMm === undefined) return current;
-  const target = modelPosition(calibration, positionMm);
+  readingMm: number | undefined, speedMmS: number | undefined, seconds: number, immediate: boolean) {
+  if (readingMm === undefined) return current;
+  const target = modelPosition(calibration, readingMm);
   if (immediate || current === undefined || !speedMmS) return target;
-  // Move toward the measured position at the corresponding model speed and stop at the sample.
-  const travel = Math.abs(speedMmS) * (calibration.modelMax - calibration.modelMin) * seconds / GANTRY_PLC.travelMm;
-  return current + clamp(target - current, -travel, travel);
+  // Follow in PLC units so the model moves at the measured speed even across the Z zero point.
+  const currentMm = positionMm(calibration, current);
+  const travelMm = Math.abs(speedMmS) * seconds;
+  return modelPosition(calibration, currentMm + clamp(positionMm(calibration, target) - currentMm, -travelMm, travelMm));
 }
 
 export class GantryFollower {

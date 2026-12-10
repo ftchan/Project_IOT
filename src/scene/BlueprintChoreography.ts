@@ -2,7 +2,7 @@ import { Object3D, Quaternion, Vector3 } from "three";
 import { clamp, lerp, PROCESS, smooth, STEPS, type ConveyorDirections, type IoPointStatus, type JointAngles, type RobotWorkState } from "../sim/types";
 import { CONVEYOR_ARRIVAL, INFEED_SPEED, infeedRuns, type InfeedSignals } from "../sim/conveyorFeedback";
 import { gantryAxes, gantryModelPosition, gantryPositionMm, GANTRY_PLC } from "../sim/gantryFeedback";
-import { ROBOT_STATE_SIGNAL, WORKCELL_POINTS } from "../sim/workcellIo";
+import { GANTRY_GRIPPER_CLOSED_LEVEL, ROBOT_STATE_SIGNAL, WORKCELL_POINTS } from "../sim/workcellIo";
 import type { BlueprintLiveTelemetry, BlueprintProgram, BlueprintRunStatus, BlueprintStep } from "../blueprint/types";
 import { Conveyor, Dispenser, Gantry, Robot, VisionCamera } from "./devices";
 import { dispenserOutlets, glueBoardTarget, infeedSensorPosition, levelWorkpiecePose, robotForwardAngle, robotPark, swingToWaste, wasteToolOrientation,
@@ -121,7 +121,10 @@ function applyActuatorBits(state: MachineState, bits: Readonly<Record<string, bo
     state.needleExtension = bits.DO10_3 ? 1 : 0;
   }
   if (typeof bits.DO10_4 === "boolean") state.robotOpening = bits.DO10_4 ? PROCESS.robotClosedOpening : .9;
-  if (typeof bits["Q1.7"] === "boolean") state.gantryOpening = bits["Q1.7"] ? .12 : .9;
+  const gantryGripper = bits["Q1.7"];
+  if (typeof gantryGripper === "boolean") {
+    state.gantryOpening = Number(gantryGripper) === GANTRY_GRIPPER_CLOSED_LEVEL ? .12 : .9;
+  }
 }
 
 function readSimulatedIo(state: MachineState, anchors: CalibratedAnchors, overrides: Readonly<Record<string, boolean | number>>) {
@@ -133,7 +136,8 @@ function readSimulatedIo(state: MachineState, anchors: CalibratedAnchors, overri
     ...state.outputs,
     "Q8.6": state.infeedBeltOn, [CONVEYOR_ARRIVAL.infeed]: state.infeedInfrared,
     "Q8.7": state.uvBeltOn, [CONVEYOR_ARRIVAL.uv]: state.uvInfrared,
-    "Q8.4": state.uvLampOn, "Q1.5": state.cameraFlash, "Q1.7": state.gantryOpening <= .2,
+    "Q8.4": state.uvLampOn, "Q1.5": state.cameraFlash,
+    "Q1.7": (state.gantryOpening <= .2) === Boolean(GANTRY_GRIPPER_CLOSED_LEVEL),
     "DO10_3": state.dispensing, "DO10_4": state.robotOpening <= .2,
     [PROCESS.uvPlacementSignal]: state.outputs[PROCESS.uvPlacementSignal] ??
       (state.pcbCarrier === "uv" && nearBoardPlacement(state.pcbPos, anchors.uvDwell, .01, .02)),
@@ -583,7 +587,7 @@ function evaluateStep(
       s.uvTravel = prev.uvTravel + travel * uvSign;
       s.uvInfrared = arrived;
       if (s.uvBeltOn) signals.push((step.outputAddress ?? "Q8.7") + " UV 传送带运转");
-      if (arrived) signals.push(step.inputAddress ?? CONVEYOR_ARRIVAL.uv, "I1.7 UV 红外到料");
+      if (arrived) signals.push(`${CONVEYOR_ARRIVAL.uv} UV 到料`);
       break;
     }
 
@@ -610,7 +614,6 @@ function evaluateStep(
         s.gantryOpening = lerp(0.9, 0.12, segment(t, 0.62, 0.76));
         s.pcbCarrier = s.gantryOpening <= .2 ? "gantry" : "uv";
         s.uvInfrared = s.pcbCarrier === "uv";
-        signals.push((step.outputAddress ?? "Q1.7") + " 滑台夹爪闭合");
       } else {
         s.gantryX = anchors.gantryPickX;
         s.gantryY = lerp(anchors.gantryPickY, anchors.gantryRaisedY, segment(t, 0.76, 1.0));
@@ -651,7 +654,9 @@ function evaluateStep(
         s.pcbCarrier = s.gantryOpening >= .65 ? "outfeed" : "gantry";
         s.pcbPos.copy(finishedPosition);
         s.pcbYaw = anchors.uvYaw;
-        signals.push((step.outputAddress ?? "Q1.7") + " = 0 滑台夹爪释放");
+        if (s.pcbCarrier === "outfeed") {
+          signals.push(`${step.outputAddress ?? "Q1.7"} = ${1 - GANTRY_GRIPPER_CLOSED_LEVEL} 滑台夹爪释放`);
+        }
       } else {
         s.gantryX = anchors.gantryDropX;
         s.gantryY = lerp(anchors.gantryDropY, anchors.gantryRaisedY, segment(t, 0.80, 1.0));
@@ -767,7 +772,7 @@ function evaluateStep(
   }
   if (s.infeedInfrared) signals.push(CONVEYOR_ARRIVAL.infeed);
   if (s.uvInfrared) signals.push(CONVEYOR_ARRIVAL.uv);
-  if (s.gantryOpening <= .2) signals.push("Q1.7 滑台夹爪闭合");
+  if (s.gantryOpening <= .2) signals.push(`Q1.7 = ${GANTRY_GRIPPER_CLOSED_LEVEL} 滑台夹爪闭合`);
   if (s.pcbCarrier === "uv" && nearBoardPlacement(s.pcbPos, anchors.uvDwell, .01, .02)) {
     signals.push(`${PROCESS.uvPlacementSignal} PCB 已放到 UV 灯下`);
   }

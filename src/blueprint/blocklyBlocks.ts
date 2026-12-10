@@ -213,7 +213,7 @@ export function registerWorkcellBlocks() {
       previousStatement: null,
       nextStatement: null,
       style: "process_blocks",
-      tooltip: "PCB 默认放在黄色红外停位，I2.2 确认到料后等待 ABB 取板。",
+      tooltip: `PCB 默认放在黄色红外停位，${CONVEYOR_ARRIVAL.infeed}=1 确认到料后等待 ABB 取板。`,
     },
     {
       type: "step_abb_pick_and_dispense",

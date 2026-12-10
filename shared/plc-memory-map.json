@@ -54,7 +54,7 @@
   {"address": "Q1.4", "area": "Q", "name": "未分配 Q1.4", "group": "未分配"},
   {"address": "Q1.5", "area": "Q", "name": "视觉检测照明", "group": "视觉检测", "note": "质检相机暖黄补光"},
   {"address": "Q1.6", "area": "Q", "name": "胶筒固定夹爪", "group": "点胶工位"},
-  {"address": "Q1.7", "area": "Q", "name": "YZ平台夹爪", "group": "龙门滑台", "note": "龙门夹爪开合"},
+  {"address": "Q1.7", "area": "Q", "name": "YZ平台夹爪", "group": "龙门滑台", "note": "0 闭合，1 张开"},
   {"address": "Q2.0", "area": "Q", "name": "di_Vision_comp (视觉检测完成)", "group": "视觉检测", "linkedRobot": "DI10_14", "note": "通知机器人视觉检测完成"},
   {"address": "Q2.1", "area": "Q", "name": "di_Vision_ok (视觉检测OK)", "group": "视觉检测", "linkedRobot": "DI10_15", "note": "通知机器人视觉结果 OK"},
   {"address": "Q2.2", "area": "Q", "name": "未分配 Q2.2", "group": "未分配"},

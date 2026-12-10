@@ -246,6 +246,7 @@ def frame(number, seconds):
             "step": index + 1, "captureSeq": len(captures),
             "io": {
                 PROCESS["conveyorArrival"]["infeed"]: at_infeed_sensor,
+                PROCESS["conveyorArrival"]["uv"]: accepted and t["uvEnd"] <= seconds < t["gantryGrasp"],
                 VISION_SIGNALS["ok"]: verdict_ready and accepted,
                 VISION_SIGNALS["ng"]: verdict_ready and result == "ng",
                 VISION_SIGNALS["done"]: verdict_ready,

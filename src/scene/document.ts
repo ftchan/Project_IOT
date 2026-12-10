@@ -1,4 +1,5 @@
 import sharedWorkspace from "../../shared/scene-workspace.json";
+import { CONVEYOR_ARRIVAL, currentConveyorArrivalAddress } from "../sim/conveyorFeedback";
 import { workcellPointByAddress } from "../sim/workcellIo";
 import { PROCESS, type JointAngles, type Vec3 } from "../sim/types";
 
@@ -45,11 +46,11 @@ export interface Anchor {
 
 export type Operation = { stage: string; input: string; output: string };
 export const DEFAULT_WORK_PLAN: Operation[] = [
-  { stage: "infeed", input: "I2.2", output: "Q8.6" },
+  { stage: "infeed", input: CONVEYOR_ARRIVAL.infeed, output: "Q8.6" },
   { stage: "dispense", input: "DO10_4", output: "DO10_3" },
   { stage: "inspect", input: "M10.7", output: "Q1.5" },
   { stage: "cure", input: "I3.6", output: "Q8.4" },
-  { stage: "gantry", input: "I1.7", output: "Q1.7" },
+  { stage: "gantry", input: CONVEYOR_ARRIVAL.uv, output: "Q1.7" },
 ];
 export const PLC_INPUT = /^I\d{1,5}\.[0-7]$/;
 export const PLC_PLAN_INPUT = /^(?:[IM]\d{1,5}\.[0-7]|DO10_4)$/;
@@ -252,7 +253,7 @@ export function validateWorkPlan(value: unknown): Operation[] {
     }
     stages.add(item.stage);
     if (!retiredWorkSteps.has(item.stage)) {
-      const input = ({ "M4.7": "I2.2", "M4.4": "I1.7", "I1.3": "DO10_4" } as Record<string, string>)[item.input] ?? item.input;
+      const input = item.input === "I1.3" ? "DO10_4" : currentConveyorArrivalAddress(item.input);
       const output = item.output === "Q1.6" ? "DO10_3" : item.output;
       plan.push({ stage: item.stage, input: workcellPointByAddress.has(input) ? input : "",
         output: workcellPointByAddress.has(output) ? output : "" });
