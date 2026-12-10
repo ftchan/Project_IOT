@@ -36,6 +36,17 @@ export async function deleteCycle(id: string): Promise<void> {
   throw new Error(typeof error?.detail === "string" ? error.detail : "无法删除往期作业。");
 }
 
+export async function clearWorkstationHistory(confirmation: string): Promise<void> {
+  const response = await fetch(LINE_API + "/history", {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ confirmation }),
+  });
+  if (response.ok) return;
+  const error = await response.json().catch(() => null);
+  throw new Error(typeof error?.detail === "string" ? error.detail : "无法清空工作站历史数据。");
+}
+
 export async function getTracePoints(id: string, signal: AbortSignal, stage?: string): Promise<TracePoint[]> {
   const query = stage ? "?" + new URLSearchParams({ stage }) : "";
   const response = await fetch(LINE_API + "/trace/" + encodeURIComponent(id) + query, { signal, cache: "no-store" });

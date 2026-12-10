@@ -7,9 +7,7 @@ case "${GIT_INDEX_FILE:-}" in
 esac
 
 cd "$(git rev-parse --show-toplevel)"
-if [ ! -f "${IOT_WORKSPACE_DB:-var/workspace.sqlite3}" ] &&
-   [ ! -f "${IOT_OPERATION_DB:-var/operations.sqlite3}" ] &&
-   [ ! -f "${IOT_VISION_DB:-var/vision.sqlite3}" ]; then
+if [ ! -f "${IOT_WORKSPACE_DB:-var/workspace.sqlite3}" ]; then
   exit 0
 fi
 

@@ -12,6 +12,7 @@ import { clamp, PLC_START_SIGNAL, STEPS, type CycleSummary, type Frame, type Ope
 import { developerTools, Header, Notice, workspaceTabs, type DeveloperTool, type Mode, type Route, type Workspace } from "./ui/common";
 import { LoadBoundary, LoadingPanel, MonitorLoading, StartSceneAfterPaint } from "./ui/Loading";
 import { applyTheme, toggleTheme } from "./ui/theme";
+import { resetAssistantHistory } from "./ui/assistantHistory";
 import { answerTraceQuestion } from "./ui/TraceDiagnosis";
 import type { BlueprintLiveTelemetry } from "./blueprint/types";
 import type { SceneEditorProps } from "./ui/Editor";
@@ -456,6 +457,16 @@ export function App() {
     retryHistory(attempt => attempt + 1);
   }
 
+  function onHistoryCleared() {
+    setCycles([]);
+    changeTraceRecord(null);
+    setLiveTrace(null);
+    setInspectionSelection({ kind: "latest" });
+    setLocalAnnouncements([]);
+    resetAssistantHistory();
+    if (query.has("record")) openDeveloper(visionView);
+  }
+
   function showCapture(seq: 1 | 2, cycleId?: string) {
     setMonitorPanelOpen(true);
     setMonitorTab("inspection");
@@ -650,7 +661,7 @@ export function App() {
 
   const content = inspectionPage ? <DeveloperWorkbench view={visionView} query={query} onToolChange={openDeveloper}
       feed={feed} onBlueprint={() => navigate("blueprint")}
-      displaySeconds={inspectionDisplaySeconds} onSaveDisplaySeconds={saveInspectionDisplay} /> :
+      displaySeconds={inspectionDisplaySeconds} onSaveDisplaySeconds={saveInspectionDisplay} onHistoryCleared={onHistoryCleared} /> :
       route === "communication" ? <Communication connection={connection} feed={feed}
         plan={workcell?.plan ?? null} /> :
       route === "editor" ? <SceneEditor feed={feed} scene={draft.present} viewport={scene} selected={selected} tool={tool} snap={snap}

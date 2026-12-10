@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from starlette.requests import Request
 
 from scripts.scene_workspace import share
-from server.workspace import DraftPlan, LegacyWorkspace, Publish, WorkspaceStore, bundle_digest, workspace_router
+from server.workspace import DraftPlan, LegacyWorkspace, Publish, WorkspaceStore, bundle_digest, encode, workspace_router
 
 
 def bundle(revision, files=None):
@@ -107,13 +107,14 @@ class SharedWorkspaceTest(TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.snapshot = self.root / "scene-workspace.json"
-        self.trace_index = self.root / "trace-index.json"
+        self.trace_index = self.root / "trace-history" / "index.json"
+        self.trace_index.parent.mkdir()
         self.shared_models = self.root / "shared-models"
         self.store = self.machine("first")
 
     def machine(self, name):
         return WorkspaceStore(self.root / name / "workspace.sqlite3", self.root / name / "models",
-                              shared_path=self.snapshot, shared_models=self.shared_models, trace_index=self.trace_index)
+                              shared_path=self.snapshot, shared_models=self.shared_models)
 
     def checkout(self, active, previous=None, supersedes=()):
         data = {"active": active, "defaultLayoutVersion": 8, "supersedes": list(supersedes)}
@@ -164,19 +165,34 @@ class SharedWorkspaceTest(TestCase):
             saved = json.loads(db.execute("SELECT payload FROM workspace_imports WHERE origin='scene-sync'").fetchone()[0])
         self.assertEqual(saved["revisions"]["active"], local)
 
-    def test_trace_only_release_adopts_the_same_layout_and_shares_the_authors_saved_plan(self):
+    def test_trace_changes_leave_the_local_layout_in_place_and_the_authors_plan_still_publishes(self):
         self.checkout(bundle(21), bundle(20))
         peer = self.machine("peer")
         base = peer.read()
         peer.publish(Publish(version=base["version"], active=bundle(21), baseline=bundle(21), defaultLayoutVersion=8))
+        local_publication = peer.read(synchronize=False)
         self.trace_index.write_text('{"schemaVersion":1,"cycles":{},"deleted":[]}', encoding="utf-8")
-        self.assertEqual(peer.read()["revisions"]["active"], bundle(21))
+        self.assertEqual(peer.read(), local_publication)
 
         author = self.store.read()
         plan = [{"stage": "inspect", "input": "M10.7", "output": "Q1.5"}]
         self.store.save_plan(DraftPlan(version=author["version"], workPlan=plan))
         self.assertEqual(share(self.store), 21)
         self.assertEqual(peer.read()["workPlan"], plan)
+
+    def test_legacy_combined_fingerprint_upgrades_without_replacing_a_local_publication(self):
+        self.checkout(bundle(21), bundle(20))
+        base = self.store.read()
+        self.store.publish(Publish(version=base["version"], active=bundle(21), baseline=bundle(21), defaultLayoutVersion=8))
+        self.trace_index.write_text('{"schemaVersion":1,"cycles":{},"deleted":[]}', encoding="utf-8")
+        encoded = encode({"revisions": base["revisions"], "workPlan": base["workPlan"]}).encode()
+        old_digest = sha256(encoded + b"\0" + self.trace_index.read_bytes()).hexdigest()
+        with self.store.database(write=True) as db:
+            db.execute("UPDATE workspace_shared_base SET active_digest=?", (old_digest,))
+        previous = self.store.read(synchronize=False)
+        self.assertEqual(self.store.read(), previous)
+        self.trace_index.write_text("changed index", encoding="utf-8")
+        self.assertEqual(self.store.read(), previous)
 
     def test_share_transfers_models_and_rejects_a_corrupt_model_before_updating(self):
         self.checkout(bundle(21))

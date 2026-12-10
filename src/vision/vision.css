@@ -104,6 +104,7 @@
   font-weight: 800;
 }
 .developer-tool-menu a[aria-current="page"] svg { opacity: 1; color: var(--ef-on-signal); }
+.developer-history-reset { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--ef-rule); }
 
 .vision-workbench { display: grid; align-content: start; gap: 20px; width: min(100%, 72rem); min-width: 0; }
 .comparison-panel { display: grid; gap: 12px; padding: 18px; min-width: 0; border-top: 3px solid var(--ef-ink); }
@@ -339,6 +340,7 @@
 @media (max-width: 720px) {
   .developer-tools { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .developer-tool-menu { position: static; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .developer-history-reset { grid-column: 1 / -1; }
   .developer-menu-caption { grid-column: 1 / -1; }
   .vision-record-content { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .vision-record-content .vision-measurements { --panel-padding: 16px 0 0; border-inline-start: 0; border-top: 1px solid var(--ef-rule); }

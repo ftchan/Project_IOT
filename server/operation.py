@@ -626,6 +626,22 @@ class Workcell:
         with self.lock:
             yield bool(run and run == self._current_production_run(time.monotonic()))
 
+    @contextmanager
+    def clearing_history(self):
+        with self.lock:
+            now = time.monotonic()
+            self._expire_live(now)
+            if self._live_active(now) or (self.io_debug_enabled and self.blueprint_run_state in ("running", "paused")):
+                raise ValueError("当前作业正在运行或暂停，请结束作业后再清空数据。")
+            yield
+            self._end_live_work()
+            self._live_end = None
+            self._vision_reset_marker = None
+            self._quality_events.clear()
+            self._operation_announcements.clear()
+            self._simulated_inspections.clear()
+            self._simulation_photos.clear()
+
     def add_io_point(self, point, scope="live"):
         with self.lock:
             if not (point.address in POINTS and POINTS[point.address]["action"] == point.action):

@@ -1,9 +1,12 @@
-import { AudioLines, Camera, Cpu, FlaskConical, History, ImagePlus, Images } from "lucide-react";
+import { AudioLines, Camera, Cpu, FlaskConical, History, ImagePlus, Images, Trash2 } from "lucide-react";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { Button as DialogButton } from "@/components/ui/button";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { TelemetryFeed } from "../sim/useTelemetry";
+import { clearWorkstationHistory } from "../sim/usePlayer";
 import { Button, Notice, Panel, ResultBadge, developerTools, type DeveloperTool } from "../ui/common";
 import { LoadingPanel } from "../ui/Loading";
 import { OperationWorkbench } from "../ui/OperationWorkbench";
@@ -44,10 +47,11 @@ interface InspectionDisplaySettings {
 }
 
 export function DeveloperWorkbench({ view, query, onToolChange, feed, onBlueprint,
-  displaySeconds, onSaveDisplaySeconds }: InspectionDisplaySettings & {
+  displaySeconds, onSaveDisplaySeconds, onHistoryCleared }: InspectionDisplaySettings & {
   view: DeveloperTool; query: URLSearchParams; onToolChange(tool: DeveloperTool): void;
-  feed: TelemetryFeed; onBlueprint(): void;
+  feed: TelemetryFeed; onBlueprint(): void; onHistoryCleared(): void;
 }) {
+  const [historyRevision, setHistoryRevision] = useState(0);
   return <div className="developer-tools">
     <nav className="developer-tool-menu" aria-label="开发者工具">
       <span className="developer-menu-caption">开发者工具</span>
@@ -59,15 +63,89 @@ export function DeveloperWorkbench({ view, query, onToolChange, feed, onBlueprin
           <span>{tool.label}</span>
         </a>;
       })}
+      <HistoryReset onCleared={() => {
+        setHistoryRevision(revision => revision + 1);
+        onHistoryCleared();
+      }} />
     </nav>
     {view === "presets" ? <InspectionPresets /> : view === "operation" ? <OperationWorkbench feed={feed} onBlueprint={onBlueprint}
       focusIo={query.get("section") === "io"} /> :
       view === "comparison" ? <Suspense fallback={<LoadingPanel message="正在加载同图调参…" />}>
-      <VisionComparison />
+      <VisionComparison key={historyRevision} />
     </Suspense> : view === "speech" ? <Suspense fallback={<LoadingPanel message="正在加载语音回复配置…" />}>
       <SpeechReplyWorkbench />
-    </Suspense> : <VisionWorkbench key={`${view}/${query.get("record") ?? ""}`} view={view} query={query}
+    </Suspense> : <VisionWorkbench key={`${view}/${query.get("record") ?? ""}/${historyRevision}`} view={view} query={query}
       onCamera={() => onToolChange("camera")} displaySeconds={displaySeconds} onSaveDisplaySeconds={onSaveDisplaySeconds} />}
+  </div>;
+}
+
+const historyResetConfirmation = "清空所有数据";
+
+function HistoryReset({ onCleared }: { onCleared(): void }) {
+  const [open, setOpen] = useState(false);
+  const [confirmation, setConfirmation] = useState("");
+  const [clearing, setClearing] = useState(false);
+  const [error, setError] = useState("");
+  const [cleared, setCleared] = useState(false);
+  const pending = useRef(false);
+
+  async function clear() {
+    if (pending.current || confirmation !== historyResetConfirmation) return;
+    pending.current = true;
+    setClearing(true);
+    setError("");
+    try {
+      await clearWorkstationHistory(confirmation);
+      setOpen(false);
+      setCleared(true);
+      onCleared();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "无法清空工作站历史数据。");
+    } finally {
+      pending.current = false;
+      setClearing(false);
+    }
+  }
+
+  return <div className="developer-history-reset">
+    <Dialog open={open} onOpenChange={next => {
+      if (pending.current) return;
+      if (next) {
+        setConfirmation("");
+        setError("");
+        setCleared(false);
+      }
+      setOpen(next);
+    }}>
+      <DialogTrigger asChild>
+        <DialogButton variant="ghost" className="w-full justify-start text-destructive">
+          <Trash2 aria-hidden="true" />{historyResetConfirmation}
+        </DialogButton>
+      </DialogTrigger>
+      <DialogContent showCloseButton={!clearing}>
+        <DialogHeader>
+          <DialogTitle>{historyResetConfirmation}</DialogTitle>
+          <DialogDescription>
+            将删除本工作站的全部轨迹作业、回放、分流记录、质检结果及照片，以及产线助手对话和其中的质检证据。此操作无法在应用内撤销。
+          </DialogDescription>
+        </DialogHeader>
+        <form className="grid gap-4" onSubmit={event => { event.preventDefault(); void clear(); }}>
+          <div className="grid gap-2">
+            <Label htmlFor="developer-history-confirm">输入「{historyResetConfirmation}」确认</Label>
+            <Input id="developer-history-confirm" autoComplete="off" value={confirmation} disabled={clearing}
+              onChange={event => setConfirmation(event.target.value)} />
+          </div>
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          <DialogFooter>
+            <DialogClose asChild><DialogButton type="button" variant="outline" disabled={clearing}>取消</DialogButton></DialogClose>
+            <DialogButton type="submit" variant="destructive" disabled={clearing || confirmation !== historyResetConfirmation}>
+              {clearing ? "正在清空…" : "确认清空"}
+            </DialogButton>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+    {cleared && <p role="status" className="px-3 text-sm">工作站历史数据已清空</p>}
   </div>;
 }
 

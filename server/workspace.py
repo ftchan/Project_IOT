@@ -130,11 +130,10 @@ def copy_model(digest, source, destination, *, verify_existing=False):
 
 
 class WorkspaceStore:
-    def __init__(self, path, models, *, shared_path=None, shared_models=SHARED_MODELS, trace_index=None):
+    def __init__(self, path, models, *, shared_path=None, shared_models=SHARED_MODELS):
         self.path = Path(path)
         self.models = Path(models)
         self.shared_path = Path(shared_path) if shared_path is not None else None
-        self.trace_index = Path(trace_index) if trace_index is not None else None
         self.shared_models = Path(shared_models)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.models.mkdir(parents=True, exist_ok=True)
@@ -180,14 +179,8 @@ class WorkspaceStore:
             return None
         snapshot = shared.revisions()
         release = encode({"revisions": snapshot, "workPlan": shared.workPlan}).encode()
-        if self.trace_index is not None:
-            try:
-                release += b"\0" + self.trace_index.read_bytes()
-            except FileNotFoundError:
-                pass
-            except OSError as error:
-                raise HTTPException(503, "无法读取轨迹作业发布索引。") from error
-        shared_digest = sha256(release).hexdigest()
+        scene_digest = sha256(release).hexdigest()
+        shared_digest = "scene:" + scene_digest
         with self.database(write=True) as db:
             row = db.execute("SELECT revisions,work_plan FROM workspace WHERE id=1").fetchone()
             base = db.execute("SELECT active_digest FROM workspace_shared_base WHERE id=1").fetchone()
@@ -196,6 +189,17 @@ class WorkspaceStore:
                 copy_model(digest, self.shared_models, self.models)
             if base_digest == shared_digest and not replace:
                 return None
+            if base_digest and not base_digest.startswith("scene:") and not replace:
+                # Upgrade the stored fingerprint without republishing an already applied scene.
+                legacy_digest = None
+                try:
+                    index = self.shared_path.with_name("trace-history") / "index.json"
+                    legacy_digest = sha256(release + b"\0" + index.read_bytes()).hexdigest()
+                except OSError:
+                    pass
+                if base_digest in (scene_digest, legacy_digest):
+                    db.execute("UPDATE workspace_shared_base SET active_digest=? WHERE id=1", (shared_digest,))
+                    return None
             local = json.loads(row["revisions"]) if row["revisions"] else None
             local_plan = json.loads(row["work_plan"]) if row["work_plan"] else None
             if local != snapshot or local_plan != shared.workPlan:

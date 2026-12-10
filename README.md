@@ -141,8 +141,9 @@ npm.cmd ci
 
 ## 场景工作区与旧数据迁移
 
-- 发布场景与工序绑定在 [shared/scene-workspace.json](shared/scene-workspace.json)，轨迹快照及质检证据在 [shared/trace-history/](shared/trace-history/)。发布机首次运行 `git config --local core.hooksPath .githooks`，之后提交时导出最新已发布数据。
-- 只发布数据时运行 `npm run commit -- -m "更新场景和轨迹作业"`。接收机拉取后启动新版后端并刷新页面。轨迹作业的已确认删除随下次发布同步，独立质检记录仍可查询。
+- 发布场景与工序绑定保存在 [shared/scene-workspace.json](shared/scene-workspace.json)。发布机首次运行 `git config --local core.hooksPath .githooks`，提交时导出场景和工序绑定。
+- 发布场景时运行 `npm run commit -- -m "更新场景"`。接收机拉取后启动新版后端并刷新页面。
+- 轨迹回放、作业列表和关联质检记录读取工作站本机数据库。每台独立工作站保留自己的历史，访问同一工作站的浏览器看到同一份记录。此前已导入本机数据库的归档仍可查询。
 - 停服备份 `var/workspace.sqlite3` 时一并保存 `var/workspace-models/`。旧 IndexedDB 用原浏览器和原网址（含端口）打开新版一次即可迁移。被替换的本机布局保存在 `workspace_imports`，被替换的同编号轨迹保存在 `trace_release_backups`。
 
 ## 环境变量与接口

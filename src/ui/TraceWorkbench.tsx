@@ -507,7 +507,7 @@ export function TraceWorkbench(props: Props) {
         <DialogContent showCloseButton={!deleting}>
           <DialogHeader>
             <DialogTitle>删除往期作业</DialogTitle>
-            <DialogDescription>删除「{pendingDelete}」的轨迹点云和回放记录。下次导出会把这条删除同步到 Git。</DialogDescription>
+            <DialogDescription>删除本机「{pendingDelete}」的轨迹点云和回放记录。</DialogDescription>
           </DialogHeader>
           {deleteError && <p role="alert">{deleteError}</p>}
           <DialogFooter>

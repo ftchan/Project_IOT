@@ -27,4 +27,4 @@
 ## 数据与发布
 
 - 停服备份 `var/workcell-mode.json`、`var/operations.sqlite3`、`var/vision.sqlite3`、`var/workspace.sqlite3` 与 `var/workspace-models/`。质检预设、PCB 基准图和自动交替进度均在视觉数据库，采集与语音凭据存本机。
-- 发布机使用 `.githooks` 导出场景、工序绑定和轨迹。只更新数据时运行 `npm run commit -- -m "更新场景和轨迹作业"`，接收机拉取后启动新版后端并刷新。[发布与迁移](README.md#场景工作区与旧数据迁移) · [测试命令](README.md#项目结构与测试)
+- 发布机使用 `.githooks` 导出场景和工序绑定。更新场景时运行 `npm run commit -- -m "更新场景"`，接收机拉取后启动新版后端并刷新。轨迹和质检历史保存在本机数据库。[发布与迁移](README.md#场景工作区与旧数据迁移) · [测试命令](README.md#项目结构与测试)

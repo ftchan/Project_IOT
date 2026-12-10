@@ -25,7 +25,6 @@ from .plc_collector import PlcCollectorManager, plc_router
 from .speech_api import router as speech_router
 from .speech_replies import router as reply_router
 from .speech_synthesis import router as synthesis_router
-from .trace_workspace import TRACE_INDEX, SharedTraceHistory
 from .vision_api import announce_simulated_capture, router as vision_router
 from .vision_comparison import router as vision_comparison_router
 from .vision_camera import router as camera_router
@@ -91,12 +90,11 @@ app.include_router(plc_router(workcell, plc_collector))
 app.include_router(operation_router(archive, workcell))
 app.include_router(assistant_router(archive, workcell))
 app.include_router(history_router(archive))
-app.include_router(cycle_history_router(archive, workcell, SharedTraceHistory()))
+app.include_router(cycle_history_router(archive, workcell))
 app.include_router(workspace_router(WorkspaceStore(
     os.environ.get("IOT_WORKSPACE_DB", ROOT / "var/workspace.sqlite3"),
     os.environ.get("IOT_WORKSPACE_MODELS", ROOT / "var/workspace-models"),
     shared_path=SHARED_SCENE,
-    trace_index=TRACE_INDEX,
 )))
 
 

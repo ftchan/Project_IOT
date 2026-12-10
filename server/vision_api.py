@@ -117,6 +117,10 @@ def initialize(path: Path, *, seed_presets=False):
                 image BLOB NOT NULL,
                 capture_context TEXT
             );
+            CREATE TABLE IF NOT EXISTS history_reset (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                cleared_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS inspection_preset_settings (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 enabled INTEGER NOT NULL
@@ -259,13 +263,20 @@ def insert_session(connection, source: Source, workpiece, config):
     return identifier
 
 
+def capture_precedes_history_reset(connection, recorded):
+    return connection.execute("SELECT 1 FROM history_reset WHERE id = 1 AND cleared_at > ?", (recorded,)).fetchone() is not None
+
+
 def put_capture(connection, identifier, sequence, result: Evaluation, recorded=None, *, original=None):
+    recorded = recorded or utc_now()
+    if capture_precedes_history_reset(connection, recorded):
+        raise HTTPException(409, "质检历史已清空，请重新采图。")
     connection.execute("""
         INSERT INTO captures (session_id, sequence, recorded, result, image, overlay)
         VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(session_id, sequence) DO UPDATE SET
             recorded=excluded.recorded, result=excluded.result, image=excluded.image, overlay=excluded.overlay
-    """, (identifier, sequence, recorded or utc_now(), json.dumps(result.result, ensure_ascii=False), result.image, result.overlay))
+    """, (identifier, sequence, recorded, json.dumps(result.result, ensure_ascii=False), result.image, result.overlay))
     if original is not None:
         connection.execute("INSERT INTO capture_originals VALUES (?, ?, ?)", (identifier, sequence, original))
     connection.execute("UPDATE sessions SET revision = revision + 1 WHERE id = ?", (identifier,))
@@ -342,14 +353,15 @@ def read_session(identifier: str):
         return describe(connection, get_session(connection, identifier))
 
 
-def save_photo_inspection(data: bytes, source: Literal["samples", "files"], workpiece: str, *, apply_lens=False):
+def save_photo_inspection(data: bytes, source: Literal["samples", "files"], workpiece: str, *, apply_lens=False, recorded=None):
+    recorded = recorded or utc_now()
     config = recipe()
     lens = workstation_lens(required=True) if source == "files" and apply_lens else None
     custom = current_capacitor_reference() if source == "files" else None
     evaluation = analyze(data, config, lens, capacitor_reference=custom)
     with database() as connection:
         identifier = insert_session(connection, source, workpiece, evaluation.matched_recipe or config)
-        put_capture(connection, identifier, 2, evaluation)
+        put_capture(connection, identifier, 2, evaluation, recorded)
         return describe(connection, get_session(connection, identifier))
 
 
@@ -665,12 +677,13 @@ def capture_preset(connection, verdict, *, scope, advance=True, **judgment):
 @router.post("/photo-inspection", status_code=201)
 async def inspect_photo(request: Request, source: Literal["samples", "files"] = "files",
                         workpiece: str = Query(default="", max_length=80), applyLens: bool = False):
+    recorded = utc_now()
     if source == "samples":
         image = await run_in_threadpool(SAMPLES[2].read_bytes)
         workpiece = "U6 测试样本"
     else:
         image = await read_upload(request)
-    return await run_in_threadpool(save_photo_inspection, image, source, workpiece, apply_lens=applyLens)
+    return await run_in_threadpool(save_photo_inspection, image, source, workpiece, apply_lens=applyLens, recorded=recorded)
 
 
 def previous_capture(connection, request_id, binding, digest, *, trigger=False):
@@ -936,6 +949,8 @@ def save_manual_inspection_photo(request, trigger, recorded, data, binding=None)
             raise HTTPException(422, str(exc)) from exc
     with database() as connection:
         connection.execute("BEGIN IMMEDIATE")
+        if capture_precedes_history_reset(connection, recorded):
+            raise HTTPException(409, "质检历史已清空，请重新采图。")
         context = manual_capture_context(request, trigger, binding)
         status = manual_inspection_status(connection, trigger)
         if status["decided"]:
@@ -980,6 +995,7 @@ def manual_inspection_image(request: Request, trigger_id: UUID):
 @router.post("/manual-inspections/{trigger_id}/verdict")
 def decide_manual_inspection(request: Request, background: BackgroundTasks, trigger_id: UUID, body: ManualVerdict):
     require_local(request)
+    recorded = utc_now()
     trigger = str(trigger_id)
     binding = "trigger:" + trigger
     inspection = None
@@ -1040,7 +1056,7 @@ def decide_manual_inspection(request: Request, background: BackgroundTasks, trig
                 evaluation = Evaluation(result, photo["image"], inspection.overlay, inspection.matched_recipe)
             original = (photo["image"] or None) if photo and evaluation.result.get("evidenceSource") == "preset" else None
             digest = hashlib.sha256(photo["image"]).hexdigest() if panel_context else ""
-            saved = archive_camera_capture(connection, context, trigger, binding, digest, photo["recorded"] if photo else utc_now(),
+            saved = archive_camera_capture(connection, context, trigger, binding, digest, photo["recorded"] if photo else recorded,
                                            evaluation, recipe(), original=original)
             connection.execute("DELETE FROM manual_inspection_photo WHERE trigger_id = ?", (trigger,))
     publish_camera_result(request, background, context, saved)
@@ -1094,6 +1110,8 @@ def announce_simulated_capture(cell, job, data=None):
     recorded = utc_stamp(job["capturedMs"])
     with database() as connection:
         connection.execute("BEGIN IMMEDIATE")
+        if capture_precedes_history_reset(connection, recorded):
+            return
         evaluation = capture_preset(connection, verdict, scope="simulation", reason="按仿真蓝图的质检结果选用预设照片。")
         if evaluation:
             identifier, capture = archive_simulation_photo(connection, job["board"], evaluation, recorded, original=data)
@@ -1107,6 +1125,9 @@ def announce_simulated_capture(cell, job, data=None):
             pass
         if evaluation:
             with database() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                if capture_precedes_history_reset(connection, recorded):
+                    return
                 identifier, capture = archive_simulation_photo(connection, job["board"], evaluation, recorded)
     if evaluation is None:
         identifier = str(uuid4())

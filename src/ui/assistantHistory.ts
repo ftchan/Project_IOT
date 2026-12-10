@@ -57,6 +57,7 @@ const turnsByConversation = new Map<string, AssistantTurn[]>();
 const deletedConversations = new Set<string>();
 let restoring: Promise<void> | undefined;
 let conversationRequestSeq = 0;
+let historyResetVersion = 0;
 
 let history: AssistantHistoryState = {
   conversations: [],
@@ -178,16 +179,30 @@ async function fetchConversationTurns(conversationId: string): Promise<Assistant
 }
 
 export async function refreshAssistantConversations() {
+  const version = historyResetVersion;
   updateHistory({ loadingConversations: true });
   try {
     const conversations = await fetchConversationList();
-    updateHistory({ conversations, loadingConversations: false, loadError: "" });
+    if (version === historyResetVersion) updateHistory({ conversations, loadingConversations: false, loadError: "" });
   } catch (error) {
+    if (version !== historyResetVersion) return;
     updateHistory({
       loadingConversations: false,
       loadError: error instanceof Error ? error.message : "无法读取产线助手对话列表。",
     });
   }
+}
+
+export function resetAssistantHistory() {
+  historyResetVersion++;
+  conversationRequestSeq++;
+  for (const { id } of history.conversations) deletedConversations.add(id);
+  for (const id of turnsByConversation.keys()) deletedConversations.add(id);
+  if (history.activeConversationId) deletedConversations.add(history.activeConversationId);
+  turnsByConversation.clear();
+  pendingWrites.clear();
+  updateHistory({ conversations: [], activeConversationId: null, turns: [], loadingConversations: false,
+    loadingTurns: false, loadError: "", saveError: "" });
 }
 
 export function restoreAssistantHistory() {
