@@ -22,6 +22,7 @@ import { controlBlueprintRun, pulseBlueprintStart, saveRemoteBlueprint } from ".
 import {
   clamp,
   DURATION,
+  formatDuration,
   LINE_API,
   PLC_START_SIGNAL,
   STEPS,
@@ -100,8 +101,6 @@ interface Props {
   onReplay(cycleId: string): void;
   onOpenBlueprint(): void;
 }
-
-const seconds = (value: number) => value.toFixed(1) + " s";
 
 function SectionHead({
   id,
@@ -942,16 +941,7 @@ function ProductPanel({
           </div>
           <div className="production-summary-time">
             <span className="production-summary-label">作业时长</span>
-            <strong className="production-time">
-              {elapsedDisplay !== null ? (
-                <>
-                  {elapsedDisplay.toFixed(1)}
-                  <small> s</small>
-                </>
-              ) : (
-                "—"
-              )}
-            </strong>
+            <strong className="production-time">{formatDuration(elapsedDisplay)}</strong>
           </div>
         </div>
         <div className="production-device-bar" aria-label="现场控制器联机状态">
@@ -1116,7 +1106,7 @@ function ProductPanel({
                       <td>
                         <span className="production-stage-duration">
                           {frame?.source === "simulation" && (current || complete)
-                            ? seconds(elapsed)
+                            ? formatDuration(elapsed)
                             : current
                               ? "执行中"
                               : !frame && activeBlueprint && complete

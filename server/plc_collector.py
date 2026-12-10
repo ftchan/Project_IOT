@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, SecretStr, StrictBool, field_validator
 
 from .local_access import require_local
-from .operation import PROCESS, PlcObservation, sample_timeout, vision_signals
+from .operation import PROCESS, PlcObservation, gantry_drop_coordinates, sample_timeout, vision_signals
 from .plc_web import HMI_SPEED_ADDRESSES, WebPlcClient, WebPlcCredentials, WebPlcError
 from .workcell_io import POINTS
 from .workcell_stages import infer_stage
@@ -60,7 +60,8 @@ _AXIS_REAL_REGISTERS = {
     for axis in (_GANTRY_FEEDBACK["y"], _GANTRY_FEEDBACK["z"])
     for field in ("position", "speed")
 }
-_REAL_REGISTERS = _AXIS_REAL_REGISTERS | {tag["address"] for tag in _HMI_TAGS if tag["kind"] == "real"}
+_FAST_REAL_REGISTERS = _AXIS_REAL_REGISTERS | set(gantry_drop_coordinates)
+_REAL_REGISTERS = _FAST_REAL_REGISTERS | {tag["address"] for tag in _HMI_TAGS if tag["kind"] == "real"}
 
 
 def _merge_ranges(spans):
@@ -433,9 +434,9 @@ _WEB_V_BIT_BLOCKS = tuple(block
                           for start, end in _merge_ranges((byte, byte + 1) for byte in _V_BIT_BYTES)
                           for block in _web_read_blocks("V", start, end - start))
 _WEB_FAST_ADDRESSES = tuple(address for blocks in (*_WEB_IO_BLOCKS, _WEB_V_BIT_BLOCKS)
-                            for address, _, _ in blocks) + tuple(sorted(_AXIS_REAL_REGISTERS))
+                            for address, _, _ in blocks) + tuple(sorted(_FAST_REAL_REGISTERS))
 _WEB_SLOW_ADDRESSES = tuple(address for address, (area, _, _) in _REGISTERS.items()
-                            if area == "V" and address not in _AXIS_REAL_REGISTERS)
+                            if area == "V" and address not in _FAST_REAL_REGISTERS)
 _WEB_REGISTER_REFRESH = 3.0
 _VISION_RESULT_DELAY = 1.0
 _VISION_PENDING = {"queued", "waiting-done"}
@@ -470,7 +471,7 @@ class WebPlcSampler:
         for address, (area, start, width) in _REGISTERS.items():
             if area == "M":
                 registers[address] = int.from_bytes(m_raw[start : start + width], "big")
-            elif address in _AXIS_REAL_REGISTERS:
+            elif address in _FAST_REAL_REGISTERS:
                 value = _decode_real(values[address].to_bytes(width, "big"))
                 if value is not None:
                     registers[address] = value

@@ -214,6 +214,7 @@ export interface IoPointStatus {
 export interface WorkpieceEnd {
   cycleId: string;
   status: "ok" | "ng" | "stopped" | "completed";
+  source?: "manual-reject";
   elapsed: number;
   observedAtMs: number;
 }
@@ -362,11 +363,31 @@ export function smooth(t: number) {
   return x * x * (3 - 2 * x);
 }
 
+function durationParts(seconds: number, fractionDigits: number) {
+  const scale = 10 ** fractionDigits;
+  const total = Math.round(Math.max(0, seconds) * scale);
+  return {
+    hours: Math.floor(total / (3600 * scale)),
+    minutes: Math.floor(total / (60 * scale)) % 60,
+    remainder: (total % (60 * scale)) / scale,
+  };
+}
+
+export function formatDuration(seconds: number | null, fractionDigits = 1) {
+  if (seconds === null || !Number.isFinite(seconds)) return "—";
+  const { hours, minutes, remainder } = durationParts(seconds, fractionDigits);
+  const parts = [];
+  if (hours) parts.push(`${hours} 小时`);
+  if (hours || minutes) parts.push(`${minutes} 分`);
+  parts.push(`${remainder} 秒`);
+  return parts.join(" ");
+}
+
 export function fmtTime(seconds: number, decimal = true) {
-  const tenths = Math.round(Math.max(0, seconds) * 10);
-  const minute = Math.floor(tenths / 600).toString().padStart(2, "0");
-  const second = Math.floor((tenths % 600) / 10).toString().padStart(2, "0");
-  return minute + ":" + second + (decimal ? "." + (tenths % 10) : "");
+  const { hours, minutes, remainder } = durationParts(seconds, 1);
+  const minute = String(minutes).padStart(2, "0");
+  const second = decimal ? remainder.toFixed(1).padStart(4, "0") : String(Math.floor(remainder)).padStart(2, "0");
+  return (hours ? String(hours).padStart(2, "0") + ":" : "") + `${minute}:${second}`;
 }
 
 export function interpolate(first: Frame, next: Frame, t: number): Frame {

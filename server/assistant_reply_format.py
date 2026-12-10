@@ -6,7 +6,7 @@ import re
 
 FORMAT_INSTRUCTION = (
     "所有回复字段使用中文单位，例如毫米、毫米每秒、度和像素。"
-    "时长统一写成整分整秒，不足一分钟时只写秒，舍去不足一秒的部分。"
+    "时长用小时、分、秒表达，例如 1 小时 2 分 3 秒。不足一小时省略小时，不足一分钟只写秒，舍去不足一秒的部分。"
     "时刻使用二十四小时制和中文点、分、秒，例如八点三十分。按记录的当地时刻表达，省略时区名称、时区偏移和钟表数字之间的冒号。"
     "质检播报说观察结果和复核建议。"
 )
@@ -90,12 +90,17 @@ SOURCE_PREFIXES = {term[:length] for term in (*REPORT_SOURCE_WORDING, *REPORT_SO
 REPORT_SOURCE_TAIL = re.compile(rf"(?:{alternatives(SOURCE_PREFIXES)})\Z")
 
 
-def format_duration(seconds, *, show_minutes=False):
-    minutes, remainder = divmod(abs(seconds), 60)
+def format_duration(seconds):
+    hours, remainder_ms = divmod(round(abs(seconds) * 1000), 3_600_000)
+    minutes, remainder_ms = divmod(remainder_ms, 60_000)
+    parts = []
+    if hours:
+        parts.append(f"{hours} 小时")
+    if hours or minutes:
+        parts.append(f"{minutes} 分")
+    parts.append(f"{remainder_ms / 1000:g} 秒")
     sign = "-" if seconds < 0 else ""
-    if minutes or show_minutes:
-        return f"{sign}{minutes} 分 {remainder} 秒"
-    return f"{sign}{remainder} 秒"
+    return sign + " ".join(parts)
 
 
 def format_clock(match):
@@ -104,7 +109,7 @@ def format_clock(match):
         context = match.string[max(0, match.start() - 20):match.start()]
         if hour >= 24 or DURATION_CONTEXT.search(context):
             elapsed = hour * 3600 + minute * 60 + second if match["seconds"] else hour * 60 + minute
-            return format_duration(elapsed, show_minutes=True)
+            return format_duration(elapsed)
         date = ""
     else:
         year, month, day = map(int, re.findall(r"\d+", match["date"]))

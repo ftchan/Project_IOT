@@ -20,7 +20,7 @@ from server.operation import Workcell
 
 
 @contextmanager
-def mock_abb_rws(group=None):
+def mock_abb_rws(group=None, *, gripper=None, dispense=None, mode="AUTO"):
     rapid_source = "\n".join([
         "MODULE MainModule",
         "  PROC main()",
@@ -47,7 +47,7 @@ def mock_abb_rws(group=None):
             elif path.endswith("/execution"):
                 body = xml_state("rap-execution", ctrlexecstate="running")
             elif path.endswith("/opmode"):
-                body = xml_state("pnl-opmode", opmode="AUTO")
+                body = xml_state("pnl-opmode", opmode=mode)
             elif path.endswith("/ctrlstate"):
                 body = xml_state("pnl-ctrlstate", ctrlstate="motoron")
             elif path.endswith("/speedratio"):
@@ -60,8 +60,11 @@ def mock_abb_rws(group=None):
                         "_state": [
                             *([{"_type": "ios-signal-li", "_title": "Local/DSQC/go_shuchu",
                                 "name": "go_shuchu", "type": "GO", "lvalue": str(group[0])}] if group else []),
+                            *([{"_type": "ios-signal-li", "_title": "Local/DSQC/do_jiazhua",
+                                "name": "do_jiazhua", "type": "DO", "lvalue": str(gripper[0])}] if gripper else []),
                             {"_type": "ios-signal", "name": "DI10_6", "type": "DI", "lvalue": "1", "category": "PLC"},
-                            {"_type": "ios-signal", "name": "DO10_3", "type": "DO", "lvalue": "0", "category": "Dispense"},
+                            {"_type": "ios-signal", "_title": "Local/DSQC/DO10_3", "name": "DO10_3", "type": "DO",
+                             "lvalue": str(dispense[0]) if dispense else "0", "category": "Dispense"},
                             {"_type": "ios-signal", "name": "di_CustomBtn", "type": "DI", "lvalue": "1", "category": "Panel"},
                             {"_type": "ios-signal", "name": "ai_Temp", "type": "AI", "lvalue": "24.5"},
                         ]
@@ -69,6 +72,10 @@ def mock_abb_rws(group=None):
                 }).encode()
             elif path.endswith("/signals/Local/DSQC/go_shuchu") and group:
                 body = xml_state("ios-signal", title="Local/DSQC/go_shuchu", name="go_shuchu", type="GO", lvalue=group[0])
+            elif path.endswith("/signals/Local/DSQC/do_jiazhua") and gripper and gripper[0] is not None:
+                body = xml_state("ios-signal", title="Local/DSQC/do_jiazhua", name="do_jiazhua", type="DO", lvalue=gripper[0])
+            elif path.endswith("/signals/Local/DSQC/DO10_3") and dispense:
+                body = xml_state("ios-signal", title="Local/DSQC/DO10_3", name="DO10_3", type="DO", lvalue=dispense[0])
             elif path.endswith("/program/modules/MainModule") and "resource=module-text" in parts.query:
                 body = rapid_source.encode("utf-8")
             else:
@@ -95,6 +102,26 @@ def mock_abb_rws(group=None):
 
 
 class AbbLiveIntegrationTests(unittest.TestCase):
+    def test_manual_gripper_and_dispense_reads_are_fresh_with_cached_signal_list(self):
+        gripper = [0]
+        dispense = [0]
+        with mock_abb_rws(gripper=gripper, dispense=dispense, mode="MANR") as url:
+            client = build_rws_client(url)
+            cache = RwsPollingCache()
+            closed = poll_abb_once(client, url, task="", cache=cache)
+            self.assertTrue(closed.gripperFresh)
+            self.assertEqual(closed.io["DO10_4"], 0)
+            gripper[0] = 1
+            dispense[0] = 1
+            opened = poll_abb_once(client, url, task="", cache=cache)
+            self.assertTrue(opened.gripperFresh)
+            self.assertEqual(opened.io["DO10_4"], 1)
+            self.assertTrue(opened.dispenseFresh)
+            self.assertEqual(opened.io["DO10_3"], 1)
+            self.assertIsNone(opened.goShuchu)
+            gripper[0] = None
+            self.assertFalse(poll_abb_once(client, url, task="", cache=cache).gripperFresh)
+
     def test_group_output_uses_fresh_values_without_truncating_to_a_bit(self):
         group = [0]
         with mock_abb_rws(group) as url:

@@ -195,12 +195,6 @@
   line-height: 1.18;
   white-space: nowrap;
 }
-.production-time small {
-  font-size: 0.74em;
-  font-weight: 600;
-  color: var(--ef-ink-2);
-}
-
 /* Inline read-only controller status footer inside Hero */
 .production-device-bar {
   display: grid;

@@ -17,6 +17,7 @@ from .operation_analysis import select_trajectory_points, trajectory_summary
 from .operation_archive import utc_stamp
 from .speech_replies import request_completion
 from .speech_reply_config import read_config, store_lock
+from .vision import image_from_bytes, jpeg
 
 
 _checks = {
@@ -164,6 +165,9 @@ def _suggestions(capture, trace, image=None):
         ai = ai.model_copy(update={"model": "deepseek-flash"})
         evidence["operatorVerdict"] = capture["operatorVerdict"]
         fields.append("qualityFinding")
+        compressed = jpeg(image_from_bytes(image))
+        if len(compressed) < len(image):
+            image = compressed
         media_type = "image/png" if image.startswith(b"\x89PNG") else "image/jpeg"
         content = [
             {"type": "text", "text": json.dumps(evidence, ensure_ascii=False)},

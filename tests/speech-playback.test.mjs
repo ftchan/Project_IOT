@@ -397,6 +397,9 @@ test("the monitor speaks the current stage and discards backlogged operation spe
     autoFinish = true;
     await render({ key: "new-page", workcell: { ...workcell, robotWorkState: 0, liveStage: "cure" } });
     assert.equal(spoken.at(-1), "U V  光固化与输送。");
+    await render({ key: "new-page", workcell: { ...workcell, liveMode: "manual", robotWorkState: null, liveStage: "gantry" },
+      operationAnnouncements: [...old, stage("manual-gantry", "龙门正在取料。", time + 11)] });
+    assert.equal(spoken.at(-1), "龙门正在取料。");
   } finally {
     await act(async () => root.unmount());
   }

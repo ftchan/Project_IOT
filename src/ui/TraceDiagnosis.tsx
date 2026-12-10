@@ -1,5 +1,5 @@
 import { axisLoads, rapidPosition } from "../sim/rapid";
-import { STEPS, type Cycle, type Frame } from "../sim/types";
+import { formatDuration, STEPS, type Cycle, type Frame } from "../sim/types";
 import { RESULT_TEXT } from "./common";
 
 function loadSummary(frame: Frame) {
@@ -50,7 +50,7 @@ function diagnose(question: string, frame: Frame, samples: readonly Frame[], cyc
     return `工序内有 ${samples.length} 帧。末帧 TCP 的 X / Y / Z 为 ${position} mm。`;
   }
   if (/工序|时间|耗时|进度|当前|状态|概况/.test(question)) {
-    return `工件 ${frame.cycleId} · ${STEPS[frame.stageIndex]?.label ?? frame.stage}。作业已进行 ${frame.elapsed.toFixed(1)} s，${loadSummary(frame)}`;
+    return `工件 ${frame.cycleId} · ${STEPS[frame.stageIndex]?.label ?? frame.stage}。作业已进行 ${formatDuration(frame.elapsed)}，${loadSummary(frame)}`;
   }
   return "可以查询所选工序的轴角度和负载、RAPID 行号、TCP 轨迹或红胶复检，例如「J2 负载是多少？」。";
 }

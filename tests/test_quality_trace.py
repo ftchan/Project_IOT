@@ -26,7 +26,7 @@ from server.operation_queries import StageEdge
 from server.plc_collector import PlcCollectorManager, WebPlcSampler
 from server.quality_announcement import inspection_trace
 from server.speech_reply_config import AISettings, Configuration
-from server.vision import COATED_CAPACITOR_REFERENCE, MAX_EDGE, SAMPLES, image_from_bytes, locate, recipe, resized
+from server.vision import COATED_CAPACITOR_REFERENCE, MAX_EDGE, SAMPLES, image_from_bytes, jpeg, locate, recipe, resized
 from server.vision_api import (
     ManualVerdict, PresetOrder, PresetSettings, analyze, announce_simulated_capture, append_preset_photo, camera_capture,
     database, decide_manual_inspection, delete_preset_photo, evidence, list_sessions, manual_inspection_image, order_preset_photos,
@@ -277,7 +277,12 @@ class QualityTraceTests(unittest.TestCase):
                     settings, _, content = completion.call_args.args
                     self.assertEqual(settings.model, "deepseek-flash")
                     self.assertEqual(json.loads(content[0]["text"])["operatorVerdict"], verdict)
-                    self.assertEqual(b64decode(content[1]["image_url"]["url"].split(",", 1)[1]), presets[verdict])
+                    media, encoded = content[1]["image_url"]["url"].split(",", 1)
+                    uploaded = b64decode(encoded)
+                    self.assertEqual(media, "data:image/jpeg;base64")
+                    self.assertEqual(uploaded, jpeg(image_from_bytes(presets[verdict])))
+                    self.assertLess(len(uploaded), len(presets[verdict]))
+                    self.assertEqual(max(image_from_bytes(uploaded).shape[:2]), 1440)
                     event = self.cell.snapshot()["qualityAnnouncements"][-1]
                     self.assertEqual(event["analysisSource"], "deepseek")
                     self.assertIn("图像可见胶路边缘", event["text"])

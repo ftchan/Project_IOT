@@ -64,7 +64,7 @@ class SpeechReplyTests(unittest.TestCase):
                     response = replies.answer_rule(UUID(rule["id"]), body, stream=True, audio=False)
                     events = asyncio.run(collect(response))
                     generate.assert_not_called()
-                expected_text = "实测用时 299 分 38 秒，胶宽 0.35 毫米"
+                expected_text = "实测用时 4 小时 59 分 38 秒，胶宽 0.35 毫米"
                 self.assertEqual("".join(event["text"] for event in events[:-1]), expected_text)
                 self.assertEqual(events[-1], {"type": "complete", "result": {
                     "text": expected_text, "voice": "58",

@@ -275,13 +275,15 @@ class PlcCollectorTests(unittest.TestCase):
                 self.assertEqual(first.registers["VD4216"], 25)
                 self.assertEqual(first.registers["VD602"], 12.5)
 
-                values.update(VD702=0, VD4216=30)
+                values.update(VD702=0, VD4216=30, VD908=int.from_bytes(struct.pack(">f", 145.0), "big"),
+                              VD924=int.from_bytes(struct.pack(">f", 190.0), "big"))
                 clock.return_value = 100.5
                 second, _ = sampler.poll()
                 self.assertEqual(second.registers["VD702"], 0)
                 self.assertEqual(second.registers["VD4216"], 25)
+                self.assertEqual((second.registers["VD908"], second.registers["VD924"]), (145.0, 190.0))
                 self.assertEqual(requests, [("login", 0), ("get_permission", 0), ("read", 32),
-                                            ("read", 32), ("read", 23), ("read", 30)])
+                                            ("read", 32), ("read", 23), ("read", 32)])
 
                 clock.return_value = 104.0
                 third, _ = sampler.poll()

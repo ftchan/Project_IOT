@@ -199,12 +199,12 @@ class RehearsalTests(unittest.TestCase):
              patch("server.operation_assistant.structured_answer", side_effect=HTTPException(504, "超时")) as remote:
             question = OperationQuestion(question="请查询工件 B21 的点胶耗时")
             local = ask(question, localOnly=True)
-            self.assertIn("3.5 s", local["answer"]["text"])
+            self.assertIn("3.5 秒", local["answer"]["text"])
             missing = ask(OperationQuestion(question="工件 987654 的点胶耗时"))
             self.assertEqual(missing["answer"]["title"], "最近一期作业数据")
             self.assertIn("原查询范围内没有符合条件的记录", missing["answer"]["text"])
             self.assertIn("B21", missing["answer"]["text"])
-            self.assertIn("3.5 s", missing["answer"]["text"])
+            self.assertIn("3.5 秒", missing["answer"]["text"])
             ordinal = ask(OperationQuestion(question="第一轮工件的点胶耗时", contextCycleId="B21"))
             self.assertIn("实际工件编号", ordinal["answer"]["text"])
             remote.assert_not_called()
@@ -224,7 +224,7 @@ class RehearsalTests(unittest.TestCase):
 
     def test_streaming_assistant_finishes_with_local_evidence_on_timeout(self):
         self.edge("start", 2)
-        self.edge("end", 4)
+        self.edge("end", 3665.125)
         ask = assistant_router(self.archive, self.cell).routes[0].endpoint
         config = Configuration(ai=AISettings(apiUrl="http://localhost:1", model="qa"))
         with patch("server.operation_assistant.read_config", return_value=config), \
@@ -237,4 +237,5 @@ class RehearsalTests(unittest.TestCase):
             events = asyncio.run(collect())
         self.assertEqual(events[-1]["type"], "complete")
         self.assertTrue(events[-1]["result"]["local"])
-        self.assertIn("耗时 2 s", events[-1]["result"]["answer"]["text"])
+        self.assertIn("累计时长 1 小时 1 分 5.125 秒", events[-1]["result"]["answer"]["text"])
+        self.assertIn("耗时 1 小时 1 分 3.125 秒", events[-1]["result"]["answer"]["text"])

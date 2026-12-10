@@ -237,6 +237,106 @@ test("each live PCB waits at the infeed sensor before the robot and UV handoffs"
   gantry.dispose();
 });
 
+function liveGantry(t, mode) {
+  const parent = new Object3D();
+  const board = new Object3D();
+  const slide = new Object3D();
+  slide.name = "gantry";
+  const grip = new Object3D();
+  grip.name = "grip";
+  slide.add(grip);
+  parent.add(board, slide);
+  const gantry = new Gantry(slide, { grip: grip.name });
+  t.after(() => gantry.dispose());
+  const pickup = new Vector3(.3, .1, 0), uvDwell = new Vector3(.5, .1, 0), uvExit = new Vector3(-.8, .1, 0);
+  const finished = new Vector3(.9, .1, 0);
+  const pcb = { group: board, instance: { rotation: [0, 0, 0, 1], scale: [1, 1, 1], visible: true } };
+  const workcell = { liveMode: mode, liveStage: "infeed", liveCycleId: "live-cycle" };
+  const placements = [];
+  const runtime = Object.assign(Object.create(Runtime.prototype), {
+    handlers: { readWorkcell: () => workcell }, monitorWorkcell: workcell,
+    device: kind => kind === "pcb" ? pcb : kind === "gantry" ? { action: gantry, instance: {} } : undefined,
+    ioActions: new Map(), ioTickAt: 0, hudPosition: new Vector3(), manualBoardNumber: 0,
+    workpieceMotion: { pickup, uvDwell, uvExit },
+    finishedBox: { place(key) { placements.push(key); return { position: finished, rotation: new Quaternion() }; } },
+    invalidate() {}, editorPoseChanged() {},
+  });
+  board.position.copy(pickup);
+  const abb = { goShuchu: mode === "manual" ? 0 : 5, io: { DO10_4: 1 } };
+  const plc = { "I0.0": 1, "I1.7": 0, "I3.6": 0, "Q1.7": 0 };
+  let time = 0;
+  function sample(changes, active = mode === "auto") {
+    Object.assign(plc, changes);
+    runtime.applyMonitorIo(time += 50, null, abb, false, active, [], plc);
+    return runtime.livePart?.carrier;
+  }
+  return { sample, workcell, abb, board, grip, pickup, uvDwell, uvExit, finished, placements };
+}
+
+test("manual gantry can pick a board placed directly at the UV sensor without an ABB job", t => {
+  const { sample, board, grip, pickup, uvExit, finished, placements } = liveGantry(t, "manual");
+  assert.equal(sample({ "I1.7": 1, "Q1.7": 1 }), undefined);
+  assert.ok(board.position.equals(pickup));
+  sample({ "Q1.7": 0 });
+  assert.equal(sample({ "Q1.7": 1 }), "gantry");
+
+  grip.position.set(.75, .23, .1);
+  assert.equal(sample({}), "gantry");
+  assert.ok(board.position.equals(grip.position));
+  assert.equal(sample({ "Q1.7": 0 }), "finished");
+  assert.ok(board.position.equals(finished));
+  assert.equal(placements.length, 1);
+
+  grip.position.copy(uvExit);
+  assert.equal(sample({ "Q1.7": 1 }), "finished", "A held photoeye cannot create a second board");
+  sample({ "I1.7": 0 });
+  assert.equal(sample({ "I1.7": 1 }), "gantry");
+  assert.equal(sample({ "Q1.7": 0 }), "finished");
+  assert.equal(new Set(placements).size, 2);
+});
+
+test("automatic UV and gantry movement can finish after ABB reports OK", t => {
+  const { sample, workcell, abb, board, grip, uvDwell, uvExit, finished, placements } = liveGantry(t, "auto");
+  sample({});
+  abb.goShuchu = 1;
+  workcell.liveEnd = { cycleId: workcell.liveCycleId, status: "ok" };
+  workcell.liveCycleId = null;
+  assert.equal(sample({ "I3.6": 1 }, false), "uv");
+  assert.ok(board.position.equals(uvDwell));
+  assert.equal(placements.length, 0);
+
+  grip.position.copy(uvExit);
+  assert.equal(sample({ "I3.6": 0, "I1.7": 1 }, false), "uv");
+  assert.ok(board.position.equals(uvExit));
+  assert.equal(sample({ "Q1.7": 1 }, false), "gantry");
+  grip.position.set(.78, .25, .1);
+  assert.equal(sample({ "Q1.7": undefined }, false), "gantry");
+  assert.ok(board.position.equals(grip.position));
+  assert.equal(placements.length, 0);
+
+  assert.equal(sample({ "Q1.7": 0 }, false), "finished");
+  assert.ok(board.position.equals(finished));
+  sample({}, false);
+  assert.deepEqual(placements, ["live:live-cycle"]);
+});
+
+test("manual gantry release renders when the backend completes the job in the same sample", t => {
+  const { sample, workcell, board, grip, uvExit, finished, placements } = liveGantry(t, "manual");
+  grip.position.copy(uvExit);
+  sample({ "I1.7": 1 });
+  assert.equal(sample({ "Q1.7": 1 }, true), "gantry");
+  grip.position.set(.78, .25, .1);
+  sample({ "I1.7": 0 }, true);
+  assert.ok(board.position.equals(grip.position));
+
+  workcell.liveEnd = { cycleId: workcell.liveCycleId, status: "completed" };
+  workcell.liveCycleId = null;
+  assert.equal(sample({ "Q1.7": 0 }), "finished");
+  assert.ok(board.position.equals(finished));
+  sample({});
+  assert.deepEqual(placements, ["live:live-cycle"]);
+});
+
 test("manual clamp follows the ABB signal and the next board follows the photoeye with fixed group output", () => {
   for (const [goShuchu, productionActive] of [[0, false], [6, true]]) {
     const parent = new Object3D();
@@ -254,7 +354,7 @@ test("manual clamp follows the ABB signal and the next board follows the photoey
       handlers: { readWorkcell: () => ({ liveCycleId: "manual-cycle" }) },
       monitorWorkcell: { liveMode: "manual" },
       device: kind => kind === "robot" ? { action: robot } : kind === "pcb" ? pcb : undefined,
-      workpieceMotion: { pickup, uvDwell }, ioActions: new Map(), ioTickAt: 0,
+      workpieceMotion: { pickup, uvDwell }, ioActions: new Map(), ioTickAt: 0, manualBoardNumber: 0,
       position: new Vector3(), boardDirection: new Vector3(),
       boardRotation: new Quaternion(), parentRotation: new Quaternion(),
       invalidate() {}, editorPoseChanged() {},

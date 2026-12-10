@@ -32,10 +32,13 @@ from .operation import (
     AbbProgramSource,
     AbbSignal,
     PROCESS,
+    manual_robot_modes,
+    robot_io_aliases,
     robot_io_from_signals,
 )
-from .workcell_io import ROBOT_STATE_SIGNAL, robot_state_from_signals
+from .workcell_io import ROBOT_GRIPPER, ROBOT_STATE_SIGNAL, robot_state_from_signals
 
+manual_live_outputs = (ROBOT_GRIPPER["address"], "DO10_3")
 ROOT = Path(__file__).resolve().parents[1]
 LINE = PROCESS["line"]
 DEFAULT_ABB_URL = "http://192.168.125.1"
@@ -168,6 +171,25 @@ def rws_optional_state(client, url: str, kind: str, title: str | None = None, ti
         return None
 
 
+def output_address(name):
+    return robot_io_aliases.get(name.lower(), name.upper())
+
+
+def rws_signal_path(row):
+    title = row.get("_title", "").split("/")
+    if len(title) == 3 and all(title):
+        return "/".join(quote(part, safe="") for part in title)
+    return None
+
+
+def output_level(raw):
+    try:
+        level = float(raw)
+    except ValueError:
+        return {"true": 1, "high": 1, "on": 1, "false": 0, "low": 0, "off": 0}.get(raw.lower())
+    return int(level) if level in (0, 1) else None
+
+
 def rws_signals(client, base_url: str, timeout: float = RWS_TIMEOUT, *, cache=None) -> tuple[list[AbbSignal], dict[str, int]]:
     raw = rws_get(client, base_url + "/rw/iosystem/signals?json=1", timeout=timeout)
     rows = _parse_rws_items(raw)
@@ -175,6 +197,7 @@ def rws_signals(client, base_url: str, timeout: float = RWS_TIMEOUT, *, cache=No
     seen = set()
     if cache:
         cache.group_path = None
+        cache.manual_output_paths.clear()
     for row in rows:
         sig_type = (row.get("type") or "").upper()
         name = (row.get("name") or row.get("_title") or "").strip()
@@ -182,9 +205,8 @@ def rws_signals(client, base_url: str, timeout: float = RWS_TIMEOUT, *, cache=No
             continue
         raw_val = (row.get("lvalue") or "").strip()
         if sig_type == "GO":
-            title = row.get("_title", "").split("/")
-            if cache and name.lower() == ROBOT_STATE_SIGNAL and len(title) == 3 and all(title):
-                cache.group_path = "/".join(quote(part, safe="") for part in title)
+            if cache and name.lower() == ROBOT_STATE_SIGNAL:
+                cache.group_path = rws_signal_path(row)
             try:
                 numeric = float(raw_val)
             except ValueError:
@@ -194,11 +216,19 @@ def rws_signals(client, base_url: str, timeout: float = RWS_TIMEOUT, *, cache=No
             seen.add(name)
             signals.append(AbbSignal(name=name, type="GO", value=int(numeric), category=(row.get("category") or "")[:80]))
             continue
-        try:
-            numeric = int(round(float(raw_val)))
-        except ValueError:
-            numeric = 1 if raw_val.lower() in {"true", "high", "on"} else 0
-        bit = 1 if numeric else 0
+        address = output_address(name)
+        if sig_type == "DO" and address in manual_live_outputs:
+            if cache and (path := rws_signal_path(row)):
+                cache.manual_output_paths[address] = path
+            bit = output_level(raw_val)
+            if bit is None:
+                continue
+        else:
+            try:
+                numeric = int(round(float(raw_val)))
+            except ValueError:
+                numeric = 1 if raw_val.lower() in {"true", "high", "on"} else 0
+            bit = 1 if numeric else 0
         seen.add(name)
         signals.append(AbbSignal(name=name, type=sig_type, value=bit, category=(row.get("category") or "")[:80]))
     signals.sort(key=lambda item: (0 if item.type == "DI" else 1, item.name.lower()))
@@ -321,6 +351,7 @@ class RwsPollingCache:
         self.running = False
         self.use_default_tcp = False
         self.group_path = None
+        self.manual_output_paths = {}
 
     def read(self, key, interval, fetch):
         now = time.monotonic()
@@ -436,7 +467,7 @@ def poll_abb_once(
                 module_name = primary_mod or None
                 program = "/".join(v for v in (active_prog_name, primary_mod) if v)
 
-    signals, robot_io, group_state = (None, None, None)
+    signals, robot_io, group_state, fresh_outputs = (None, None, None, None)
     if include_signals:
         def read_signals():
             try:
@@ -446,10 +477,15 @@ def poll_abb_once(
                 return None, None
 
         cached_signals = cache.resources.get("signals") if cache else None
-        signals, robot_io = read("signals", 1.5 if running else 6.0, read_signals)
-        if not cache or cache.resources.get("signals") is not cached_signals:
+        manual = op_mode in manual_robot_modes
+        signal_interval = 1.5 if running else 6.0
+        if manual and cache and any(address not in cache.manual_output_paths for address in manual_live_outputs):
+            signal_interval = 0.4
+        signals, robot_io = read("signals", signal_interval, read_signals)
+        fresh_bulk = not cache or cache.resources.get("signals") is not cached_signals
+        if fresh_bulk:
             group_state = robot_state_from_signals(signals)
-        if cache and cache.group_path and cache.resources.get("signals") is cached_signals:
+        if cache and cache.group_path and not fresh_bulk:
             try:
                 row = rws_optional_state(client, f"{base}/rw/iosystem/signals/{cache.group_path}?json=1", "ios-signal")
                 if row and row.get("type", "").upper() == "GO":
@@ -462,12 +498,36 @@ def poll_abb_once(
                        signal.type != "GO" or signal.name.lower() != ROBOT_STATE_SIGNAL]
             if group_state is not None:
                 signals.append(AbbSignal(name=ROBOT_STATE_SIGNAL, type="GO", value=group_state))
+        if manual:
+            fresh_outputs = set()
+            if fresh_bulk:
+                fresh_outputs.update(address for address in manual_live_outputs if address in (robot_io or {}))
+            else:
+                direct_outputs = {}
+                for address, path in list(cache.manual_output_paths.items()):
+                    try:
+                        row = rws_optional_state(client, f"{base}/rw/iosystem/signals/{path}?json=1", "ios-signal")
+                        bit = output_level(row.get("lvalue", "").strip()) if row and row.get("type", "").upper() == "DO" else None
+                    except (HTTPError, URLError, OSError, ValueError):
+                        continue
+                    if bit is None:
+                        cache.manual_output_paths.pop(address)
+                    else:
+                        direct_outputs[address] = bit
+                if direct_outputs:
+                    robot_io = {**(robot_io or {}), **direct_outputs}
+                    signals = [signal.model_copy(update={"value": direct_outputs[address]})
+                               if signal.type == "DO" and (address := output_address(signal.name)) in direct_outputs else signal
+                               for signal in signals or ()]
+                    fresh_outputs.update(direct_outputs)
 
     return AbbObservation(
         running=running,
         joints=joints,
         tcpM=position,
         tcpValid=tcp_valid,
+        gripperFresh=None if fresh_outputs is None else ROBOT_GRIPPER["address"] in fresh_outputs,
+        dispenseFresh=None if fresh_outputs is None else "DO10_3" in fresh_outputs,
         io=robot_io,
         signals=signals or None,
         goShuchu=group_state,
@@ -695,7 +755,7 @@ class AbbCollectorManager:
                     self.error = ""
                     self.sample_count += 1
                 failures = 0
-                motion_active = obs.running or obs.goShuchu is not None
+                motion_active = obs.running or obs.goShuchu is not None or obs.opMode in manual_robot_modes
                 recording = self.workcell.trace_recording_active()
                 interval = (TRACE_MOTION_INTERVAL if recording else
                             max(float(cfg.interval), MIN_MOTION_INTERVAL if motion_active else IDLE_MOTION_INTERVAL))

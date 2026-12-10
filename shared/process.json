@@ -100,6 +100,11 @@
   "robotGripOffset": 0.078,
   "robotGripDrop": 0.060,
   "robotClosedOpening": 0.12,
+  "manualReject": {
+    "tool": "tool0",
+    "pickup": { "minM": [0.63, 0.83, -0.095], "maxM": [0.70, 0.91, -0.027] },
+    "release": { "minM": [0.44, 0.83, -0.29], "maxM": [0.51, 0.93, -0.22] }
+  },
   "camera": {
     "workingDistance": 0.20103,
     "minimumWorkingDistance": 0.11,

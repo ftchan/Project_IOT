@@ -267,6 +267,8 @@ export function liveOperationLabel(status: WorkcellStatus | null, abbLive?: AbbL
   if (status.ioDebugEnabled && status.blueprintRun?.state === "paused") return "作业蓝图已暂停";
   if (status.ioDebugEnabled) return "I/O 调试中，真实设备采集已暂停";
   if (status.liveStopped) return `PLC ${PLC_STOP_SIGNAL}=0，急停已触发`;
+  if (status.liveEnd?.status === "completed" && !status.liveRunning) return "龙门已放板，等待下一块进料";
+  if (status.liveEnd?.source === "manual-reject" && !status.liveRunning) return "已放入废料盒，等待下一块进料";
   if ((status.liveEnd?.status === "ok" || status.liveEnd?.status === "ng") && !status.liveRunning) {
     const value = status.liveEnd.status === "ok" ? 5 : 6;
     const signal = status.liveMode === "auto" ? `${ROBOT_STATE_SIGNAL} ${value}→1` : `${ROBOT_STATE_SIGNAL}=${value}`;

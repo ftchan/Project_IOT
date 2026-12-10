@@ -15,7 +15,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .assistant_reply_format import (
-    FORMAT_INSTRUCTION, PRODUCTION_REPORT_INSTRUCTION, REPORT_TIME_ZONE, format_assistant_reply, format_report_text, report_lines,
+    FORMAT_INSTRUCTION, PRODUCTION_REPORT_INSTRUCTION, REPORT_TIME_ZONE, format_assistant_reply, format_duration,
+    format_report_text, report_lines,
 )
 from .local_access import require_local
 from .operation import PROCESS
@@ -689,16 +690,17 @@ def local_record_answer(data, sources, query, *, omit_ids=False, analysis_error=
             first = rows[0]
             if first.get("maxObservedCycleElapsedSeconds") is not None:
                 stage_names = dict.fromkeys(labels.get(row["stage"], "未识别工序") for row in rows if row["cycleId"] == first["cycleId"])
+                elapsed = format_duration(first["maxObservedCycleElapsedSeconds"])
                 facts.append({
                     "label": f"{first['cycleId']} │ 作业概况",
-                    "value": f"累计时长 {first['maxObservedCycleElapsedSeconds']:g} s，已记录工序：{'、'.join(stage_names)}",
+                    "value": f"累计时长 {elapsed}，已记录工序：{'、'.join(stage_names)}",
                 })
             for row in rows[:5]:
                 measured = row["measuredDurationSeconds"]
                 span = row["observedSpanSeconds"]
-                value = f"PLC 起止事件耗时 {measured:g} s" if measured is not None else "起止事件未齐"
+                value = f"PLC 起止事件耗时 {format_duration(measured)}" if measured is not None else "起止事件未齐"
                 if span is not None:
-                    value += f"，采样跨度 {span:g} s"
+                    value += f"，采样跨度 {format_duration(span)}"
                 facts.append({"label": row["cycleId"] + " │ " + labels.get(row["stage"], "未识别工序"), "value": value})
         elif item["resource"] == "program":
             programs = {}
@@ -742,7 +744,7 @@ def local_record_answer(data, sources, query, *, omit_ids=False, analysis_error=
                     break
         else:
             latest = rows[-1]
-            label = f'{latest["cycleId"]} · {labels.get(latest["stage"], "未识别工序")} · {latest["elapsedSeconds"]:g} s'
+            label = f'{latest["cycleId"]} · {labels.get(latest["stage"], "未识别工序")} · {format_duration(latest["elapsedSeconds"])}'
             if item["resource"] == "trajectory":
                 value = "TCP（mm） " + " / ".join(f"{n * 1000:.1f}" for n in latest["tcpM"])
             elif item["resource"] == "robot":
