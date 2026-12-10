@@ -1,6 +1,7 @@
 """Live Robot Web Services (RWS 1.0) collector and RAPID source synchronizer."""
 
 from hashlib import sha256
+from http.client import HTTPException as HTTPProtocolError
 from http.cookiejar import CookieJar
 import json
 import math
@@ -117,6 +118,8 @@ def rws_get(client, url: str, timeout: float = RWS_TIMEOUT) -> bytes:
     except HTTPError as error:
         error.close()
         raise
+    except HTTPProtocolError as error:
+        raise URLError(f"RWS HTTP 响应不完整或格式无效（{type(error).__name__}）") from error
     if len(data) > MAX_RWS_BYTES:
         raise ValueError("机器人 RWS 响应超过 2 MiB 限制")
     return data
@@ -367,6 +370,7 @@ class RwsPollingCache:
         self.use_default_tcp = False
         self.group_path = None
         self.manual_output_paths = {}
+        self.manual_outputs = {}
 
     def read(self, key, interval, fetch):
         now = time.monotonic()
@@ -454,7 +458,9 @@ def poll_abb_once(
                 return None
 
         cached_signals = cache.resources.get("signals") if cache else None
-        manual = op_mode in manual_robot_modes
+        if cache and op_mode and op_mode not in manual_robot_modes:
+            cache.manual_outputs.clear()
+        manual = op_mode in manual_robot_modes or (op_mode is None and bool(cache and cache.manual_outputs))
         signal_interval = 1.5 if running else 6.0
         if manual and cache and any(address not in cache.manual_output_paths for address in manual_live_outputs):
             signal_interval = 0.4
@@ -481,6 +487,8 @@ def poll_abb_once(
                 if cache:
                     cache.resources.pop("manual-outputs", None)
                 fresh_outputs.update(address for address in manual_live_outputs if address in (robot_io or {}))
+                if cache:
+                    cache.manual_outputs.update({address: robot_io[address] for address in fresh_outputs})
             else:
                 def read_manual_outputs():
                     outputs = {}
@@ -502,11 +510,13 @@ def poll_abb_once(
                 direct_outputs = read("manual-outputs", MANUAL_OUTPUT_INTERVAL, read_manual_outputs)
                 if cache.resources.get("manual-outputs") is not cached_outputs:
                     fresh_outputs.update(direct_outputs)
-                if direct_outputs:
-                    robot_io = {**(robot_io or {}), **direct_outputs}
-                    signals = [signal.model_copy(update={"value": direct_outputs[address]})
-                               if signal.type == "DO" and (address := output_address(signal.name)) in direct_outputs else signal
-                               for signal in signals or ()]
+                    cache.manual_outputs.update(direct_outputs)
+            if cache and cache.manual_outputs:
+                # A failed point refresh must not replace a newer DO level with an older bulk value.
+                robot_io = {**(robot_io or {}), **cache.manual_outputs}
+                signals = [signal.model_copy(update={"value": cache.manual_outputs[address]})
+                           if signal.type == "DO" and (address := output_address(signal.name)) in cache.manual_outputs else signal
+                           for signal in signals or ()]
 
     ctrl_row = read("ctrlstate", 4.0, lambda: rws_optional_state(optional, base + "/rw/panel/ctrlstate", "pnl-ctrlstate"))
     ctrl_state = (ctrl_row.get("ctrlstate") or "").strip().lower() if ctrl_row else None
@@ -651,7 +661,7 @@ class AbbCollectorManager:
                 "task": cfg.task,
                 "tool": cfg.tool,
                 "interval": max(MIN_MOTION_INTERVAL, cfg.interval),
-                "connected": self.connected and not paused,
+                "connected": self.connected and not paused and self._thread is not None and self._thread.is_alive(),
                 "paused": paused,
                 "lastSampleAtMs": self.last_sample_ms,
                 "latencyMs": self.latency_ms,

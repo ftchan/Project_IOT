@@ -425,6 +425,117 @@ test("manual clamp follows the ABB signal and the next board follows the photoey
   }
 });
 
+for (const goShuchu of [undefined, 5]) {
+  test(`manual pickup stays on the robot through dispensing and a PLC reconnect (go_shuchu=${goShuchu})`, t => {
+    const parent = new Object3D();
+    const board = new Object3D();
+    parent.add(board);
+    const robotRoot = new Object3D();
+    robotRoot.name = "robot";
+    const robot = new Robot(robotRoot, {});
+    t.after(() => robot.dispose());
+    const pickup = new Vector3(.8, .84, -.11);
+    const dispense = new Vector3(.5, 1.06, .24);
+    const inspection = new Vector3(.48, 1.05, -.33);
+    const pcb = { group: board, instance: { rotation: [0, 0, 0, 1], scale: [1, 1, 1], visible: true } };
+    const workcell = { liveMode: "manual", liveCycleId: goShuchu === undefined ? null : "before-reconnect" };
+    const runtime = Object.assign(Object.create(Runtime.prototype), {
+      handlers: { readWorkcell: () => workcell }, monitorWorkcell: workcell,
+      device: kind => kind === "robot" ? { action: robot } : kind === "pcb" ? pcb : undefined,
+      workpieceMotion: { pickup, inspection }, ioActions: new Map(), ioTickAt: 0, manualBoardNumber: 0,
+      position: new Vector3(), boardDirection: new Vector3(), boardRotation: new Quaternion(), parentRotation: new Quaternion(),
+      invalidate() {}, editorPoseChanged() {},
+    });
+    const plc = { "I0.0": 1, "I2.2": 1 };
+    let time = 0;
+    function sample(point, io, livePlc = plc, tcpM = [0, 0, 0], observedAtMs = time + 50, gripperFresh = true) {
+      robot.tcp.position.copy(point);
+      robot.tcp.position.z -= processModel.robotGripOffset;
+      const abb = io && { joints: home, goShuchu, io, tool: processModel.manualReject.tool, tcpM, tcpValid: true,
+        observedAtMs, gripperFresh };
+      runtime.applyMonitorIo(time += 50, null, abb, false, Boolean(workcell.liveCycleId), [], livePlc);
+    }
+    const at = point => assert.ok(board.position.distanceTo(point) < 1e-6,
+      `expected PCB at ${point.toArray()}, got ${board.position.toArray()}`);
+
+    const smoothedGrip = pickup.clone().add(new Vector3(-.08, 0, 0));
+    sample(smoothedGrip, { DO10_4: 1 });
+    at(pickup);
+    workcell.liveCycleId = null;
+    sample(smoothedGrip, { DO10_4: 1 }, null);
+    sample(smoothedGrip, { DO10_4: 0 }, null, [.665, .856, -.061]);
+    at(smoothedGrip);
+    assert.equal(runtime.livePart.carrier, "robot");
+
+    workcell.liveCycleId = "before-reconnect";
+    sample(smoothedGrip, { DO10_4: 0 });
+    assert.equal(runtime.liveCycleId, "before-reconnect");
+    const approachingNeedle = dispense.clone().add(new Vector3(.04, -.05, -.06));
+    const timestamp = time + 50;
+    sample(approachingNeedle, { DO10_4: 1 }, plc, undefined, timestamp, false);
+    at(approachingNeedle);
+    sample(approachingNeedle, { DO10_4: 1 }, plc, undefined, timestamp + 100);
+    sample(approachingNeedle, { DO10_4: 1 }, plc, undefined, timestamp + 100);
+    assert.equal(runtime.livePart.carrier, "robot");
+    assert.equal(runtime.ioOpening, processModel.robotClosedOpening);
+    workcell.liveCycleId = null;
+    sample(dispense, { DO10_4: 0, DO10_3: 1 }, null);
+    at(dispense);
+    assert.ok(runtime.livePart.glue > 0);
+    const coat = runtime.livePart.glue;
+
+    workcell.liveMode = "unknown";
+    sample(dispense, null, null);
+    at(dispense);
+    assert.equal(runtime.livePart.carrier, "robot");
+    runtime.monitorWorkcell = null;
+    sample(dispense, null, null);
+    at(dispense);
+    assert.equal(runtime.livePart.carrier, "robot");
+
+    runtime.monitorWorkcell = workcell;
+    workcell.liveMode = "manual";
+    workcell.liveCycleId = "after-reconnect";
+    const next = dispense.clone().add(new Vector3(.02, 0, 0));
+    sample(next, { DO10_4: 0, DO10_3: 1 });
+    at(next);
+    assert.equal(board.visible, true);
+    assert.equal(runtime.liveCycleId, "after-reconnect");
+    assert.ok(runtime.livePart.glue > coat);
+
+    sample(inspection, { DO10_4: 0 }, { ...plc, "M10.7": 1 });
+    at(inspection);
+    assert.equal(runtime.livePart.cameraSeen, true);
+    assert.equal(board.visible, true);
+
+    sample(next, { DO10_4: 1, DO10_3: 0 });
+    assert.equal(runtime.livePart.carrier, "robot");
+    sample(next, { DO10_4: 1, DO10_3: 0 });
+    assert.equal(runtime.livePart.carrier, "released");
+    sample(dispense, { DO10_4: 1, DO10_3: 0 });
+    at(next);
+
+    workcell.liveCycleId = "pickup-missed-between-samples";
+    sample(dispense, { DO10_4: 0, DO10_3: 1 }, { "I0.0": 1, "I2.2": 0 });
+    at(pickup);
+    sample(dispense, { DO10_4: 1, DO10_3: 1 });
+    assert.equal(runtime.livePart.carrier, "belt");
+    sample(dispense, { DO10_4: 0, DO10_3: 1 });
+    at(dispense);
+    assert.equal(runtime.livePart.carrier, "robot");
+
+    sample(dispense, { DO10_4: 1 });
+    sample(dispense, { DO10_4: 1 });
+    assert.equal(runtime.livePart.carrier, "released");
+    workcell.liveCycleId = "pickup-first-observed-at-camera";
+    sample(dispense, { DO10_4: 1 });
+    sample(inspection, { DO10_4: 0 }, { ...plc, "M10.7": 1 });
+    at(inspection);
+    assert.equal(board.visible, true);
+    assert.equal(runtime.livePart.carrier, "robot");
+  });
+}
+
 test("both running belts reverse their texture travel without restarting or bypassing the arrival sensors", () => {
   let direction = "forward";
   const beltModel = () => Object.assign(Object.create(Conveyor.prototype), {

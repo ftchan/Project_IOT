@@ -31,11 +31,13 @@ export type Transform = Pick<Instance, "position" | "rotation" | "scale">;
 type Action = Robot | Gantry | VisionCamera | Dispenser | Conveyor;
 type Drawn = { instance: Instance; asset: Asset; group: Group; visual: Object3D; action?: Action; pcb?: Board };
 type WorkpieceCarrier = "belt" | "robot" | "released" | "uv" | "gantry" | "waste" | "finished";
-const newWorkpiece = () => ({
+const newWorkpiece = (manual = false) => ({
+  manual,
   carrier: "belt" as WorkpieceCarrier,
   atSensor: false,
   sensorConfirmed: false,
   robotClampConfirmed: false,
+  manualOpenSample: undefined as number | undefined,
   gantryClampConfirmed: false,
   cameraSeen: false,
   inspectionArmed: false,
@@ -1674,12 +1676,18 @@ export class Runtime {
       typeof point.override === "boolean" ? [[point.address, point.override]] : [])) :
       !this.history && mode === "manual" ? this.monitorWorkcell?.manualIoOverrides : undefined;
     const localBits = Object.entries(overrides ?? {}).filter(([, value]) => typeof value === "boolean");
+    const end = this.monitorWorkcell?.liveEnd;
     const trackingManualGrip = this.processingLiveWorkpiece && this.liveCycleId.startsWith(manualGripCyclePrefix);
-    const realBoardEnding = this.processingLiveWorkpiece && !trackingManualGrip &&
+    // Preserve the confirmed infeed board or ABB pickup if a telemetry gap changes the live cycle.
+    const keepManualBoard = !debug && !replay && !this.history && mode !== "auto" &&
+      this.processingLiveWorkpiece && this.livePart.manual &&
+      (this.livePart.carrier === "robot" || (this.livePart.carrier === "belt" && this.livePart.sensorConfirmed)) &&
+      end?.cycleId !== this.liveCycleId;
+    const realBoardEnding = this.processingLiveWorkpiece && !trackingManualGrip && !keepManualBoard &&
       this.liveCycleId !== manualPreviewCycle && !productionActive;
-    const manualPreview = !productionActive && !realBoardEnding &&
+    const manualPreview = !productionActive && !realBoardEnding && !keepManualBoard &&
       localBits.some(([address]) => previewPointAddresses.has(address));
-    const manualGrip = mode === "manual" && !debug && !this.history && !replay && !manualPreview;
+    const manualGrip = (mode === "manual" || keepManualBoard) && !debug && !this.history && !replay && !manualPreview;
     const photoeye = manualGrip ? plc?.[CONVEYOR_ARRIVAL.infeed] : undefined;
     const uvPhotoeye = manualGrip ? plc?.[CONVEYOR_ARRIVAL.uv] : undefined;
     if (debug || localBits.length) plc = { ...plc, ...Object.fromEntries(localBits) } as PlcBits;
@@ -1700,7 +1708,7 @@ export class Runtime {
     if (photoeye !== undefined) {
       const arrived = Boolean(photoeye);
       if (!arrived) this.manualInfeedPending = false;
-      else if (this.manualInfeedLevel === false) {
+      else if (this.manualInfeedLevel !== true) {
         this.manualInfeedPending = !this.processingLiveWorkpiece || this.livePart.carrier !== "belt";
       }
       this.manualInfeedLevel = arrived;
@@ -1726,7 +1734,23 @@ export class Runtime {
     const robot = this.device("robot")?.action;
     const gantry = this.device("gantry")?.action;
     const glue = this.device("glue")?.action;
-    const closeCommand = signals.get("robot-gripper");
+    const uvPlacement = signals.get("uv-placement");
+    const robotGripperOverride = WORKCELL_BINDINGS["robot-gripper"].output.some(address =>
+      typeof overrides?.[address] === "boolean");
+    let closeCommand = signals.get("robot-gripper");
+    if (manualGrip && !robotGripperOverride) {
+      if (abb?.gripperFresh === false) closeCommand = undefined;
+      if (this.processingLiveWorkpiece && this.livePart.carrier === "robot") {
+        if (closeCommand === true) this.livePart.manualOpenSample = undefined;
+        const observedAt = abb?.observedAtMs;
+        const uvRelease = uvPlacement === true && !this.livePart.uvPlaced;
+        if (closeCommand === false && observedAt !== undefined && !uvRelease) {
+          // The same ABB sample reaches many render ticks. Confirm an open with a second reading.
+          this.livePart.manualOpenSample ??= observedAt;
+          if (observedAt <= this.livePart.manualOpenSample) closeCommand = undefined;
+        }
+      }
+    }
     const robotOpening = closeCommand === undefined ? undefined : closeCommand ? PROCESS.robotClosedOpening : robotOpenRatio;
     if (robot instanceof Robot && robotOpening !== undefined && (reset || this.ioOpening !== robotOpening)) {
       robot.setOpening(robotOpening);
@@ -1761,8 +1785,6 @@ export class Runtime {
       (!this.processingLiveWorkpiece || carrier === "belt" || carrier === "finished" || carrier === "waste") &&
       pcb?.instance.visible && slideGrip && slideClosed === true && (slideClosing || nearBoardPlacement(slideGrip,
         this.workpieceMotion?.uvExit ?? this.temp.fromArray((this.compactLayout ? workpiece : PROCESS.legacyWorkpiece).gantryIn)));
-    const uvPlacement = signals.get("uv-placement");
-    const end = this.monitorWorkcell?.liveEnd;
     // ABB can report OK while the PLC is still transporting or unloading the board.
     const finishingGantry = realBoardEnding && !replay && end?.cycleId === this.liveCycleId &&
       (end.status === "ok" || end.status === "completed") &&
@@ -1778,12 +1800,21 @@ export class Runtime {
       }
       parent.worldToLocal(robotGrip);
     }
+    const taughtPickup = PROCESS.manualReject.pickup;
+    // RWS can report the taught pickup pose before the smoothed scene pose reaches it.
+    const atTaughtPickup = manualGrip && abb?.tcpValid === true && abb.tool === PROCESS.manualReject.tool &&
+      abb.tcpM.every((value, axis) => value >= taughtPickup.minM[axis] && value <= taughtPickup.maxM[axis]);
+    const dispensing = signals.get("dispense-needle") === true;
+    const inspection = this.workpieceMotion?.inspection;
+    const atInspection = robotGrip && inspection && nearBoardPlacement(robotGrip, inspection, .10, .10);
+    const cameraRequested = signals.get("vision-trigger") === true;
+    const cameraHasBoard = Boolean(atInspection && cameraRequested);
     // A new arrival prepares a board even when the controller keeps reporting the same group output.
     const nextManualBoard = manualGrip && !realBoardEnding && !manualUvPick && this.manualInfeedPending &&
       carrier !== "robot" && carrier !== "gantry" && !(carrier === "uv" && infeed.uvArrived);
-    const manualGripActive = manualGrip && !realBoardEnding && (manualUvPick || nextManualBoard || trackingManualGrip || Boolean(
+    const manualGripActive = manualGrip && !realBoardEnding && (manualUvPick || nextManualBoard || keepManualBoard || trackingManualGrip || Boolean(
       pcb?.instance.visible && robotGrip && closeCommand === true &&
-      nearBoardPlacement(robotGrip, this.workpieceMotion?.pickup ?? pcb.group.position),
+      (atTaughtPickup || cameraHasBoard || nearBoardPlacement(robotGrip, this.workpieceMotion?.pickup ?? pcb.group.position)),
     ));
 
     if ((!productionActive && !manualPreview && !manualGripActive && !finishingGantry) || halted) {
@@ -1811,14 +1842,14 @@ export class Runtime {
     let cycleId = this.liveCycleId;
     if (manualPreview) cycleId = manualPreviewCycle;
     else if (productionActive) cycleId = frame?.cycleId ?? this.history?.cycleId ?? this.handlers.readWorkcell?.()?.liveCycleId ?? "";
-    else if (!finishingGantry && (!trackingManualGrip || nextManualBoard || manualUvPick)) {
+    else if (!finishingGantry && !keepManualBoard && (!trackingManualGrip || nextManualBoard || manualUvPick)) {
       cycleId = `${manualGripCyclePrefix}${++this.manualBoardNumber}`;
     }
-    if (manualGrip && trackingManualGrip && productionActive) this.liveCycleId = cycleId;
+    if (manualGrip && (trackingManualGrip || keepManualBoard) && productionActive) this.liveCycleId = cycleId;
     if (!this.processingLiveWorkpiece || cycleId !== this.liveCycleId || nextManualBoard) {
       this.processingLiveWorkpiece = true;
       this.liveCycleId = cycleId;
-      this.livePart = newWorkpiece();
+      this.livePart = newWorkpiece(manualGrip);
       if (manualGrip) {
         this.manualInfeedPending = false;
         if (nextManualBoard) this.livePart.uvPlaced = uvPlacement === true;
@@ -1878,12 +1909,15 @@ export class Runtime {
     if (slideClosed !== undefined) part.gantryClampConfirmed = slideClosed;
     const atBoard = robotGrip && nearBoardPlacement(robotGrip, pcb.group.position);
     const canGrab = manualGrip
-      ? atBoard && (onInfeed || (part.carrier === "released" && robotGrab))
+      ? (onInfeed && (atBoard || atTaughtPickup || cameraHasBoard ||
+        (part.sensorConfirmed && (dispensing || atInspection || cameraRequested)))) ||
+        (part.carrier === "released" && robotGrab && atBoard)
       : onInfeed && robotState !== 5 && robotState !== 6 &&
         ((robotGrab && part.sensorConfirmed) || atBoard ||
           (robotState === 2 && (part.sensorConfirmed || robotGrab)) || robotState === 3 || robotState === 4);
     if (!manualUvPick && robotGrip && closeCommand === true && canGrab) {
       part.carrier = "robot";
+      part.manual = manualGrip;
       part.closed = true;
       part.inspectionArmed = !inspectionDone;
     } else if (slideGrip && slideClosed === true && (manualUvPick || (onUv && part.atSensor &&
@@ -1895,12 +1929,10 @@ export class Runtime {
     }
 
     if (part.carrier === "robot" && robotGrip && robot instanceof Robot) {
-      const inspection = this.workpieceMotion?.inspection;
-      part.cameraSeen ||= Boolean(robotState === 4 || signals.get("camera-light") ||
-        (inspection && nearBoardPlacement(robotGrip, inspection, .10, .10)));
+      part.cameraSeen ||= Boolean(robotState === 4 || signals.get("camera-light") || cameraRequested || atInspection);
       if (plc && !inspectionDone) part.inspectionArmed = true;
       if (!part.decision && part.cameraSeen && observed && part.inspectionArmed) part.decision = observed;
-      if (signals.get("dispense-needle")) part.glue = clamp(part.glue + elapsed / (schedule.dispenseEnd - schedule.dispenseStart));
+      if (dispensing) part.glue = clamp(part.glue + elapsed / (schedule.dispenseEnd - schedule.dispenseStart));
       pcb.pcb?.coat(part.glue, part.decision === "ng");
       if (robotOpening !== undefined && robotOpening <= .2) part.closed = true;
       if (part.closed) {
@@ -1947,11 +1979,11 @@ export class Runtime {
       }
     }
     if (glue instanceof Dispenser) {
-      const dispensing = part.carrier === "robot" && signals.get("dispense-needle");
+      const coatingBoard = part.carrier === "robot" && dispensing;
       if (replay) {
-        glue.setRecordedResinSurface(dispensing ? pcb.pcb?.shape ?? null : null);
+        glue.setRecordedResinSurface(coatingBoard ? pcb.pcb?.shape ?? null : null);
       } else {
-        glue.setResinEndpoint(dispensing ? pcb.pcb?.resinPoint(part.glue, part.decision === "ng", this.temp) ?? null : null);
+        glue.setResinEndpoint(coatingBoard ? pcb.pcb?.resinPoint(part.glue, part.decision === "ng", this.temp) ?? null : null);
       }
     }
   }
@@ -2346,7 +2378,7 @@ export class Runtime {
         if (released && Object.keys(simulatedRegisters).length) gantryPose = this.gantryFollower.update(simulatedRegisters, time);
         else if (released) this.releaseGantryFeedback();
       }
-      const abb = debug ? null : real?.abb ?? this.handlers.readAbbLive?.() ?? null;
+      const abb = debug ? null : (!this.history ? this.handlers.readAbbLive?.() : null) ?? real?.abb ?? null;
       if (!debug && (!real || !this.history)) this.applyLiveAbb(time, !real && !trace);
       else if (this.abbLiveActive) this.clearLiveAbbTracking();
       if (gantryPose) this.applyGantryFeedback(gantryPose, time);

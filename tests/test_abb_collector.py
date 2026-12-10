@@ -45,6 +45,10 @@ def mock_abb_rws(group=None, *, gripper=None, dispense=None, mode="AUTO", joint=
             status, delay = (faults or {}).get(path, (200, 0))
             if delay:
                 time.sleep(delay)
+            if status is None:
+                self.wfile.write(b"\r\n")
+                self.close_connection = True
+                return
             if status != 200:
                 self.send_error(status)
                 return
@@ -114,6 +118,38 @@ def mock_abb_rws(group=None, *, gripper=None, dispense=None, mode="AUTO", joint=
 
 
 class AbbLiveIntegrationTests(unittest.TestCase):
+    def test_collector_reconnects_after_a_blank_http_status_line(self):
+        joint = [15.5]
+        faults = {}
+        joint_path = "/rw/motionsystem/mechunits/ROB_1/jointtarget"
+        with TemporaryDirectory() as tmp, mock_abb_rws(mode="MANR", joint=joint, faults=faults) as url:
+            cell = Workcell(Path(tmp) / "workcell.json")
+            manager = AbbCollectorManager(cell, Path(tmp) / "abb.json")
+            manager.update(AbbCollectorUpdate(url=url, user="", password="", task=""))
+
+            def wait_for(predicate):
+                deadline = time.monotonic() + 4
+                status = manager.status()
+                while not predicate(status) and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                    status = manager.status()
+                self.assertTrue(predicate(status), status)
+                return status
+
+            try:
+                initial = wait_for(lambda status: status["connected"])
+                faults[joint_path] = (None, 0)
+                wait_for(lambda status: not status["connected"] and "BadStatusLine" in status["error"])
+
+                joint[0] = 31.5
+                del faults[joint_path]
+                wait_for(lambda status: status["connected"] and status["sampleCount"] > initial["sampleCount"])
+                snapshot = cell.snapshot()
+                self.assertEqual(snapshot["workcell"]["abb"], "online")
+                self.assertEqual(snapshot["abbLive"]["joints"][0], 31.5)
+            finally:
+                manager.stop()
+
     def test_slow_tcp_and_optional_reads_do_not_discard_moving_joint_samples(self):
         joint = [15.5]
         faults = {}
@@ -166,7 +202,11 @@ class AbbLiveIntegrationTests(unittest.TestCase):
             self.assertEqual(opened.io["DO10_3"], 1)
             self.assertIsNone(opened.goShuchu)
             gripper[0] = None
-            self.assertFalse(poll_abb_once(client, url, task="", cache=cache).gripperFresh)
+            time.sleep(0.13)
+            retained = poll_abb_once(client, url, task="", cache=cache)
+            self.assertFalse(retained.gripperFresh)
+            self.assertEqual(retained.io["DO10_4"], 1)
+            self.assertEqual(retained.io["DO10_3"], 1)
 
     def test_group_output_uses_fresh_values_without_truncating_to_a_bit(self):
         group = [0]

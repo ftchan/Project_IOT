@@ -434,14 +434,13 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
   const usesWebPlc = accessMode === "read-write";
 
   function connectionSettings() {
-    const settings = { host: host.trim(), accessMode };
-    if (usesWebPlc) return { ...settings, webInterval: Number(webInterval) || 0.5 };
     return {
-      ...settings,
+      host: host.trim(), accessMode,
       port: Number(port) || 102,
       localTsap: localTsap.trim().toUpperCase(),
       remoteTsap: remoteTsap.trim().toUpperCase(),
       interval: Number(interval) || 0.25,
+      webInterval: Number(webInterval) || 0.5,
     };
   }
 
@@ -466,7 +465,7 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
       }
       const saved = (await res.json()) as PlcCollectorStatus;
       setCollector(saved);
-      const protocol = saved.accessMode === "read-write" ? "WebPLC" : "S7comm";
+      const protocol = saved.accessMode === "read-write" ? "PLC 读写" : "S7comm";
       setFeedback(saved.enabled ? `已保存 ${protocol} 采集配置。` : "Siemens PLC 实时采集已停止。");
     } catch (cause) {
       setProblem(cause instanceof Error ? cause.message : "保存 PLC 采集配置失败。");
@@ -484,7 +483,7 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
       const res = await fetch(LINE_API + "/plc/collector/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(web ? { host: host.trim(), accessMode: "read-write" } : connectionSettings()),
+        body: JSON.stringify({ ...connectionSettings(), accessMode: web ? "read-write" : "read-only" }),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => null);
@@ -492,9 +491,8 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
       }
       const result = (await res.json()) as PlcCollectorSummary & { latencyMs: number };
       const modeLabel = result.mode === "auto" ? "自动模式" : result.mode === "manual" ? "手动模式" : "待机";
-      const connection = web
-        ? `WebPLC · 写权限${result.webWriteAllowed ? "已授权" : "未授权"}`
-        : `S7comm · PDU ${result.pduSize}`;
+      const transport = result.readTransport === "web" ? "WebPLC 读取" : `S7comm 读取 · PDU ${result.pduSize}`;
+      const connection = web ? `${transport} · WebPLC 写权限${result.webWriteAllowed ? "已授权" : "未授权"}` : transport;
       setFeedback(
         `连接成功（${result.latencyMs} ms │ ${connection}）│ ${modeLabel} │ ${result.running ? "运行中" : "已停止"} │ ` +
         `${result.pointCount} 路位点 · ${result.registerCount} 个寄存器（高电平 I:${result.activeCounts.I} Q:${result.activeCounts.Q} M:${result.activeCounts.M} V:${result.activeCounts.V}）`,
@@ -520,7 +518,7 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
         <div>
           <h2 id="plc-collector-heading">PLC 实时接入</h2>
           <p className="operation-note">
-            只读模式通过 S7comm 采集。读写模式使用 WebPLC，并在相机质检出结果后发送 M10.4、M10.5、M10.6。
+            实时读取优先走 S7comm。读写模式通过 WebPLC 发送质检结果和设置参数，S7comm 无法接入时也可用 WebPLC 读取。
           </p>
         </div>
         <div className="operation-abb-status-col">
@@ -543,6 +541,7 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
       {collector?.connected && summary && (
         <div className="operation-abb-livebar ef-field">
           <span>PLC 工况：{modeLabel}</span>
+          <span>读取协议：{summary.readTransport === "web" ? "WebPLC" : "S7comm"}</span>
           {collector.accessMode === "read-write" && <span>WebPLC 写权限：{summary.webWriteAllowed ? "已授权" : "未授权"}</span>}
           <span>运行：{summary.running ? "运行中" : "已停止"}</span>
           <span>有效高电平：{highCount} / {summary.pointCount}</span>
@@ -557,6 +556,7 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
           })}
         </div>
       )}
+      {collector?.connected && summary?.webWriteError && <p className="operation-note">{summary.webWriteError}</p>}
 
       <form
         className="operation-abb-form"
@@ -579,7 +579,7 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
           <Label htmlFor="plc-s7-host">PLC 地址（IP）</Label>
           <Input id="plc-s7-host" value={host} onChange={(e) => setHost(e.target.value)} disabled={busy} spellCheck={false} />
         </div>
-        {!usesWebPlc && <>
+        <>
           <div>
             <Label htmlFor="plc-s7-port">S7 端口</Label>
             <Input id="plc-s7-port" type="number" min={1} max={65535} value={port} onChange={(e) => setPort(e.target.value)} disabled={busy} />
@@ -592,20 +592,25 @@ function PlcCollectorPanel({ feed }: { feed: TelemetryFeed }) {
             <Label htmlFor="plc-s7-remote-tsap">远端 TSAP</Label>
             <Input id="plc-s7-remote-tsap" value={remoteTsap} onChange={(e) => setRemoteTsap(e.target.value)} disabled={busy} spellCheck={false} />
           </div>
-        </>}
+        </>
         <div>
-          <Label htmlFor="plc-interval">采样间隔（秒）</Label>
+          <Label htmlFor="plc-interval">S7 采样间隔（秒）</Label>
           <Input
             id="plc-interval"
             type="number"
-            min={usesWebPlc ? 0.5 : 0.05}
-            max={usesWebPlc ? 2 : 5}
+            min={0.05}
+            max={5}
             step={0.05}
-            value={usesWebPlc ? webInterval : interval}
-            onChange={(e) => usesWebPlc ? setWebInterval(e.target.value) : setIntervalSec(e.target.value)}
+            value={interval}
+            onChange={(e) => setIntervalSec(e.target.value)}
             disabled={busy}
           />
         </div>
+        {usesWebPlc && <div>
+          <Label htmlFor="plc-web-interval">WebPLC 备用读取间隔（秒）</Label>
+          <Input id="plc-web-interval" type="number" min={0.5} max={2} step={0.05}
+            value={webInterval} onChange={(e) => setWebInterval(e.target.value)} disabled={busy} />
+        </div>}
         <div className="operation-abb-actions">
           <Button type="submit" tone="accent" disabled={busy}>{collector?.paused ? "保存配置" : "保存并采集"}</Button>
           <Button tone="soft" disabled={busy || collector?.paused} onClick={() => void testConnection()}>测试连接</Button>

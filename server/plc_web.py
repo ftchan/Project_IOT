@@ -17,6 +17,7 @@ from typing import Any
 
 _MAX_READ_ITEMS = 32
 _MAX_RESPONSE_BYTES = 64 * 1024
+_INVALID_SESSION = 3003
 _COOKIE = re.compile(r"(?:Session-Id=)?[A-Za-z0-9+/=_-]+")
 _WIDTHS = {"B": 1, "W": 2, "D": 4}
 HMI_SPEED_ADDRESSES = frozenset(json.loads(
@@ -26,6 +27,10 @@ HMI_SPEED_ADDRESSES = frozenset(json.loads(
 
 class WebPlcError(RuntimeError):
     """A WebPLC connection or response could not be used."""
+
+    def __init__(self, message: str, *, code: int | None = None):
+        super().__init__(message)
+        self.code = code
 
 
 def _unprotect_password(value: str) -> str:
@@ -165,6 +170,8 @@ class WebPlcClient:
         self._cookie = ""
         self._request_id = 0
         self.write_allowed = False
+        self.session_recoveries = 0
+        self.invalid_sessions = 0
 
     def _rpc(self, method: str, params: Any) -> dict:
         self._request_id += 1
@@ -192,10 +199,22 @@ class WebPlcClient:
             return result
         error = payload.get("error", result)
         code = error.get("code") if isinstance(error, dict) else None
-        suffix = f"（错误码 {code}）" if type(code) is int else ""
-        raise WebPlcError(f"WebPLC {method} 失败{suffix}。")
+        code = code if type(code) is int else None
+        if code == _INVALID_SESSION:
+            self.invalid_sessions += 1
+        message = error.get("message") if isinstance(error, dict) and method == "read" else None
+        detail = f"错误码 {code}" if code is not None else ""
+        if isinstance(message, str) and self._cookie:
+            message = message.replace(self._cookie.removeprefix("Session-Id="), "[已隐藏]")
+            message = " ".join(message.split())[:160]
+            if message:
+                detail = f"{detail}，{message}" if detail else message
+        suffix = f"（{detail}）" if detail else ""
+        raise WebPlcError(f"WebPLC {method} 失败{suffix}。", code=code)
 
-    def _login(self):
+    def authenticate(self):
+        self._cookie = ""
+        self.write_allowed = False
         login = self._rpc("login", {"username": self._credentials.username, "password": self._credentials.password_digest})
         token = login.get("cookie")
         if not isinstance(token, str) or not _COOKIE.fullmatch(token):
@@ -203,10 +222,25 @@ class WebPlcClient:
         self._cookie = token if token.startswith("Session-Id=") else f"Session-Id={token}"
         permissions = self._rpc("get_permission", None).get("permission")
         self.write_allowed = isinstance(permissions, dict) and permissions.get("write") is True
+        return self.write_allowed
 
     def read(self, addresses: tuple[str, ...]) -> dict[str, int]:
         if not self._cookie:
-            self._login()
+            self.authenticate()
+        try:
+            return self._read_variables(addresses)
+        except WebPlcError as error:
+            if error.code != _INVALID_SESSION:
+                raise
+
+        # S7-200 SMART invalidates the previous token when the same user logs in again.
+        # Repeat the read once with a fresh token. Writes still surface any session failure.
+        self.authenticate()
+        values = self._read_variables(addresses)
+        self.session_recoveries += 1
+        return values
+
+    def _read_variables(self, addresses: tuple[str, ...]) -> dict[str, int]:
         values: dict[str, int] = {}
         for offset in range(0, len(addresses), _MAX_READ_ITEMS):
             batch = addresses[offset : offset + _MAX_READ_ITEMS]

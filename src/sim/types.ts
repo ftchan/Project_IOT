@@ -97,7 +97,9 @@ export type PlcAccessMode = "read-only" | "read-write";
 
 export interface PlcCollectorSummary {
   pduSize: number | null;
+  readTransport?: "s7" | "web";
   webWriteAllowed?: boolean;
+  webWriteError?: string;
   mode: "auto" | "manual" | "unknown";
   running: boolean;
   stopped: boolean;
@@ -136,6 +138,8 @@ interface AbbFrame {
   joints: JointAngles;
   tcpM: Vec3;
   tcpValid?: boolean;
+  gripperFresh?: boolean;
+  observedAtMs?: number;
   io?: PlcBits;
   signals?: AbbSignal[];
   goShuchu?: RobotWorkState;
@@ -157,7 +161,6 @@ interface AbbFrame {
 export interface AbbLiveData extends AbbFrame {
   running: boolean;
   opening?: number;
-  observedAtMs?: number;
 }
 
 export interface SimulationFrame extends FrameBase {

@@ -264,10 +264,14 @@ class PlcCollectorTests(unittest.TestCase):
 
         connection.getresponse.side_effect = response
         with patch("server.plc_web._PlcHttpsConnection", return_value=connection), \
-             patch("server.plc_collector.time.monotonic", return_value=100.0) as clock:
-            sampler = WebPlcSampler(WebPlcClient("localhost", WebPlcCredentials("user", "digest")))
+             patch("server.plc_collector.time.monotonic", return_value=100.0) as clock, \
+             patch("server.plc_collector.poll_plc_once", side_effect=ConnectionRefusedError):
+            reader = MagicMock()
+            sampler = WebPlcSampler(WebPlcClient("localhost", WebPlcCredentials("user", "digest")), reader)
             try:
                 first, summary = sampler.poll()
+                reader.close.assert_called_once()
+                self.assertEqual(summary["readTransport"], "web")
                 self.assertEqual((summary["pointCount"], summary["registerCount"]), (408, 66))
                 self.assertTrue(summary["webWriteAllowed"])
                 self.assertEqual((first.io["I0.2"], first.io["V710.1"], first.registers["MB3"]), (1, 1, 16))
@@ -291,6 +295,73 @@ class PlcCollectorTests(unittest.TestCase):
             finally:
                 sampler.close()
         self.assertEqual(requests[-1], ("logout", 0))
+
+    def test_read_write_mode_can_sample_over_s7_without_web_session_reads(self):
+        web = MagicMock(write_allowed=True, session_recoveries=0, invalid_sessions=0)
+        web.authenticate.return_value = True
+        with mock_s7_plc({(AREA_I, 0, 0, 5): bytes([1, 0, 4, 0, 0])}) as port:
+            sampler = WebPlcSampler(web, S7Client("127.0.0.1", port))
+            try:
+                for _ in range(3):
+                    observation, summary = sampler.poll()
+                    self.assertEqual(summary["readTransport"], "s7")
+                    self.assertTrue(summary["webWriteAllowed"])
+                    self.assertEqual(observation.io["I2.2"], 1)
+                web.read.assert_not_called()
+                web.authenticate.assert_called_once()
+                web.close.assert_called_once()
+                with sampler.write_session() as allowed:
+                    self.assertTrue(allowed)
+                self.assertEqual(web.authenticate.call_count, 2)
+                self.assertEqual(web.close.call_count, 2)
+            finally:
+                sampler.close()
+
+    def test_web_read_renews_an_invalid_session_once_without_retrying_writes(self):
+        connection = MagicMock()
+        calls = []
+        reject_reads = False
+
+        def response():
+            _, _, raw, headers = connection.request.call_args.args
+            request = json.loads(raw)
+            method = request["method"]
+            cookie = headers.get("Cookie")
+            calls.append((method, cookie))
+            payload = {"id": request["id"]}
+            if method == "login":
+                payload["result"] = {"cookie": "new-token"}
+            elif method == "get_permission":
+                payload["result"] = {"permission": {"write": True}}
+            elif method == "write" or (method == "read" and (reject_reads or cookie != "Session-Id=new-token")):
+                payload["error"] = {"code": 3003, "message": "Invalid session."}
+            else:
+                payload["result"] = {"data": [{"var": "IB4", "code": 0, "value": 1}]}
+            reply = MagicMock(status=200)
+            reply.__enter__.return_value = reply
+            reply.read.return_value = json.dumps(payload).encode()
+            return reply
+
+        connection.getresponse.side_effect = response
+        with patch("server.plc_web._PlcHttpsConnection", return_value=connection):
+            client = WebPlcClient("localhost", WebPlcCredentials("user", "digest"))
+        client._cookie = "Session-Id=expired"
+        self.assertEqual(client.read(("IB4",)), {"IB4": 1})
+        self.assertEqual(calls, [("read", "Session-Id=expired"), ("login", None),
+                                 ("get_permission", "Session-Id=new-token"), ("read", "Session-Id=new-token")])
+        self.assertEqual(client.session_recoveries, 1)
+        with self.assertRaises(WebPlcError) as rejected:
+            client.write_vision_bits({"M10.4": 1})
+        self.assertEqual(rejected.exception.code, 3003)
+        self.assertEqual(calls[4:], [("write", "Session-Id=new-token")])
+
+        reject_reads = True
+        with self.assertRaises(WebPlcError) as repeated:
+            client.read(("IB4",))
+        self.assertEqual(repeated.exception.code, 3003)
+        self.assertEqual(calls[5:], [("read", "Session-Id=new-token"), ("login", None),
+                                    ("get_permission", "Session-Id=new-token"), ("read", "Session-Id=new-token")])
+        self.assertEqual(client.session_recoveries, 1)
 
     def test_hmi_speed_uses_fresh_manual_idle_state_and_verifies_readback(self):
         with TemporaryDirectory() as tmp:
@@ -381,18 +452,25 @@ class PlcCollectorTests(unittest.TestCase):
             connection = MagicMock()
             writes = []
             reject = set()
+            methods = []
 
             def response():
-                method = json.loads(connection.request.call_args.args[2])
-                if method["method"] == "write":
-                    params = method["params"]
+                request = json.loads(connection.request.call_args.args[2])
+                method = request["method"]
+                methods.append(method)
+                if method == "write":
+                    params = request["params"]
                     writes.append({item["var"]: item["value"] for item in params})
-                    out = [{"var": item["var"], "code": 3004 if item["var"] in reject else 0} for item in params]
+                    result = {"data": [{"var": item["var"], "code": 3004 if item["var"] in reject else 0} for item in params]}
+                elif method == "login":
+                    result = {"cookie": "test"}
+                elif method == "get_permission":
+                    result = {"permission": {"write": True}}
                 else:
-                    out = []
+                    result = {"code": 0}
                 reply = MagicMock(status=200)
                 reply.__enter__.return_value = reply
-                reply.read.return_value = json.dumps({"id": method["id"], "result": {"data": out}}).encode()
+                reply.read.return_value = json.dumps({"id": request["id"], "result": result}).encode()
                 return reply
 
             connection.getresponse.side_effect = response
@@ -404,7 +482,7 @@ class PlcCollectorTests(unittest.TestCase):
             client.write_allowed = True
             with self.assertRaises(ValueError):
                 client.write_vision_bits({"Q8.6": 1})
-            sampler = WebPlcSampler(client)
+            sampler = WebPlcSampler(client, MagicMock())
             cleared = {"M10.4": 0, "M10.5": 0, "M10.6": 0}
 
             def service(sample=plc):
@@ -423,12 +501,15 @@ class PlcCollectorTests(unittest.TestCase):
             self.assertEqual(manager.vision_write_status()["state"], "waiting-done")
             manager.offer_vision_result(cycle, visit, "DUPLICATE", "ok")
             clock.return_value = 100.999
+            before_deadline = list(methods)
             self.assertEqual(service(), 101.0)
             self.assertEqual(len(writes), 3)
+            self.assertEqual(methods, before_deadline)
             clock.return_value = 101.0
             service()
             self.assertEqual(writes[3:], [{"M10.4": 1}])
             self.assertEqual(manager.vision_write_status()["state"], "sent")
+            self.assertEqual(methods[-4:], ["login", "get_permission", "write", "logout"])
 
             # The next PLC poll still clears the bits after the robot has returned to ready.
             report(6)

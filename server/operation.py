@@ -1808,7 +1808,10 @@ class Workcell:
                     "stageIndex": index,
                     "stageProgress": 0,
                     "plc": {"io": plc.io, "registers": plc.registers, "step": index + 1, "captureSeq": 0},
-                    "abb": _enrich_abb(abb.model_dump(exclude={"running"}, exclude_none=True)),
+                    "abb": _enrich_abb({
+                        **abb.model_dump(exclude={"running"}, exclude_none=True),
+                        "observedAtMs": self.last_packet_ms.get("abb"),
+                    }),
                     "captures": [],
                 }
             abb_live = None
