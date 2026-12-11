@@ -303,6 +303,26 @@ for (const folder of ["", "monitor/"]) {
       gantry.setOpening(.12);
       apply(412, 180);
       assert.ok(jawBottom() - beltTop >= .0009 && jawBottom() - beltTop < .004);
+      const pickup = gantry.grip.getWorldPosition(new Vector3());
+      uv.alignInfraredTo(pickup);
+      const lamp = uv.getLampCenter(new Vector3());
+      const beltBounds = uv.getBeltBounds(new Box3());
+      const center = beltBounds.getCenter(new Vector3());
+      new Group().add(board.shape);
+      board.shape.position.set(lamp.x, beltTop + board.footprint.y, center.z + .045);
+      board.shape.rotation.set(.1, .8, .05);
+      assert.ok(uv.seatWorkpiece(board.shape, board.footprint.y));
+      const seated = new Box3().setFromObject(board.shape, true);
+      assert.ok(Math.abs(seated.min.y - beltTop) < 1e-7);
+      assert.ok(Math.abs(seated.getCenter(new Vector3()).z - center.z) < 1e-7);
+      assert.ok(Math.abs(seated.max.z - seated.min.z - board.footprint.x) < 1e-7);
+      assert.ok(seated.min.z > beltBounds.min.z && seated.max.z < beltBounds.max.z);
+      uv.setGuideOpening(1);
+      const leftGuide = new Box3().setFromObject(belt.model.getObjectByName(belt.asset.nodeBindings.left), true);
+      const rightGuide = new Box3().setFromObject(belt.model.getObjectByName(belt.asset.nodeBindings.right), true);
+      assert.ok(leftGuide.max.z < seated.min.z && rightGuide.min.z > seated.max.z);
+      assert.ok(uv.advanceSeatedWorkpieces([board.shape], Infinity, false));
+      assert.ok(board.shape.position.distanceTo(pickup) < .002);
       const drop = apply(10, 180);
       const dropHeight = jawBottom();
       gantry.setY(drop.y);
@@ -530,6 +550,7 @@ test("OK boards use two box slots and the NG board stays in the waste tray durin
     assert.ok(handoffGrip.distanceTo(motion.uvDwell) < .01);
     draw("abb_route_after_inspection", .73);
     assert.ok(pcb.group.position.equals(motion.uvDwell));
+    assert.ok(Math.abs(pcb.group.rotation.y - motion.uvBoardYaw) < 1e-7);
     for (const time of [.05, .16, .8]) {
       const cure = draw("uv_convey_and_cure", time);
       assert.ok(pcb.group.position.equals(motion.uvDwell));

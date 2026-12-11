@@ -132,7 +132,9 @@ test("each live PCB waits at the infeed sensor before the robot and UV handoffs"
     advanceWorkpiece() { assert.fail("The infeed belt must never advance the PCB"); },
   });
   const uv = Object.assign(Object.create(Conveyor.prototype), {
+    root: new Object3D(), beltSurface: new Vector3(), parentRotation: new Quaternion(), ultraviolet: true,
     setDirection() {}, setInfrared() {}, setTravel() {},
+    setGuideOpening(opening) { this.opening = opening; },
     advanceWorkpiece(board, distance, reverse) {
       const travel = reverse ? distance : -distance;
       board.position.x += travel;
@@ -179,10 +181,14 @@ test("each live PCB waits at the infeed sensor before the robot and UV handoffs"
   robot.tcp.position.set(.12, .6, .2);
   sample({ "Q1.5": 1, "M10.4": 1, "M10.5": 1 });
   assert.ok(group.position.distanceTo(new Vector3(.12, .6, .2 + processModel.robotGripOffset)) < 1e-6);
+  group.rotation.set(.3, .7, .1);
   sample({ "I3.6": 1 });
   abb.io.DO10_4 = 1;
   delete abb.goShuchu;
   assert.ok(group.position.equals(uvDwell));
+  const acrossBelt = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), Math.PI / 2);
+  assert.ok(group.quaternion.angleTo(acrossBelt) < 1e-7);
+  assert.equal(uv.opening, 1);
   sample({ "I3.6": 0, "Q8.7": 1 });
   assert.ok(group.position.x < uvDwell.x);
   const beforeReverse = group.position.x;
@@ -196,9 +202,11 @@ test("each live PCB waits at the infeed sensor before the robot and UV handoffs"
   assert.ok(uvTravel < 0);
   sample({ "M4.4": 1 });
   assert.ok(group.position.equals(uvExit));
+  assert.equal(uv.opening, 0);
   assert.equal(runtime.ioTravel.uv, uvTravel);
   sample({ "M4.4": 0, "Q1.7": 0, "Q8.7": 0 });
   assert.equal(runtime.livePart.carrier, "gantry");
+  assert.ok(group.quaternion.angleTo(acrossBelt) < 1e-7);
   grip.position.set(.85, .25, 0);
   sample({});
   assert.ok(group.position.equals(grip.position));
@@ -391,29 +399,31 @@ test("manual UV transport seats a nearby PCB, preserves its position across stop
   grab();
   assert.equal(release(.020).carrier, "uv");
   const seated = localBoard();
-  assert.ok(seated.distanceTo(new Vector3(.27, .05 + lift / beltRoot.scale.y, .03)) < 1e-7);
+  const expectedSeat = new Vector3(.27, .05 + lift / beltRoot.scale.y, 0);
+  assert.ok(seated.distanceTo(expectedSeat) < 1e-7, `${seated.toArray()} differs from ${expectedSeat.toArray()}`);
+  const acrossBelt = beltRoot.quaternion.clone().multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), Math.PI / 2));
+  assert.ok(board.quaternion.angleTo(acrossBelt) < 1e-7);
   sample({ "Q8.4": 1, "Q8.7": 0 });
   assert.ok(localBoard().distanceTo(seated) < 1e-7);
   sample({ "Q8.4": 0, "Q8.7": 1 });
   const moving = localBoard();
   assert.ok(moving.x < seated.x);
   assert.ok(Math.abs(moving.y - seated.y) < 1e-7 && Math.abs(moving.z - seated.z) < 1e-7);
-  sample({ "M4.4": 1 });
-  assert.ok(localBoard().distanceTo(moving) < 1e-7);
-
   runtime.saveManualPcbSnapshot();
   const refreshed = liveGantry(t, "manual", storage);
   assert.equal(refreshed.sample({}), "uv");
   assert.ok(refreshed.board.position.equals(board.position));
 
   runtime.handlers.readConveyorDirections = () => ({ uv: "reverse" });
-  sample({ "M4.4": 0 });
+  sample({});
+  assert.ok(localBoard().distanceTo(seated) < 1e-7);
+  sample({ "M4.4": 1 });
   assert.ok(localBoard().distanceTo(seated) < 1e-7);
   runtime.handlers.readConveyorDirections = () => ({ uv: "forward" });
-  for (let i = 0; i < 90; i++) sample({ "M4.4": 0 });
-  assert.ok(Math.abs(localBoard().x - uv.infraredStopX) < 1e-7);
-  grip.position.copy(board.position);
+  sample({ "M4.4": 0 });
+  grip.position.copy(uv.getBeltPoint(uv.infraredStopX, new Vector3())).y += lift;
   assert.equal(sample({ "Q1.7": 0, "M4.4": 1 }), "gantry");
+  assert.ok(board.position.equals(grip.position));
   grip.position.y += .12;
   assert.equal(sample({ "Q1.7": 1 }), "released");
   assert.ok(board.position.equals(grip.position));
@@ -737,6 +747,7 @@ test("both running belts reverse their texture travel without restarting or bypa
   let direction = "forward";
   const beltModel = () => Object.assign(Object.create(Conveyor.prototype), {
     setInfrared() {},
+    setGuideOpening() {},
     setDirection(reversed) { this.reversed = reversed; },
     setTravel(distance) { this.travel = distance; },
   });

@@ -4,7 +4,7 @@ import { CONVEYOR_ARRIVAL, INFEED_SPEED, infeedRuns, type InfeedSignals } from "
 import { gantryAxes, gantryModelPosition, gantryPositionMm, GANTRY_PLC } from "../sim/gantryFeedback";
 import { GANTRY_GRIPPER_CLOSED_LEVEL, ROBOT_STATE_SIGNAL, WORKCELL_POINTS } from "../sim/workcellIo";
 import type { BlueprintLiveTelemetry, BlueprintProgram, BlueprintRunStatus, BlueprintStep } from "../blueprint/types";
-import { Conveyor, Dispenser, Gantry, Robot, VisionCamera } from "./devices";
+import { Conveyor, Dispenser, Gantry, Robot, UV_BOARD_YAW, VisionCamera } from "./devices";
 import { dispenserOutlets, glueBoardTarget, infeedSensorPosition, levelWorkpiecePose, robotForwardAngle, robotPark, swingToWaste, wasteToolOrientation,
   type WorkpieceMotion, type WorkpieceOrientation } from "./workpieceMotion";
 import { inspectionFromIo, nearBoardPlacement, type WasteBoardPose, type BoardTrayContents, type InspectionDecision } from "./workpiecePlacement";
@@ -162,7 +162,6 @@ interface CalibratedAnchors {
   uvDwell: Vector3;
   uvExit: Vector3;
   uvYaw: number;
-  deliveryYaw: number;
   gantryPickX: number;
   gantryPickY: number;
   gantryDropX: number;
@@ -185,8 +184,7 @@ function calibrateAnchors(scene: ChoreographyScene): CalibratedAnchors {
   const uvEntry = motion?.uvEntry.clone() ?? new Vector3().fromArray(WORKPIECE.uvIn);
   const uvDwell = motion?.uvDwell.clone() ?? new Vector3().fromArray(WORKPIECE.uvDwell);
   const uvExit = motion?.uvExit.clone() ?? new Vector3().fromArray(WORKPIECE.gantryIn);
-  const deliveryYaw = Math.atan2(uvDwell.x - armOrigin.x, uvDwell.z - armOrigin.z);
-  const uvYaw = motion?.beltYaw ?? 0;
+  const uvYaw = motion?.uvBoardYaw ?? UV_BOARD_YAW;
 
   const outlets = dispenserOutlets(parent, scene.glue);
   const { x, y, z } = outlets.retracted;
@@ -218,7 +216,6 @@ function calibrateAnchors(scene: ChoreographyScene): CalibratedAnchors {
     uvDwell,
     uvExit,
     uvYaw,
-    deliveryYaw,
     gantryPickX,
     gantryPickY,
     gantryDropX: GANTRY.dropX + (motion?.slideDropX ?? 0),
@@ -556,7 +553,7 @@ function evaluateStep(
       if (t >= .58 && s.robotOpening >= .65) {
         s.pcbCarrier = "uv";
         s.pcbPos.copy(anchors.uvDwell);
-        s.pcbYaw = anchors.deliveryYaw;
+        s.pcbYaw = anchors.uvYaw;
       }
       break;
     }
@@ -693,7 +690,7 @@ function evaluateStep(
       if (step.active && (s.pcbCarrier === "belt" || s.pcbCarrier === "robot")) {
         s.pcbCarrier = "uv";
         s.pcbPos.copy(anchors.uvDwell);
-        s.pcbYaw = anchors.deliveryYaw;
+        s.pcbYaw = anchors.uvYaw;
       }
       break;
     case "abb_move_to": {
@@ -927,7 +924,7 @@ export class BlueprintRunner {
       if (overrides[PROCESS.uvPlacementSignal] === true && (state.pcbCarrier === "robot" || state.pcbCarrier === "belt")) {
         state.pcbCarrier = "uv";
         state.pcbPos.copy(anchors.uvDwell);
-        state.pcbYaw = anchors.deliveryYaw;
+        state.pcbYaw = anchors.uvYaw;
       }
       if (overrides[CONVEYOR_ARRIVAL.uv] === true && state.pcbCarrier === "uv") state.pcbPos.copy(anchors.uvExit);
 
@@ -1068,7 +1065,9 @@ export class BlueprintRunner {
     if (uv) {
       uv.action.setDirection(uvReverse);
       uv.action.setTravel(state.uvTravel);
-      uv.action.setGuideOpening(state.uvBeltOn && !state.uvInfrared ? 0.85 : 0);
+      const delivering = state.pcbCarrier === "robot" && state.verdict === "ok";
+      const needsClearance = delivering || (!state.uvInfrared && (state.uvBeltOn || state.pcbCarrier === "uv"));
+      uv.action.setGuideOpening(needsClearance ? 1 : 0);
       uv.action.setActive(state.uvLampOn);
       uv.action.setInfrared(state.uvInfrared);
     }

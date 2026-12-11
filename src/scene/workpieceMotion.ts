@@ -1,7 +1,7 @@
 import { Matrix4, Object3D, Quaternion, Vector3 } from "three";
 import { clamp, lerp, PROCESS, smooth, type SimulationFrame } from "../sim/types";
 import { CONVEYOR_REFERENCE_MOUNTS, type Instance } from "./document";
-import { Conveyor, Dispenser, Gantry, Robot, VisionCamera } from "./devices";
+import { Conveyor, Dispenser, Gantry, Robot, UV_BOARD_YAW, VisionCamera } from "./devices";
 import type { Board } from "./Board";
 import type { InspectionDecision, WasteBoardPose } from "./workpiecePlacement";
 
@@ -142,8 +142,7 @@ export class WorkpieceMotion {
   readonly uvDwell: Vector3;
   readonly uvExit: Vector3;
   readonly infeedYaw: number;
-  readonly deliveryYaw: number;
-  readonly beltYaw: number;
+  readonly uvBoardYaw: number;
   private readonly armOrigin: Vector3;
   private readonly armForward: number;
   private readonly outlets: ReturnType<typeof dispenserOutlets>;
@@ -205,8 +204,7 @@ export class WorkpieceMotion {
     this.armForward = robotForwardAngle(parent, robot.group, this.armOrigin);
     const heading = (point: Vector3) => Math.atan2(point.x - this.armOrigin.x, point.z - this.armOrigin.z);
     this.infeedYaw = heading(this.pickup);
-    this.deliveryYaw = heading(this.uvEntry);
-    this.beltYaw = Math.atan2(this.uvExit.z - this.uvEntry.z, this.uvEntry.x - this.uvExit.x);
+    this.uvBoardYaw = Math.atan2(this.uvExit.z - this.uvEntry.z, this.uvEntry.x - this.uvExit.x) + UV_BOARD_YAW;
 
     this.outlets = dispenserOutlets(parent, dispenser);
     this.outletOffset = this.outlets.retracted.clone().sub(nominalOutlet);

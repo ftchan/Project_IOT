@@ -17,7 +17,7 @@ import type { BlueprintLiveTelemetry, BlueprintProgram, BlueprintRunStatus } fro
 import { isRobotIoAddress } from "../blueprint/plcMemoryMap";
 import { ASSETS, DEFAULT_WORKBENCH_ID, FINISHED_BOX, WASTE_TRAY, getAssetFile, modelUrl, referencedModels, ROBOT_MODEL, sceneRobotJoints, usesRobotTool, type Asset, type AssetKind, type Instance, type Quaternion as Rotation, type SceneBundle } from "./document";
 import { BlueprintRunner, type ChoreographyScene } from "./BlueprintChoreography";
-import { Conveyor, Dispenser, Gantry, Robot, VisionCamera, type WristTool } from "./devices";
+import { Conveyor, Dispenser, Gantry, Robot, UV_BOARD_YAW, VisionCamera, type WristTool } from "./devices";
 import { canPlaceInWasteTray, infeedSensorPosition, WorkpieceMotion } from "./workpieceMotion";
 import { BoardTrayContents, finishedBoardSlots, inspectionFromIo, makeTrayVisual, nearBoardPlacement, recordedWasteLanding, wasteTrayPose, type BoardPose, type WasteBoardPose, type InspectionDecision } from "./workpiecePlacement";
 import { Board } from "./Board";
@@ -114,8 +114,6 @@ const schedule = PROCESS.timeline;
 const { workpiece } = PROCESS;
 const uvApproachDistance = workpiece.uvIn[0] - workpiece.uvDwell[0];
 const uvExitDistance = workpiece.uvDwell[0] - workpiece.gantryIn[0];
-const uvDeliveryYaw = Math.atan2(workpiece.uvIn[0] - PROCESS.robotBase.position[0],
-  workpiece.uvIn[2] - PROCESS.robotBase.position[2]);
 const maxTracePoints = PROCESS.trajectoryPointLimit;
 const traceSpacingSquared = 1e-8;
 const monitorFrameInterval = 1000 / 60;
@@ -1364,11 +1362,14 @@ export class Runtime {
       if (saved) {
         this.manualRobotClosed = saved.robotClosed;
         this.manualGantryClosed = saved.gantryClosed;
+        const uv = this.device("uv")?.action;
+        const underside = pcb.pcb?.footprint.y ?? PROCESS.workpieceSize[1] / 2;
         this.manualPcbs = saved.boards.map(({ carrier, position, rotation }, index) => {
           const group = index === 0 ? pcb.group : this.cloneManualPcb(pcb);
           if (index > 0) parent.add(group);
           group.position.fromArray(position);
           group.quaternion.fromArray(rotation);
+          if (carrier === "uv" && uv instanceof Conveyor) uv.seatWorkpiece(group, underside);
           return { group, carrier };
         });
       } else {
@@ -1922,6 +1923,7 @@ export class Runtime {
       signals.set("uv-sensor", infeed.uvArrived);
     }
     const slideClosed = signals.get("gantry-gripper");
+    const uvJustArrived = infeed.uvArrived && this.ioActions.get("uv-sensor") === false;
     for (const action of this.ioActions.keys()) {
       if (!signals.has(action)) this.setIoAction(action, undefined);
     }
@@ -2006,6 +2008,12 @@ export class Runtime {
       ];
       let queueChanged = false;
       let snapshotChanged = false;
+      // Align the leading PCB before checking a jaw closure in the same PLC sample.
+      if (uvJustArrived && !uvReverse && uv instanceof Conveyor) {
+        const seated = boards.filter(board => board.carrier === "uv").map(board => board.group);
+        snapshotChanged = uv.advanceSeatedWorkpieces(seated, Infinity, false);
+        if (snapshotChanged) this.invalidate();
+      }
       for (const { carrier, grip, closed, wasClosed } of clamps) {
         let board = boards.find(item => item.carrier === carrier);
         if (!board && grip && closed === true && wasClosed !== true) {
@@ -2058,6 +2066,7 @@ export class Runtime {
         this.invalidate();
       }
       if (infeedRunning) this.moveIoBelt("belt", infeedTravel);
+      if (uv instanceof Conveyor) uv.setGuideOpening(boards.some(board => board.carrier === "uv") ? 1 : 0);
       if (uvRunning) {
         if (uv instanceof Conveyor) {
           const seated = boards.filter(board => board.carrier === "uv").map(board => board.group);
@@ -2069,6 +2078,11 @@ export class Runtime {
     }
 
     if (resetCycleActive || (!productionActive && !manualPreview && !finishingGantry) || halted) {
+      if (uv instanceof Conveyor) {
+        const occupied = manualBoards?.some(board => board.carrier === "uv") ||
+          this.processingLiveWorkpiece && this.livePart.carrier === "uv" && !this.livePart.atSensor;
+        uv.setGuideOpening(occupied ? 1 : 0);
+      }
       if (this.processingLiveWorkpiece || this.ioInfeedRunning || reset) {
         if (!finishingGantry && this.processingLiveWorkpiece && (end?.status === "ok" || end?.status === "ng") && end.cycleId === this.liveCycleId) {
           if (pcb) this.placeObservedBoard(pcb, end.status, end.cycleId);
@@ -2111,6 +2125,7 @@ export class Runtime {
     if (uvPlacement === true && !part.uvPlaced && canPassToUv) {
       const uvHandoff = this.workpieceMotion?.uvDwell ?? this.temp.fromArray(workpiece.uvDwell);
       pcb.group.position.copy(uvHandoff);
+      if (uv instanceof Conveyor) uv.alignWorkpiece(pcb.group);
       part.carrier = "uv";
       part.closed = part.atSensor = part.sensorConfirmed = false;
       part.uvPlaced = true;
@@ -2125,6 +2140,7 @@ export class Runtime {
       const target = this.workpieceMotion?.uvExit;
       if (target) pcb.group.position.copy(target);
       else if (uv instanceof Conveyor) uv.advanceWorkpiece(pcb.group, Infinity);
+      if (uv instanceof Conveyor) uv.alignWorkpiece(pcb.group);
       part.atSensor = part.sensorConfirmed = true;
       this.invalidate();
     }
@@ -2141,7 +2157,10 @@ export class Runtime {
     }
     if (infeedRunning) this.moveIoBelt("belt", infeedTravel);
     if (uvRunning) this.moveIoBelt("uv", uvTravel);
-    if (uv instanceof Conveyor) uv.setInfrared(Boolean(signals.get("uv-sensor") || (onUv && part.atSensor)));
+    if (uv instanceof Conveyor) {
+      uv.setGuideOpening(onUv && !part.atSensor ? 1 : 0);
+      uv.setInfrared(Boolean(signals.get("uv-sensor") || (onUv && part.atSensor)));
+    }
 
     const observed = plc ? inspectionFromIo(plc, points) : null;
     const inspectionDone = Boolean(plc?.[PROCESS.visionSignals.done]);
@@ -2340,7 +2359,7 @@ export class Runtime {
         : nominalTravel;
       uv.setActive(frame.plc.uvLampOn);
       uv.setTravel(this.compactLayout ? -uvTravel : uvTravel);
-      uv.setGuideOpening(decision === "ok" && t >= schedule.uvMove && t < schedule.uvEnd ? .85 : 0);
+      uv.setGuideOpening(decision === "ok" && t >= schedule.inspectionExit && t < schedule.uvEnd ? 1 : 0);
       uv.setInfrared(decision === "ok" && t >= schedule.uvEnd && t < schedule.gantryGrasp);
     }
     if (belt instanceof Conveyor) {
@@ -2387,7 +2406,6 @@ export class Runtime {
       return;
     }
 
-    this.boardRotation.identity();
     if (t >= schedule.robotGrasp && (!robotReleased || !decision || (decision === "ng" && !waste)) &&
         robot instanceof Robot) {
       const direction = robot.tcp.getWorldDirection(this.boardDirection);
@@ -2401,7 +2419,6 @@ export class Runtime {
     }
     if (decision === "ok" && t >= schedule.gantryGrasp && !gantryReleased && gantry instanceof Gantry && gantry.grip) {
       parent.worldToLocal(gantry.grip.getWorldPosition(position));
-      if (motion) this.boardRotation.setFromAxisAngle(verticalAxis, motion.beltYaw);
     } else if (t < schedule.robotGrasp || !robotReleased || !decision) {
       this.positionBoardAtInfeed(pcb);
       return;
@@ -2412,12 +2429,10 @@ export class Runtime {
       if (motion) {
         if (travel < uvApproachDistance) position.lerpVectors(motion.uvEntry, motion.uvDwell, approach);
         else position.lerpVectors(motion.uvDwell, motion.uvExit, exit);
-        this.boardRotation.setFromAxisAngle(verticalAxis, lerp(motion.deliveryYaw, motion.beltYaw, approach));
       } else if (travel >= uvApproachDistance) {
         position.fromArray(points.uvDwell).lerp(this.temp.fromArray(points.gantryIn), exit);
       } else {
         position.fromArray(points.uvIn).lerp(this.temp.fromArray(points.uvDwell), approach);
-        if (this.compactLayout) this.boardRotation.setFromAxisAngle(verticalAxis, uvDeliveryYaw * (1 - approach));
       }
     }
     const reference = this.compactLayout ? points.infeed : points.fixture;
@@ -2428,8 +2443,7 @@ export class Runtime {
       position.add(this.temp.fromArray(pcb.instance.position)).sub(this.temp.fromArray(reference));
     }
     board.position.copy(position);
-    if (motion) board.quaternion.copy(this.boardRotation);
-    else board.quaternion.fromArray(pcb.instance.rotation).premultiply(this.boardRotation);
+    board.quaternion.setFromAxisAngle(verticalAxis, motion?.uvBoardYaw ?? UV_BOARD_YAW);
   }
 
   private setRobotPose(robot: Robot, frame: Frame) {

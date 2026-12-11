@@ -147,7 +147,7 @@ test("Blockly debug stops each conveyor at its own simulated sensor", () => {
 test("blueprint simulation overrides drive the scene and expose the effective I/O", () => {
   const { scene, belt, uv, board } = createScene();
   scene.motion = { infeed: new Vector3(.4, 0, 0), pickup: new Vector3(-.35, 0, 0),
-    uvEntry: new Vector3(.283, .84, .48), uvDwell: new Vector3(.12, .84, .48), uvExit: new Vector3(-.78, .84, .48), beltYaw: 0 };
+    uvEntry: new Vector3(.283, .84, .48), uvDwell: new Vector3(.12, .84, .48), uvExit: new Vector3(-.78, .84, .48), uvBoardYaw: Math.PI / 2 };
   const gantry = { setX(x) { this.x = x; }, setY(y) { this.y = y; }, setOpening(value) { this.opening = value; } };
   const camera = { setFlash(value) { this.on = value; }, getLensCenter() { return null; } };
   const glue = { getOutlet(out) { return out.set(.8, 1, .5); }, setNeedleExtension(value) { this.extension = value; }, setResinEndpoint() {} };
@@ -290,7 +290,7 @@ test("standard automatic blueprint shows both complete PLC-controlled branches",
   scene.motion = {
     infeed: new Vector3(.4, 0, 0), pickup: new Vector3(-.35, 0, 0),
     uvEntry: new Vector3(.283, .84, .48), uvDwell: new Vector3(.12, .84, .48), uvExit: new Vector3(-.78, .84, .48),
-    beltYaw: 0,
+    uvBoardYaw: Math.PI / 2,
   };
   const runner = new BlueprintRunner();
   const [reject, accept] = program.steps.flatMap((step, index) =>
@@ -340,10 +340,11 @@ test("standard automatic blueprint shows both complete PLC-controlled branches",
   assert.ok(board.position.equals(scene.motion.uvDwell));
   assert.equal(uv.travel, 0);
   assert.equal(uv.lamp, true);
-  assert.equal(uv.opening, 0);
+  assert.equal(uv.opening, 1);
   draw("uv_convey_to_infrared", .96, decisions);
   assert.equal(uv.lamp, false);
   assert.equal(uv.infrared, true);
+  assert.equal(uv.opening, 0);
   const picked = draw("gantry_pick_pcb", .95, decisions);
   assert.equal(picked.io["Q1.7"], false);
   assert.ok(picked.activeSignals.includes("Q1.7 = 0 滑台夹爪闭合"));

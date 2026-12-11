@@ -8,6 +8,7 @@ type Bindings = Record<string, string>;
 export type WristTool = { model: Group; bindings: Bindings };
 const Y = new Vector3(0, 1, 0);
 const spin = new Quaternion();
+export const UV_BOARD_YAW = Math.PI / 2;
 const at = (root: Object3D, bindings: Bindings, role: string) => root.getObjectByName(bindings[role] ?? "");
 
 function metalBlock(geometry: BoxGeometry, material: Material | Material[], center: Vec3, size: Vec3) {
@@ -707,10 +708,11 @@ export class Conveyor {
   private sensorLight: PointLight | undefined;
   private readonly localProbe = new Vector3();
   private readonly scaleProbe = new Vector3();
+  private readonly parentRotation = new Quaternion();
 
   constructor(private readonly root: Object3D, bindings: Bindings, private readonly ultraviolet: boolean, driven: boolean, levelBelt = false) {
-    this.left = restRotation(at(root, bindings, "left"), Y);
-    this.right = restRotation(at(root, bindings, "right"), Y);
+    this.left = restRotation(bindings.left ? at(root, bindings, "left") : undefined, Y);
+    this.right = restRotation(bindings.right ? at(root, bindings, "right") : undefined, Y);
     const surface = at(root, bindings, "surface") ?? at(root, bindings, "belt");
     if (levelBelt && surface) this.levelWorkingSurface(surface);
     if (surface) {
@@ -869,6 +871,13 @@ export class Conveyor {
     return target.copy(this.beltBox).applyMatrix4(this.root.matrixWorld);
   }
 
+  alignWorkpiece(pcbGroup: Object3D) {
+    if (!this.beltSurface || !pcbGroup.parent) return;
+    this.root.getWorldQuaternion(pcbGroup.quaternion);
+    pcbGroup.quaternion.premultiply(pcbGroup.parent.getWorldQuaternion(this.parentRotation).invert());
+    if (this.ultraviolet) pcbGroup.rotateY(UV_BOARD_YAW);
+  }
+
   seatWorkpiece(pcbGroup: Object3D, undersideOffset: number) {
     const { beltBox, beltSurface } = this;
     const parent = pcbGroup.parent;
@@ -881,15 +890,17 @@ export class Conveyor {
         underside.x < beltBox.min.x || underside.x > beltBox.max.x ||
         underside.z < beltBox.min.z || underside.z > beltBox.max.z) return false;
 
-    const center = this.root.worldToLocal(pcbGroup.getWorldPosition(this.localProbe));
-    center.y += rise;
-    pcbGroup.position.copy(parent.worldToLocal(this.root.localToWorld(center)));
+    const longitudinal = this.root.worldToLocal(pcbGroup.getWorldPosition(this.localProbe)).x;
+    const surfacePoint = this.root.localToWorld(this.localProbe.copy(beltSurface).setX(longitudinal));
+    this.alignWorkpiece(pcbGroup);
+    pcbGroup.position.copy(parent.worldToLocal(surfacePoint)).add(
+      this.localProbe.set(0, undersideOffset * pcbGroup.scale.y, 0).applyQuaternion(pcbGroup.quaternion));
     return true;
   }
 
   advanceSeatedWorkpieces(boards: readonly Object3D[], meters: number, reverse: boolean) {
     const { beltBox, infraredLocalX } = this;
-    if (!boards.length || !beltBox || infraredLocalX === undefined) return;
+    if (!boards.length || !beltBox || infraredLocalX === undefined) return false;
 
     this.root.updateWorldMatrix(true, false);
     const axisScale = this.scaleProbe.setFromMatrixColumn(this.root.matrixWorld, 0).length();
@@ -901,7 +912,7 @@ export class Conveyor {
     // Stop the group together at the first board's limit so their spacing is preserved.
     const available = Math.min(...centers.map(center => direction * (stop - center.x)));
     const travel = direction * Math.min(meters / axisScale, Math.max(0, available));
-    if (travel === 0) return;
+    if (travel === 0) return false;
 
     boards.forEach((board, index) => {
       const center = centers[index];
@@ -909,6 +920,7 @@ export class Conveyor {
       const position = this.root.localToWorld(center);
       board.position.copy(board.parent ? board.parent.worldToLocal(position) : position);
     });
+    return true;
   }
 
   getQueuedInfeedPoint(index: number, boardLength: number, target: Vector3) {
