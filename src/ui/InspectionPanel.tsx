@@ -27,6 +27,7 @@ import {
 import { VisionRecordDialog } from "../vision/VisionRecordDialog";
 import { PhotoPreviewDialog } from "../vision/PhotoPreview";
 import type { VisionRecordSelection } from "../vision/VisionResults";
+import { useUsbCamera } from "../vision/useUsbCamera";
 import { CameraCapture } from "../vision/CameraCapture";
 import { Button, ResultBadge } from "./common";
 import { InspectionRecordPicker } from "./InspectionRecordPicker";
@@ -244,6 +245,19 @@ function AnnouncedInspection({ event }: { event: QualityAnnouncement }) {
   </>;
 }
 
+function WorkstationPreview() {
+  // An empty device selection follows the shared workstation camera.
+  const camera = useUsbCamera(true, "");
+  return <div className="camera-feed">
+    {camera.preview && <img key={camera.preview} src={camera.preview} alt="工作站相机实时预览"
+      onError={() => camera.previewFailed(camera.preview)} />}
+    {(!camera.preview || camera.problem) && <div className="camera-placeholder">
+      <span role="status">{camera.problem || "正在连接工作站相机…"}</span>
+      {!camera.opening && <Button onClick={camera.detectConnection}>重新连接</Button>}
+    </div>}
+  </div>;
+}
+
 export function InspectionPanel({
   selection,
   onSelect,
@@ -403,6 +417,7 @@ export function InspectionPanel({
           </Button>
         </div>
       )}
+      {!localHost() && selection.kind === "latest" && <WorkstationPreview />}
       {localHost() && selection.kind === "latest" && <CameraCapture reviewOnCapture showImageCapture onCaptured={session => {
         captureVersion.current++;
         setLatest(session);

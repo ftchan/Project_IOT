@@ -466,7 +466,7 @@ export function Header({
       : connection;
 
   return (
-    <header ref={headerRef} className="topbar" inert={inert}>
+    <header ref={headerRef} className="topbar" data-lan={!localHost() || undefined} inert={inert}>
       <div className="topbar-bar">
         <div className="brand">
           <strong>慧眼涂芯 · PCBA 数字孪生系统</strong>

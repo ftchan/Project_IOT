@@ -2184,6 +2184,24 @@ svg {
   .workspace-tabs[data-slot="tabs-list"] { width: 100%; gap: 0; }
   .workspace-tabs [role="tab"] { flex: 1 1 0; min-width: 0; }
 }
+/* The LAN monitor has only two tabs, even at desktop widths. */
+@media (min-width: 860px) {
+  .topbar[data-lan] .topbar-bar {
+    grid-template-columns: max-content minmax(0, 1fr) max-content;
+    grid-template-rows: 56px;
+    min-height: 56px;
+  }
+  .topbar[data-lan] nav { grid-area: auto; }
+  .topbar[data-lan] .workspace-tabs[data-slot="tabs-list"] {
+    width: auto;
+    gap: clamp(6px, 1vw, 18px);
+  }
+  .topbar[data-lan] .workspace-tabs [role="tab"] {
+    flex: none;
+    padding-inline: clamp(8px, .85vw, 16px);
+  }
+  .topbar[data-lan] .workspace-tabs [role="tab"] svg { display: block; }
+}
 @media (max-width: 780px) {
   :root { --edge: 12px; }
   .app { overflow: clip; }
