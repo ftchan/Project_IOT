@@ -19,7 +19,10 @@ self.onmessage = ({ data: { url, port } }: MessageEvent<Connect>) => {
     self.postMessage(event);
   };
   self.onmessage = ({ data }: MessageEvent<Control>) => {
-    if (socket.readyState === WebSocket.OPEN) socket.send(data);
+    if (socket.readyState !== WebSocket.OPEN) return;
+    socket.send(data);
+    // WebSocket ordering puts the resume instruction ahead of the first audio frame.
+    if (data === "resume_listening") streaming = true;
   };
   port.onmessage = ({ data }: MessageEvent<ArrayBuffer>) => {
     if (!streaming || socket.readyState !== WebSocket.OPEN) return;

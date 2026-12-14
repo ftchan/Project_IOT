@@ -490,7 +490,7 @@ export function useSpeechPlayback(
     if (!systemVoice) throw new Error("当前浏览器未提供系统中文语音。");
     window.clearTimeout(resumeTimer.current);
     job.pauseRequested = true;
-    job.resumeDelayMs = job.afterMode === "listening" ? 160 : 120;
+    job.resumeDelayMs = job.afterMode === "listening" ? 20 : 120;
     if (!await suspend({ allowBargeIn: !job.inspection && job.afterMode !== "listening" })) throw new Error("暂时无法暂停监听，请重试播报。");
     if (active.current !== job) return;
     await speakPhrase(synthesis, text, systemVoice, rate, job);
@@ -502,7 +502,7 @@ export function useSpeechPlayback(
     if (!voice) throw new Error("当前浏览器未提供系统中文语音。");
     window.clearTimeout(resumeTimer.current);
     job.pauseRequested = true;
-    job.resumeDelayMs = job.afterMode === "listening" ? 160 : 120;
+    job.resumeDelayMs = job.afterMode === "listening" ? 20 : 120;
     if (!await suspend({ allowBargeIn: !job.inspection && job.afterMode !== "listening" })) throw new Error("暂时无法暂停监听，请重试播报。");
     if (active.current !== job) return;
 
@@ -615,7 +615,7 @@ export function useSpeechPlayback(
         job.onSegment?.(0, Math.round(buffer.duration * 1000));
         // Give the device buffer and the acoustic tail time to clear before reopening the mic.
         const outputLatency = (context.baseLatency || 0) + (context.outputLatency || 0.05);
-        job.resumeDelayMs = Math.ceil(outputLatency * 1000) + (job.afterMode === "listening" ? 120 : 60);
+        job.resumeDelayMs = Math.ceil(outputLatency * 1000) + (job.afterMode === "listening" ? 20 : 60);
         markPlaying(job);
         return true;
       } catch (audioError) {

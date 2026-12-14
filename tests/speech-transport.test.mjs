@@ -34,17 +34,19 @@ test("the speech worker forwards worklet frames only when recognition is ready f
   self.onmessage({ data: "suspend" });
   state("suspended", "playback");
   frame();
+  self.onmessage({ data: "resume_listening" });
+  frame(); // Speech can start before the server acknowledges resume.
   self.onmessage({ data: "monitor_wake" });
   state("suspended", "barge_in");
   frame();
   self.onmessage({ data: "resume" });
   state("listening", "wake");
   frame();
-  assert.deepEqual(sent, [audio, "suspend", "monitor_wake", audio, "resume", audio]);
+  assert.deepEqual(sent, [audio, "suspend", "resume_listening", audio, "monitor_wake", audio, "resume", audio]);
   assert.deepEqual(events.map(e => e.state ?? e.type), ["connected", "idle", "suspended", "suspended", "listening"]);
   socket.bufferedAmount = 300 * 1024;
   frame();
   assert.equal(events.at(-1).recoverable, false);
   assert.equal(socket.readyState, 3);
-  assert.equal(sent.length, 6);
+  assert.equal(sent.length, 8);
 });

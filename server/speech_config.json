@@ -9,6 +9,10 @@
   "idleTimeoutSeconds": 15,
   "hotwordsScore": 1.5,
   "hotwords": [
+    "工件",
+    "当前工件",
+    "工件编号",
+    "工件质检",
     "点云",
     "点云回放",
     "迹点云",

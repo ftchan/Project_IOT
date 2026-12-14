@@ -325,6 +325,50 @@ class SpeechTests(unittest.TestCase):
         self.assertEqual(self.events[-1]["state"], "idle")
 
 
+    def test_workpiece_homophone_in_partial_and_final(self):
+        self.assertIn("工件", self.settings.hotwords)
+        self.start_direct()
+        self.transcript("当前弓箭", final=False)
+        self.transcript("分析当前弓箭")
+        partial, final = [event for event in self.events if event["type"] == "transcript"]
+        self.assertEqual(partial["text"], "当前工件")
+        self.assertEqual(final["text"], "分析当前工件")
+        self.assertEqual(final["rawText"], "分析当前弓箭")
+
+    def test_wake_preserves_first_syllable_before_keyword_confirmation(self):
+        for _ in range(25):
+            self.recognition.accept(self.frame)
+        first = np.ones_like(self.frame)
+        self.recognition.accept(first)
+        for _ in range(19):
+            self.recognition.accept(self.frame)
+        with patch.object(self.recognition, "listen") as listen:
+            self.wake()
+        buffered = listen.call_args.args[0]
+        self.assertEqual(len(buffered), self.rate // 2)
+        np.testing.assert_array_equal(buffered[-21 * len(first):-20 * len(first)], first)
+
+    def test_resume_keeps_first_queued_frame(self):
+        audio, stop, pause, resume = speech_api.AudioFrames(self.rate), Event(), Event(), Event()
+        pause.set()
+        heard = []
+        def emit(event):
+            if event.get("state") == "suspended":
+                resume.set()
+                pause.clear()
+                audio.push(np.ones_like(self.frame))
+            elif event.get("state") == "listening":
+                audio.push(self.frame)
+
+        class Listener(Recognition):
+            def accept(self, samples):
+                heard.append(samples)
+                stop.set()
+
+        with patch.object(speech_api, "Recognition", Listener):
+            speech_api.recognize_frames(audio, self.recognition.engines, emit, stop, pause, resume, None, direct=False)
+        np.testing.assert_array_equal(heard[0], np.ones_like(self.frame))
+
     def test_wake_reply_suspend_and_resume_listening(self):
         self.assertEqual(self.events[0]["state"], "idle")
         self.assertEqual(self.events[0]["wakeReply"], "我在，请说")
@@ -400,6 +444,10 @@ class SpeechTests(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertEqual(correct_speech_text(raw), expected_text)
                 self.assertEqual(spoken_command(self.commands, raw), expected_cmd)
+
+        self.assertEqual(correct_speech_text("攻坚现在在哪里"), "工件现在在哪里")
+        self.assertEqual(correct_speech_text("查看哓箭的质检结果"), "查看工件的质检结果")
+        self.assertEqual(correct_speech_text("技术攻坚计划"), "技术攻坚计划")
 
         # Everyday prose must NOT be falsely rewritten.
         for prose in ("国际新闻今天有什么？", "昨夜下雨了", "为什么天空是蓝色的？"):

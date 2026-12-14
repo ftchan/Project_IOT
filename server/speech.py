@@ -21,7 +21,6 @@ from .speech_models import ASR, KWS, model_directory
 SAMPLE_RATE = 16000
 FRAME_MS = 20
 PRE_ROLL_MS = 500
-WAKE_LOOKBACK_MS = 240
 
 _NEGATION_RE = re.compile(r"(?:不要|不想|不能|不用|别|禁止|取消|不打开|不查看|不切换|不显示|不隐藏|不关闭|不启动|不运行)")
 _QUESTION_RE = re.compile(r"(?:[？?]|吗$|么$|能不能|可不可以|可以吗|是不是|是否|为什么|怎么|什么是|是什么|有哪些|多少|几点|在哪|哪里|如何)")
@@ -528,7 +527,7 @@ class Recognition:
             self.start_listening("wake")
             # Rewind across the KWS chunk and its lookahead so ASR hears speech
             # that began right after the wake word.
-            buffered = np.concatenate(tuple(self.history))[-self.rate * WAKE_LOOKBACK_MS // 1000:]
+            buffered = np.concatenate(tuple(self.history))
             self.history.clear()
             self.listen(buffered)
             return

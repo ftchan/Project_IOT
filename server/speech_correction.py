@@ -250,6 +250,9 @@ _DEFAULT_CORRECTIONS: dict[str, str] = {
     "攻序": "工序",
     "工需": "工序",
     "工絮": "工序",
+    "弓箭": "工件",
+    "宫箭": "工件",
+    "工俭": "工件",
     "工建": "工件",
     "工见": "工件",
     "工健": "工件",
@@ -575,6 +578,8 @@ def correct_speech_text(text: str) -> str:
     cleaned = _ACRONYM_SPACED_RE.sub(lambda m: re.sub(r"[\s/]+", "", m.group(1)).upper(), cleaned)
     # Layer 1: Exact domain & user-configured correction dictionary
     corrected = _apply_exact_corrections(cleaned)
+    # Common words such as 攻坚 are ambiguous outside workpiece queries.
+    corrected = re.sub(r"(?:攻坚|公检|恭俭|哓箭)(?=(?:现在)?(?:在哪|到哪|编号|的?质检|的?工序|的?进度))", "工件", corrected)
     # Layer 2: Phonetic sliding-window correction on Chinese runs >= 3 chars
     corrected = _HAN_RUN_RE.sub(lambda m: _correct_han_run(m.group(0)), corrected)
     return corrected

@@ -92,10 +92,12 @@ def recognize_frames(audio, recognition_engines, emit, stop, pause, resume_liste
         requested_barge = bool(barge_in is not None and barge_in.is_set() and not requested and not direct)
         if suspended != requested:
             suspended = requested
-            audio.drain()
-            audio.overflow.clear()
             missed_frames = silent_samples = 0
             if suspended:
+                # Both producers stop while paused. Frames queued after resume
+                # already belong to the new utterance.
+                audio.drain()
+                audio.overflow.clear()
                 monitoring_wake = False
                 recognition.suspend()
             elif requested_barge:
