@@ -394,7 +394,7 @@ test("hosted annotations follow the live camera and clear on loss without affect
   const announcements = [];
   const previews = [];
   const diagnostics = [];
-  // Polling and the overlay's 450 ms expiry must use the same clock.
+  // Polling and the overlay expiry must use the same clock.
   let now = 0;
   t.mock.method(performance, "now", () => now);
   const advance = (ms = 200) => act(async () => {
@@ -428,29 +428,31 @@ test("hosted annotations follow the live camera and clear on loss without affect
     const lost = { imageSizePx: [960, 540], boardCornersPx: null, capacitors: [], frameAgeMs: 0 };
     await act(async () => previews[2].resolve(Response.json(lost)));
     assert.ok(geometry());
-    await advance(50);
-    assert.doesNotMatch(geometry().textContent, /蓝色电容/);
-    assert.match(geometry().textContent, /绿色电容/);
     await advance(200);
-    assert.equal(geometry(), null);
-    await act(async () => previews[3].resolve(Response.json({ ...locatedBoard, frameAgeMs: 300 })));
+    assert.match(geometry().textContent, /蓝色电容/);
+    assert.match(geometry().textContent, /绿色电容/);
+    await act(async () => previews[3].resolve(Response.json(lost)));
+    assert.equal(geometry(), null, "The second missing board clears all geometry");
+    await advance(200);
+    await act(async () => previews[4].resolve(Response.json({ ...locatedBoard, frameAgeMs: 300 })));
     assert.ok(geometry());
     await advance(200);
-    assert.equal(geometry(), null, "An old camera frame must expire while the next request is pending");
+    assert.ok(geometry(), "Processing time must not consume the display window");
+    await advance(700);
+    assert.equal(geometry(), null, "A stalled request must not keep stale marks");
 
     // The hosted frame was sampled after queueing, not when the request began.
-    await advance(500);
-    await act(async () => previews[4].resolve(Response.json({ ...locatedBoard, beforeSampleMs: 400 })));
+    await act(async () => previews[5].resolve(Response.json({ ...locatedBoard, beforeSampleMs: 500 })));
     assert.ok(geometry());
-    for (let i = 5; i <= 6; i++) {
+    for (let i = 6; i <= 7; i++) {
       await advance(200);
       await advance(500);
       await act(async () => previews[i].resolve(Response.json(locatedBoard)));
-      assert.equal(geometry(), null);
-      assert.equal(document.body.textContent.includes("定位延迟"), i === 6);
+      assert.equal(Boolean(geometry()), i === 6, "One late result cannot displace the last good overlay");
+      assert.equal(document.body.textContent.includes("定位延迟"), i === 7);
     }
     await advance(200);
-    await act(async () => previews[7].resolve(Response.json(locatedBoard)));
+    await act(async () => previews[8].resolve(Response.json(locatedBoard)));
     assert.ok(geometry());
     assert.doesNotMatch(document.body.textContent, /定位延迟/);
 

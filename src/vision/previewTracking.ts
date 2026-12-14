@@ -1,7 +1,23 @@
 import type { Pixel, PreviewLocation } from "./api";
 
-// Dampen subpixel noise without trailing a moving workpiece or retaining
-// a target that disappeared. Coordinates refer to the downsampled frame.
+// Learned models return source pixels, while built-in registration uses a
+// 960 px long edge. A fallback on the same camera must not reset tracking.
+export function previewCoordinates(frame: PreviewLocation): PreviewLocation {
+  const [width, height] = frame.imageSizePx;
+  const scale = 960 / Math.max(width, height);
+  if (scale >= 1) return frame;
+  const size: Pixel = [Math.round(width * scale), Math.round(height * scale)];
+  const point = ([x, y]: Pixel): Pixel => [x * size[0] / width, y * size[1] / height];
+  return {
+    ...frame, imageSizePx: size,
+    boardCornersPx: frame.boardCornersPx?.map(point) ?? null,
+    boardVisibleEdgesPx: frame.boardVisibleEdgesPx?.map(edge => edge.map(point)),
+    capacitors: frame.capacitors.map(body => ({
+      ...body, centerPx: point(body.centerPx), contourPx: body.contourPx.map(point), pathPx: body.pathPx.map(point),
+    })),
+  };
+}
+
 function smooth(point: Pixel, previous?: Pixel): Pixel {
   if (!previous) return point;
   const dx = point[0] - previous[0];
@@ -41,6 +57,13 @@ type Body = PreviewLocation["capacitors"][number];
 // A missed detection can reuse geometry only until the original sample expires.
 // Keep each component on its own clock so a visible PCB cannot renew a lost lid.
 export const maxAgeMs = 450;
+export const holdMs = 900;
+
+export function displayUntil(sampled: number, received: number) {
+  // Bridge one missed poll even when most of the latency budget was spent
+  // matching. Never keep geometry more than 1.2 seconds after exposure.
+  return Math.min(received + holdMs, sampled + 1200);
+}
 
 export class PreviewCadence {
   private misses = 0;
@@ -60,15 +83,17 @@ export class PreviewCadence {
 export class PreviewTracker {
   private board?: PreviewLocation;
   private boardUntil = 0;
+  private boardMisses = 0;
   private edgesUntil = 0;
-  private bodies = new Map<Body["id"], { body: Body; until: number }>();
+  private bodies = new Map<Body["id"], { body: Body; until: number; misses: number }>();
 
   update(frame: PreviewLocation, until: number, now: number) {
+    this.boardMisses = frame.boardCornersPx ? 0 : this.boardMisses + 1;
     const last = this.board;
     const corners = frame.boardCornersPx;
     const previous = last?.boardCornersPx;
     const tolerance = Math.max(...frame.imageSizePx) * 0.01;
-    if (!last || !previous || now >= this.boardUntil ||
+    if (!last || !previous || this.boardMisses >= 2 || now >= this.boardUntil ||
         frame.imageSizePx.some((value, i) => value !== last.imageSizePx[i]) ||
         (corners && (corners.length !== previous.length ||
           corners.some(([x, y], i) => Math.hypot(x - previous[i][0], y - previous[i][1]) > tolerance)))) {
@@ -77,7 +102,9 @@ export class PreviewTracker {
       this.edgesUntil = 0;
     }
     for (const [id, entry] of this.bodies) {
-      if (entry.until <= now) this.bodies.delete(id);
+      // A missing board says nothing about an individual lid.
+      if (corners && !frame.capacitors.some(body => body.id === id)) entry.misses++;
+      if (entry.until <= now || entry.misses >= 2) this.bodies.delete(id);
     }
     if (corners) {
       const tracked = { ...trackPreview(frame, this.board && {
@@ -87,7 +114,7 @@ export class PreviewTracker {
       else if (now < this.edgesUntil) tracked.boardVisibleEdgesPx = this.board?.boardVisibleEdgesPx;
       this.board = tracked;
       this.boardUntil = until;
-      for (const body of tracked.capacitors) this.bodies.set(body.id, { body, until });
+      for (const body of tracked.capacitors) this.bodies.set(body.id, { body, until, misses: 0 });
     }
   }
 

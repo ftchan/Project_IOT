@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { visionApi, type Pixel, type PreviewLocation } from "./api";
-import { PreviewCadence, PreviewTracker, maxAgeMs } from "./previewTracking";
+import { PreviewCadence, PreviewTracker, displayUntil, holdMs, maxAgeMs, previewCoordinates } from "./previewTracking";
 
 function sampleVideo(video: HTMLVideoElement, canvas: HTMLCanvasElement) {
   const scale = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight));
@@ -77,23 +77,25 @@ function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElemen
         }
         if (controller.signal.aborted) return;
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(1500)]);
-        const result = await visionApi.previewLocation(input, signal);
+        const response = await visionApi.previewLocation(input, signal);
         if (controller.signal.aborted) return;
         const now = performance.now();
         // A hosted camera is sampled after server queueing. Browser frames
         // already existed at request start, so their entire trip counts.
-        const beforeSample = typeof input === "string" ? result.beforeSampleMs ?? 0 : 0;
-        const until = Math.min(now, started + beforeSample) + maxAgeMs - result.frameAgeMs;
-        if (until <= now) {
+        const beforeSample = typeof input === "string" ? response.beforeSampleMs ?? 0 : 0;
+        const sampled = Math.min(now, started + beforeSample) - response.frameAgeMs;
+        if (now - sampled >= maxAgeMs) {
           cadence.record(false);
           lateFrames++;
-          clear(lateFrames >= 2 ? "定位延迟，正在重试" : "正在定位 PCB…");
+          if (lateFrames >= 2) clear("定位延迟，正在重试");
           return;
         }
         window.clearTimeout(expiry);
         setProblem("");
         retryMs = 200;
         lateFrames = 0;
+        const result = previewCoordinates(response);
+        const until = displayUntil(sampled, now);
         cadence.record(Boolean(result.boardCornersPx));
         tracker.update(result, until, now);
         function render() {
@@ -193,7 +195,7 @@ export function PreviewOverlay({ source, token }: {
   return <>
     {frame?.boardCornersPx && <Geometry frame={frame} />}
     <div className="preview-caption" role="status">
-      <div>{frame ? describe(frame) : problem || "正在定位 PCB…"}{frame?.boardCornersPx && " · 标记保留最长 0.45 秒"}</div>
+      <div>{frame ? describe(frame) : problem || "正在定位 PCB…"}{frame?.boardCornersPx && ` · 标记保留最长 ${holdMs / 1000} 秒`}</div>
       {Boolean(frame?.capacitors.length) && <span>预期胶路</span>}
     </div>
   </>;

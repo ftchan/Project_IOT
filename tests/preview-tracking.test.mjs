@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PreviewCadence, PreviewTracker, maxAgeMs } from "../src/vision/previewTracking.ts";
+import { PreviewCadence, PreviewTracker, displayUntil, previewCoordinates } from "../src/vision/previewTracking.ts";
 
 test("preview slows after three misses and resumes on the first board", () => {
   const cadence = new PreviewCadence();
@@ -28,22 +28,48 @@ const empty = { ...outline, boardCornersPx: null };
 function sequence() {
   const tracker = new PreviewTracker();
   return (raw, now) => {
-    tracker.update(raw, now + maxAgeMs - raw.frameAgeMs, now);
+    tracker.update(raw, displayUntil(now - raw.frameAgeMs, now), now);
     return tracker.display(raw, now);
   };
 }
 
-test("repeated misses never renew the original frame", () => {
+test("one miss holds the board, two clear it without renewing its lifetime", () => {
   const show = sequence();
-  show({ ...full, frameAgeMs: 40 }, 0);
-  for (const time of [80,160,240,320,400]) {
-    const view = show(empty, time);
+  const expiry = show(full, 0).nextExpiry;
+  const held = show(empty, 220);
+  assert.deepEqual(held.frame.boardCornersPx, full.boardCornersPx);
+  assert.equal(held.frame.capacitors.length, 2);
+  assert.equal(held.nextExpiry, expiry);
+  assert.equal(show(empty, 440).frame.boardCornersPx, null);
+  assert.deepEqual(show(full, 650).frame, full);
+});
+
+test("slow alternating detections stay visible between responses, including model fallback", () => {
+  const tracker = new PreviewTracker();
+  const large = { ...full, imageSizePx: [1920,1080],
+    boardCornersPx: [[0,0],[200,0],[200,200],[0,200]],
+    boardVisibleEdgesPx: [[[0,0],[200,0]]],
+    capacitors: full.capacitors.map(b => ({ ...b, centerPx: [60,60], contourPx: [[62,60]], pathPx: [[70,60]] })),
+  };
+  assert.deepEqual(previewCoordinates(large), full);
+  for (let i = 0; i < 40; ++i) {
+    const now = i * 400 + 350;
+    const raw = previewCoordinates(i % 2 ? empty : large);
+    tracker.update(raw, displayUntil(now - 350, now), now);
+    const view = tracker.display(raw, now);
+    assert.ok(view.nextExpiry > now + 400);
+    assert.deepEqual(view.frame.capacitors, full.capacitors);
     assert.deepEqual(view.frame.boardCornersPx, full.boardCornersPx);
-    assert.equal(view.frame.capacitors.length, 2);
-    assert.equal(view.nextExpiry, 410);
   }
-  assert.equal(show(empty, 410).frame.boardCornersPx, null);
-  assert.deepEqual(show(full, 490).frame, full);
+});
+
+test("a missing lid clears independently after two board observations", () => {
+  const show = sequence();
+  show(full, 0);
+  const partial = { ...full, capacitors: [green] };
+  assert.equal(show(partial, 200).frame.capacitors.length, 2);
+  assert.deepEqual(show(partial, 400).frame.capacitors, [green]);
+  assert.equal(displayUntil(0, 440), 1200);
 });
 
 test("alternating misses preserve both paths and expire independently without another response", () => {
@@ -51,8 +77,8 @@ test("alternating misses preserve both paths and expire independently without an
   tracker.update(full, 450, 0);
   tracker.update({ ...full, capacitors: [blue] }, 530, 80);
   tracker.update({ ...full, capacitors: [green] }, 610, 160);
-  tracker.update(outline, 770, 320);
-  const at = time => tracker.display(outline, time).frame;
+  tracker.update(empty, 770, 320);
+  const at = time => tracker.display(empty, time).frame;
   assert.deepEqual(at(400).boardVisibleEdgesPx, full.boardVisibleEdgesPx);
   assert.equal(at(610).boardVisibleEdgesPx, undefined);
   assert.deepEqual(at(500).capacitors, [blue, green]);
