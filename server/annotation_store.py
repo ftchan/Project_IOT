@@ -7,7 +7,6 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
 from . import annotation_model
-from .vision import image_from_bytes
 from .vision_profiles import capacitor_recipe
 
 SCHEMA = """
@@ -110,9 +109,8 @@ def active_model(db):
     return row[0] if row else None
 
 
-def trained_preview(photo, model):
+def trained_preview(frame: np.ndarray, model):
     """Adapt learned original-pixel geometry to the workstation's raw preview API."""
-    frame = image_from_bytes(photo)
     marks = annotation_model.predict(model, frame)
     if not marks.get("board"):
         return None

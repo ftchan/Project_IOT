@@ -96,6 +96,51 @@ class CameraTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_lan_viewers_share_one_720p_encode_and_keep_full_resolution_capture(self):
+        camera = api.Camera(None, DEVICE)
+        camera.publish(self.photo)
+        tokens = [camera.subscribe("annotation-") for _ in range(10)]
+
+        async def pull(stream):
+            await anext(stream)
+            body = await anext(stream)
+            self.assertEqual(await anext(stream), b"\r\n")
+            return body
+
+        async def run():
+            local = camera.preview(camera.token, 30)
+            streams = [camera.preview(token, 8) for token in tokens]
+            with patch.object(api, "encode_lan_preview", wraps=api.encode_lan_preview) as encode:
+                self.assertIs(await pull(local), self.photo)
+                encode.assert_not_called()
+                frames = await asyncio.gather(*(pull(stream) for stream in streams))
+                self.assertEqual(encode.call_count, 1)
+                self.assertTrue(all(frame is frames[0] for frame in frames))
+                image = cv2.imdecode(np.frombuffer(frames[0], np.uint8), cv2.IMREAD_COLOR)
+                self.assertEqual(image.shape[:2], (720, 1280))
+                self.assertLess(len(frames[0]), len(self.photo))
+                self.assertIs(camera.frame(), self.photo)
+                for i in range(10):
+                    camera.publish(self.photo)
+                await asyncio.gather(*(pull(stream) for stream in streams))
+                self.assertEqual(encode.call_count, 2)
+                self.assertEqual(camera.lan_sequence, camera.sequence)
+                for stream in [local, *streams]:
+                    await stream.aclose()
+                camera.publish(self.photo)
+                await asyncio.sleep(0.15)
+                self.assertEqual(encode.call_count, 2)
+
+        asyncio.run(run())
+
+    def test_lan_preview_preserves_aspect_ratio_and_skips_invalid_frames(self):
+        for shape, expected in [((480, 640), (480, 640)), ((1200, 1600), (720, 960))]:
+            data = cv2.imencode(".jpg", np.zeros(shape, np.uint8))[1].tobytes()
+            preview = api.encode_lan_preview(data)
+            image = cv2.imdecode(np.frombuffer(preview, np.uint8), cv2.IMREAD_COLOR)
+            self.assertEqual(image.shape[:2], expected)
+        self.assertIsNone(api.encode_lan_preview(b"invalid"))
+
     def test_expired_tokens_and_stale_frames(self):
         camera = api.Camera(None, DEVICE)
         camera.publish(self.photo)

@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import sqlite3
 from threading import Lock
+from time import monotonic
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -406,22 +407,29 @@ def current_capacitor_reference():
         return read_capacitor_reference(connection)
 
 
-def _preview_frame(data, camera):
+def _preview_frame(data, camera, requested=None):
     # Drop excess preview requests instead of queuing old frames or taking
     # the lock used by full-resolution inspections.
     if not _preview_lock.acquire(blocking=False):
         raise HTTPException(429, "正在定位上一帧")
     try:
-        age = 0
-        if camera is not None:
-            data, age = current_camera(camera).frame_with_age(max_age=0.4)
+        started = monotonic() if requested is None else requested
         with database() as db:
             model = active_model(db)
             custom = read_capacitor_reference(db)
-        result = trained_preview(data, model) if model else None
+        age = 0
+        before_sample = 0
+        if camera is not None:
+            # Fetch the latest exposure after any queueing or model refresh.
+            before_sample = monotonic() - started
+            data, age = current_camera(camera).frame_with_age(max_age=0.4)
+        # Leave 130 ms of the 450 ms overlay lifetime for transit and display.
+        deadline = started + before_sample + 0.320 - age
+        frame = image_from_bytes(data)
+        result = trained_preview(frame, model) if model else None
         if result is None:
-            result = locate_preview(data, custom)
-        return {**result, "frameAgeMs": round(age * 1000)}
+            result = locate_preview(frame, custom, deadline=deadline)
+        return {**result, "frameAgeMs": round(age * 1000), "beforeSampleMs": int(before_sample * 1000)}
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     finally:
@@ -432,7 +440,7 @@ def _preview_frame(data, camera):
 async def preview_location(request: Request, camera: str | None = None):
     require_local(request)
     data = await read_upload(request) if camera is None else None
-    return await run_in_threadpool(_preview_frame, data, camera)
+    return await run_in_threadpool(_preview_frame, data, camera, monotonic())
 
 
 def _diagnose_photo(data, local):

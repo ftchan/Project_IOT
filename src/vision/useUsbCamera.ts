@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { encodePhoto, type PhotoCompression } from "./cameraPhoto";
+import { localHost } from "../ui/assistantLan";
 import { cameraApi } from "./api";
 
 const usb = /usb|uvc|industrial|工业/i;
@@ -60,6 +61,7 @@ export function useUsbCamera(enabled: boolean, annotationDevice?: string) {
     let rescanQueued = false;
     let browserAccessRequested = annotation;
     let browserAccessDenied = false;
+    const remoteStation = annotation && !annotationDevice && !localHost();
     let hostedAttempted = false;
     let hostedProblem = "";
     let pageHidden = false;
@@ -102,7 +104,7 @@ export function useUsbCamera(enabled: boolean, annotationDevice?: string) {
 
     function showHostedPreview(token: string) {
       const query = new URLSearchParams();
-      if (annotation) query.set("fps", "15");
+      if (annotation && !remoteStation) query.set("fps", "15");
       if (previewAttempts) query.set("retry", String(previewAttempts));
       previewUrl = cameraApi.preview(token) + (query.size ? "?" + query : "");
       setPreview({ url: previewUrl, token });
@@ -137,13 +139,15 @@ export function useUsbCamera(enabled: boolean, annotationDevice?: string) {
     async function connectHosted() {
       hostedAttempted = true;
       try {
-        const result = await cameraApi.devices(controller.signal);
-        if (controller.signal.aborted || pageHidden || !result.native) return false;
-        const device = result.devices[0];
-        if (!device) return false;
+        let deviceId = "workstation";
+        if (!remoteStation) {
+          const result = await cameraApi.devices(controller.signal);
+          if (controller.signal.aborted || pageHidden || !result.native || !result.devices.length) return false;
+          deviceId = result.devices[0].deviceId;
+        }
         setOpening(true);
         setProblem("");
-        const opened = await cameraApi.open(device.deviceId);
+        const opened = await (remoteStation ? cameraApi.openAnnotation() : cameraApi.open(deviceId));
         if (controller.signal.aborted || pageHidden) {
           void cameraApi.close(opened.token).catch(() => {});
           return false;
@@ -153,7 +157,7 @@ export function useUsbCamera(enabled: boolean, annotationDevice?: string) {
         setCanCapture(opened.fresh !== false);
         setSubscribers(opened.subscribers ?? 1);
         setLabel(opened.label);
-        setSettings({ deviceId: device.deviceId, width: opened.width, height: opened.height, frameRate: opened.fps });
+        setSettings({ deviceId, width: opened.width, height: opened.height, frameRate: opened.fps });
         setOnline(true);
         hostedProblem = "";
         return true;
@@ -179,6 +183,10 @@ export function useUsbCamera(enabled: boolean, annotationDevice?: string) {
 
         if (!annotationDevice && !hostedAttempted && await connectHosted()) return;
         if (controller.signal.aborted || pageHidden || browserAccessDenied) return;
+        if (remoteStation) {
+          setProblem(hostedProblem || "未连接工作站相机，请重新连接");
+          return;
+        }
         const inputs = element && typeof media?.enumerateDevices === "function"
           ? await media.enumerateDevices().catch(() => []) : [];
         if (controller.signal.aborted || pageHidden) return;

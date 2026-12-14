@@ -62,8 +62,7 @@ export default function Capture({ onImported, onDirty }: Props) {
     try { return window.localStorage.getItem(mirrorKey) === "true"; } catch { return false; }
   });
   const live = source === "camera";
-  const workstation = localHost();
-  const cameraAvailable = workstation || !!navigator.mediaDevices?.getUserMedia;
+  const browserCamera = !!navigator.mediaDevices?.getUserMedia;
   const { video, devices, deviceId, problem: error, settings, detectConnection: reconnect, select,
     preview, previewFailed, previewToken, photograph, label, subscribers, opening } = useCaptureCamera(live);
   const ready = !!settings;
@@ -342,9 +341,9 @@ export default function Capture({ onImported, onDirty }: Props) {
         <h2>图像来源</h2>
         <div className="lc-switch">
           <button aria-pressed={!live} disabled={!!busy} onClick={() => switchSource("files")}><ImagePlus size={19} />上传照片</button>
-          <button aria-pressed={live} disabled={!!busy || !cameraAvailable} onClick={() => switchSource("camera")}><Camera size={19} />实时相机</button>
+          <button aria-pressed={live} disabled={!!busy} onClick={() => switchSource("camera")}><Camera size={19} />实时相机</button>
         </div>
-        {!cameraAvailable && <p>工作站相机仅限主机使用。可上传照片或选择内置样图。</p>}
+        {!localHost() && !deviceId && <p>主机 USB 相机预览最高 720p、8 FPS。拍照使用原始分辨率。</p>}
       </section>
       {live ? <>
         <section>
@@ -356,8 +355,8 @@ export default function Capture({ onImported, onDirty }: Props) {
           <LensSelect id="lc-source" label="输入设备" icon={Camera} value={deviceId || "workstation"}
             disabled={!!busy || running} onChange={value => { select(value === "workstation" ? "" : value); setProblem(""); }}
             options={[
-              ...(workstation ? [{ value: "workstation", label: "跟随工作站" + (!deviceId && label ? " · " + label : "") }] : []),
-              { value: "default", label: "浏览器默认相机" },
+              { value: "workstation", label: "跟随工作站" + (!deviceId && label ? " · " + label : "") },
+              ...(browserCamera ? [{ value: "default", label: "浏览器默认相机" }] : []),
               ...devices.map((device, i) => ({ value: device.deviceId, label: "浏览器 · " + (device.label || "相机 " + (i + 1)) })),
             ]} />
           {mirrored && <p role="status">预览已左右翻转，拍照保留原始方向。</p>}

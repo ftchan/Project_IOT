@@ -31,6 +31,16 @@ class PreviewTests(unittest.TestCase):
     def setUpClass(cls):
         cls.frame = resized(image_from_bytes(CAPACITOR_REFERENCE.read_bytes()), 960)
 
+    def test_live_retry_respects_remaining_time_but_still_images_keep_both_passes(self):
+        missing = {"boardCornersPx": None, "capacitors": []}
+        found = {"boardCornersPx": [[1, 1]], "boardVisibleEdgesPx": [], "capacitors": []}
+        for deadline, calls in [(10.3, 1), (10.6, 2), (None, 2)]:
+            with self.subTest(deadline=deadline), patch("server.vision_preview.monotonic", side_effect=[10, 10.2]), \
+                    patch("server.vision_preview._locate_frame", side_effect=[missing, found]) as locate:
+                result = locate_preview(self.frame, deadline=deadline)
+                self.assertEqual(locate.call_count, calls)
+                self.assertIs(result, missing if calls == 1 else found)
+
     def test_both_lids_and_paths_on_the_gallery(self):
         for path in sorted(SHARED_PRESET_GALLERY.glob("*.png")):
             with self.subTest(path=path.name):
@@ -105,6 +115,7 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual(len(live["capacitors"]), 2)
             self.assertNotIn("status", live)
             self.assertEqual(live["frameAgeMs"], 0)
+            self.assertEqual(live["beforeSampleMs"], 0)
 
             camera = Camera(None, {"uid": "preview-test"})
             camera.latest = jpeg(np.zeros_like(self.frame))

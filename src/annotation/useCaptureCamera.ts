@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import type { PhotoCompression } from "../vision/cameraPhoto";
 import { useUsbCamera } from "../vision/useUsbCamera";
-import { localHost } from "../ui/assistantLan";
 
 export function useCaptureCamera(active: boolean) {
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
-  const [choice, select] = useState(() => localHost() ? "" : "default");
+  const [choice, select] = useState("");
   const [visible, setVisible] = useState(!document.hidden);
   const camera = useUsbCamera(active, choice);
   const { snapshot, stream } = camera;

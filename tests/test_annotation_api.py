@@ -15,7 +15,7 @@ import cv2
 from fastapi import FastAPI
 import numpy as np
 
-from server import annotation_api, vision_api
+from server import annotation_api, vision_api, vision_camera
 from server.assistant_link import DisplayOnly
 from server.vision import CAPACITOR_REFERENCE, COATED_CAPACITOR_REFERENCE, image_from_bytes
 from server.vision_profiles import capacitor_recipe
@@ -165,6 +165,44 @@ class AnnotationTests(unittest.TestCase):
         for other in ("/api/v1/vision/camera/devices", "/api/v1/lines/cell-01/live/access",
                       "/api/v1/workspace/import", "/api/v1/annotations-other"):
             self.call("GET", other, status=403, **lan)
+
+    def test_lan_camera_shares_frames_but_cannot_close_inspection(self):
+        self.app = DisplayOnly(self.app)
+        lan = {"client": "192.168.1.23", "host": "192.168.1.20:8000"}
+        write = {**lan, "origin": "http://" + lan["host"]}
+        self.call("POST", "/camera/open", status=403, **lan)
+        self.call("POST", "/camera/open", origin="http://elsewhere", status=403, **lan)
+        device = dict(uid="test", label="USB Camera", width=1920, height=1080)
+
+        def capture(camera, deadline):
+            camera.publish(self.before)
+            camera.stop.wait(5)
+
+        with (patch.object(vision_camera, "_active", None), patch.object(vision_camera, "NATIVE", True),
+              patch.object(vision_camera, "helper", return_value=None),
+              patch.object(vision_camera, "discover", return_value=[device]),
+              patch.object(vision_camera.Camera, "capture_once", capture)):
+            session = self.call("POST", "/camera/open", **write)
+            path = "/camera/" + session["token"]
+            local = vision_camera.open_device("host-test")["token"]
+            try:
+                self.assertEqual(self.call("GET", path + "/stats", **lan)["subscribers"], 2)
+                self.assertEqual(self.call("GET", path + "/frame", **lan), self.before)
+                self.call("GET", path + "/frame", site="cross-site", status=403, **lan)
+                self.call("POST", "/camera/" + local + "/close", status=404, **write)
+
+                async def preview(camera, token, fps):
+                    self.assertEqual(fps, 8)
+                    yield camera.frame()
+
+                with patch.object(vision_camera.Camera, "preview", preview):
+                    self.assertEqual(self.call("GET", path + "/preview?fps=30", **lan), self.before)
+                self.call("POST", path + "/close", status=204, **write)
+                self.call("GET", path + "/frame", status=404, **lan)
+                self.assertEqual(vision_camera.current(local).frame(), self.before)
+            finally:
+                vision_camera.release_camera(session["token"])
+                vision_camera.release_camera(local)
 
     def test_annotation_lan_requires_private_addresses_and_same_origin(self):
         host = "10.0.0.5:8000"

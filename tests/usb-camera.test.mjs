@@ -231,21 +231,41 @@ test("inspection and annotation share hosted capture even when the browser has U
 
 const findButton = text => Array.from(document.querySelectorAll("button")).find(button => button.textContent.trim() === text);
 
-test("LAN annotation studio loads shared data and offers file upload without contacting the host camera", async () => {
+test("LAN annotation connects to the workstation only on demand over HTTP", async t => {
+  const jpeg = await readFile(new URL("../server/vision_samples/pcb-capacitors-before.jpg", import.meta.url));
+  const original = Object.getOwnPropertyDescriptor(globalThis, "Image");
+  globalThis.Image = class { naturalWidth = 640; naturalHeight = 480; async decode() {} };
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "Image", original);
+    else delete globalThis.Image;
+  });
+  const base = "/api/v1/annotations/camera";
   const requests = [];
   await withCamera({}, async () => {
     assert.match(document.body.textContent, /局域网共享/);
     assert.equal(findButton("选择照片").disabled, false);
-    assert.equal(findButton("实时相机").disabled, true);
+    assert.equal(findButton("实时相机").disabled, false);
     assert.ok(document.querySelector('a[href="#annotate?view=dataset"]'));
     assert.deepEqual(requests, ["/api/v1/annotations"]);
-  }, async url => {
+    await act(async () => findButton("实时相机").click());
+    assert.equal(document.querySelector("img[alt='工作站相机实时预览']").getAttribute("src"),
+      base + "/annotation-test/preview");
+    await act(async () => document.querySelector(".lc-action").click());
+    assert.equal(document.querySelectorAll(".lc-shot").length, 1);
+  }, async (url, init) => {
     requests.push(url);
+    if (url === base + "/open") {
+      assert.equal(init.method, "POST");
+      return Response.json({ token: "annotation-test", width: 1920, height: 1080, fresh: true });
+    }
+    if (url === base + "/annotation-test/frame") return new Response(jpeg, { headers: { "Content-Type": "image/jpeg" } });
+    if (url === base + "/annotation-test/close") return new Response(null, { status: 204 });
     return Response.json({ samples: [], history: [], active: null, model: null });
   }, async () => {
     const { default: Studio } = await vite.ssrLoadModule("/src/annotation/Studio.tsx");
     return createElement(Studio, { fragment: "annotate?view=capture", markDirty() {} });
   }, "http://192.168.1.20:8000/#annotate?view=capture");
+  assert.equal(requests.at(-1), base + "/annotation-test/close");
 });
 
 test("mirror changes only the annotation preview without reopening shared or browser cameras", async () => {
@@ -374,7 +394,13 @@ test("hosted annotations follow the live camera and clear on loss without affect
   const announcements = [];
   const previews = [];
   const diagnostics = [];
-  const advance = (ms = 100) => act(async () => t.mock.timers.tick(ms));
+  // Polling and the overlay's 450 ms expiry must use the same clock.
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const advance = (ms = 200) => act(async () => {
+    now += ms;
+    t.mock.timers.tick(ms);
+  });
 
   await withCamera({ enumerateDevices: async () => [] }, async () => {
     const image = document.querySelector(".camera-feed img");
@@ -391,22 +417,42 @@ test("hosted annotations follow the live camera and clear on loss without affect
     assert.equal(geometry().getAttribute("viewBox"), "0 0 960 540");
     assert.match(geometry().textContent, /蓝色电容/);
     assert.match(geometry().textContent, /绿色电容/);
-    await advance();
+    await advance(200);
     assert.equal(previews.length, 2);
     const partial = { ...locatedBoard, capacitors: locatedBoard.capacitors.slice(1) };
     await act(async () => previews[1].resolve(Response.json(partial)));
-    assert.doesNotMatch(geometry().textContent, /蓝色电容/);
+    assert.match(geometry().textContent, /蓝色电容/, "Keep the last detection until its own expiry");
     assert.match(geometry().textContent, /绿色电容/);
     await advance();
     assert.ok(geometry());
     const lost = { imageSizePx: [960, 540], boardCornersPx: null, capacitors: [], frameAgeMs: 0 };
     await act(async () => previews[2].resolve(Response.json(lost)));
+    assert.ok(geometry());
+    await advance(50);
+    assert.doesNotMatch(geometry().textContent, /蓝色电容/);
+    assert.match(geometry().textContent, /绿色电容/);
+    await advance(200);
     assert.equal(geometry(), null);
-    await advance();
     await act(async () => previews[3].resolve(Response.json({ ...locatedBoard, frameAgeMs: 300 })));
     assert.ok(geometry());
     await advance(200);
     assert.equal(geometry(), null, "An old camera frame must expire while the next request is pending");
+
+    // The hosted frame was sampled after queueing, not when the request began.
+    await advance(500);
+    await act(async () => previews[4].resolve(Response.json({ ...locatedBoard, beforeSampleMs: 400 })));
+    assert.ok(geometry());
+    for (let i = 5; i <= 6; i++) {
+      await advance(200);
+      await advance(500);
+      await act(async () => previews[i].resolve(Response.json(locatedBoard)));
+      assert.equal(geometry(), null);
+      assert.equal(document.body.textContent.includes("定位延迟"), i === 6);
+    }
+    await advance(200);
+    await act(async () => previews[7].resolve(Response.json(locatedBoard)));
+    assert.ok(geometry());
+    assert.doesNotMatch(document.body.textContent, /定位延迟/);
 
     const button = findButton("图像采集");
     assert.equal(button.nextElementSibling, findButton("拍照"));

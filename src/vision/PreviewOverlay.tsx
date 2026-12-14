@@ -50,6 +50,7 @@ function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElemen
     let expiry: number;
     let lastTime = -1;
     let retryMs = 200;
+    let lateFrames = 0;
     const cadence = new PreviewCadence();
     let tracker = new PreviewTracker();
 
@@ -78,16 +79,21 @@ function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElemen
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(1500)]);
         const result = await visionApi.previewLocation(input, signal);
         if (controller.signal.aborted) return;
-        const until = started + maxAgeMs - result.frameAgeMs;
         const now = performance.now();
+        // A hosted camera is sampled after server queueing. Browser frames
+        // already existed at request start, so their entire trip counts.
+        const beforeSample = typeof input === "string" ? result.beforeSampleMs ?? 0 : 0;
+        const until = Math.min(now, started + beforeSample) + maxAgeMs - result.frameAgeMs;
         if (until <= now) {
           cadence.record(false);
-          setProblem("定位延迟，正在重试");
+          lateFrames++;
+          clear(lateFrames >= 2 ? "定位延迟，正在重试" : "正在定位 PCB…");
           return;
         }
         window.clearTimeout(expiry);
         setProblem("");
         retryMs = 200;
+        lateFrames = 0;
         cadence.record(Boolean(result.boardCornersPx));
         tracker.update(result, until, now);
         function render() {

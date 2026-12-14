@@ -1,5 +1,7 @@
 """Read-only registration in raw viewfinder coordinates, independent of inspection verdicts."""
 
+from time import monotonic
+
 import cv2
 import numpy as np
 
@@ -8,7 +10,7 @@ from .vision_capacitor_bodies import detect_bodies
 from .vision_profiles import capacitor_recipe, recipe
 
 
-def register_board(frame, config, custom):
+def register_board(frame, config, custom, *, allow_u6=True):
     size = frame.shape[1::-1]
     keys, descriptors = features(frame)
     if descriptors is None or len(descriptors) < 20:
@@ -23,21 +25,30 @@ def register_board(frame, config, custom):
         match = max((fit for fit in matches if fit), key=lambda fit: fit[0]["inliers"], default=None)
     # A partially visible PCB can contain convincing smaller rectangles.
     # Keep only registered board types in the live overlay.
-    return match or match_reference(frame, size, recipe(), keys, descriptors)
+    if match or not allow_u6:
+        return match
+    return match_reference(frame, size, recipe(), keys, descriptors)
 
 
-def locate_preview(data: bytes, custom: CapacitorReference | None = None):
+def locate_preview(data: bytes | np.ndarray, custom: CapacitorReference | None = None, *, deadline=None):
     # The video shows raw pixels. Applying still-photo lens correction here
     # would put the overlay in a different coordinate system from the feed.
-    frame = resized(image_from_bytes(data), 960)
+    started = monotonic()
+    frame = resized(image_from_bytes(data) if isinstance(data, bytes) else data, 960)
     result = _locate_frame(frame, custom)
     corners = result["boardCornersPx"]
     if corners is not None and ("boardVisibleEdgesPx" not in result or len(result["capacitors"]) == 2):
         return result
 
+    # For live video, reserve at least the cost of the first pass for a retry.
+    # Still images have no deadline and always get the full search.
+    now = monotonic()
+    if deadline is not None and deadline - now < now - started:
+        return result
+
     # Retry only incomplete PCB detections. Suppress high-frequency sensor and
     # JPEG noise on this same exposure, without borrowing any prior frame.
-    retry = _locate_frame(cv2.GaussianBlur(frame, (3, 3), 0.8), custom)
+    retry = _locate_frame(cv2.GaussianBlur(frame, (3, 3), 0.8), custom, allow_u6=False)
     if "boardVisibleEdgesPx" not in retry:
         return result
     if corners is None:
@@ -50,11 +61,11 @@ def locate_preview(data: bytes, custom: CapacitorReference | None = None):
     return result
 
 
-def _locate_frame(frame, custom):
+def _locate_frame(frame, custom, *, allow_u6=True):
     size = frame.shape[1::-1]
     result = {"imageSizePx": list(size), "boardCornersPx": None, "capacitors": []}
     config = capacitor_recipe()
-    registration = register_board(frame, config, custom)
+    registration = register_board(frame, config, custom, allow_u6=allow_u6)
     if registration is None:
         return result
 

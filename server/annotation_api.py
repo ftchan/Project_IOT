@@ -18,7 +18,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import annotation_model, annotation_sharing
+from . import annotation_model, annotation_sharing, vision_camera
 from .annotation_store import Marks, active_model, samples, selected_items, snapshot
 from .local_access import require_annotation_access
 from .vision import CAPACITOR_REFERENCE, COATED_CAPACITOR_REFERENCE, image_from_bytes, jpeg
@@ -27,6 +27,41 @@ from .vision_preview import locate_preview
 from .vision_profiles import capacitor_recipe
 
 router = APIRouter(prefix="/api/v1/annotations", tags=["annotations"], dependencies=[Depends(require_annotation_access)])
+
+
+@router.post("/camera/open")
+def open_annotation_camera():
+    if not vision_camera.NATIVE:
+        raise HTTPException(503, "工作站不支持 USB 相机共享")
+    return vision_camera.open_device()
+
+
+def annotation_token(token: str):
+    if not token.startswith("annotation-"):
+        raise HTTPException(404, "标注相机预览已结束")
+    return token
+
+
+@router.get("/camera/{token}/preview")
+def camera_preview(session: str = Depends(annotation_token)):
+    return vision_camera.stream_preview(session, vision_camera.LAN_PREVIEW_FPS)
+
+
+@router.get("/camera/{token}/stats")
+def camera_stats(session: str = Depends(annotation_token)):
+    return vision_camera.current(session).stats()
+
+
+@router.get("/camera/{token}/frame")
+def camera_frame(session: str = Depends(annotation_token)):
+    return Response(vision_camera.current(session).frame(), media_type="image/jpeg", headers=vision_camera.NO_CACHE)
+
+
+@router.post("/camera/{token}/close", status_code=204)
+def close_annotation_camera(session: str = Depends(annotation_token)):
+    return vision_camera.release_camera(session)
+
+
 _training = Lock()
 EXAMPLE = {
     "id": "example", "name": "双电容板示例.png", "source": "example", "width": 1672, "height": 941,

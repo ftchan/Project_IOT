@@ -1,4 +1,4 @@
-"""Loopback-only preview and JPEG snapshots from an explicitly selected USB camera."""
+"""Shared workstation preview and JPEG snapshots from an explicitly selected USB camera."""
 
 import asyncio
 from collections import deque
@@ -19,6 +19,8 @@ from threading import Event, Lock, Thread
 import time
 from uuid import uuid4
 
+import cv2
+import numpy as np
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -43,6 +45,7 @@ CAMERA_INFO = plistlib.dumps({
 })
 CAMERA_ENTITLEMENTS = plistlib.dumps({"com.apple.security.device.camera": True})
 MAX_JPEG_SIZE = 12 * 1024 * 1024
+LAN_PREVIEW_FPS = 8
 FRESH_FRAME_SECONDS = 2
 FRAME_STALL_SECONDS = 6
 LAUNCH_SECONDS = 5
@@ -113,12 +116,29 @@ def discover(app):
         raise HTTPException(503, "无法枚举本机 USB 工业相机") from error
 
 
+def encode_lan_preview(jpeg):
+    """Make a display copy only. Capture and inspection always use the original."""
+    try:
+        frame = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+        if frame is None:
+            return None
+        height, width = frame.shape[:2]
+        scale = min(1280 / width, 720 / height)
+        if scale < 1:
+            size = (max(1, round(width * scale)), max(1, round(height * scale)))
+            frame = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+        ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
+        return encoded.tobytes() if ok else None
+    except cv2.error:
+        return None
+
+
 class Camera:
-    def __init__(self, app, device):
+    def __init__(self, app, device, token_prefix=""):
         self.app = app
         self.device = device.copy()
         self.device_id = device["uid"]
-        self.token = uuid4().hex
+        self.token = token_prefix + uuid4().hex
         self.ready = Event()
         self.stop = Event()
         self.guard = Lock()
@@ -126,14 +146,18 @@ class Camera:
         self.latest = None
         self.frame_times = deque(maxlen=61)
         self.sequence = 0
+        # Only the ASGI loop updates this slot. No encoder runs without a viewer.
+        self.lan_job = None
+        self.lan_sequence = 0
+        self.lan_next = 0.0
         self.error = ""
         self.thread = Thread(target=self.read, name="vision-usb-camera", daemon=True)
 
-    def subscribe(self):
+    def subscribe(self, token_prefix=""):
         with self.guard:
             if self.stop.is_set():
                 raise HTTPException(503, "相机正在重新连接")
-            token = uuid4().hex
+            token = token_prefix + uuid4().hex
             self.clients[token] = time.monotonic()
             return token
 
@@ -338,10 +362,9 @@ class Camera:
             return {"fps": fps, "fresh": fresh, "subscribers": len(self.clients), "recovering": self.latest is not None and not self.frame_times}
 
     async def preview(self, token, fps):
-        # Only one slot per physical device. Slow clients resume at the newest
-        # frame, without a backlog, a second encoder or a JPEG copy per viewer.
+        remote = token.startswith("annotation-")
         sent = 0
-        interval = 1 / fps
+        interval = 1 / (LAN_PREVIEW_FPS if remote else fps)
         while not self.stop.is_set():
             started = time.monotonic()
             with self.guard:
@@ -350,12 +373,27 @@ class Camera:
                 self.clients[token] = started
                 sequence = self.sequence
                 jpeg = self.latest if self.frame_times and started - self.frame_times[-1] <= FRESH_FRAME_SECONDS else None
+            next_frame = started + interval
+            if remote and jpeg is not None and sequence != sent:
+                # All viewers share one in-flight encode or its completed result.
+                # Never queue frames behind a slow encode or cancel it on disconnect.
+                if self.lan_job is None or (self.lan_job.done() and started >= self.lan_next
+                                            and sequence != self.lan_sequence):
+                    self.lan_sequence = sequence
+                    self.lan_next = next_frame
+                    self.lan_job = asyncio.get_running_loop().run_in_executor(None, encode_lan_preview, jpeg)
+                sequence = self.lan_sequence
+                if self.lan_next > started:
+                    next_frame = self.lan_next
+                jpeg = await asyncio.shield(self.lan_job)
+                if self.stop.is_set() or not self.touch(token):
+                    return
             if jpeg is not None and sequence != sent:
                 sent = sequence
                 yield b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(jpeg)).encode("ascii") + b"\r\n\r\n"
                 yield jpeg
                 yield b"\r\n"
-            await asyncio.sleep(max(0, interval - (time.monotonic() - started)))
+            await asyncio.sleep(max(0, next_frame - time.monotonic()))
 
 
 @router.get("/devices")
@@ -375,19 +413,25 @@ def devices(request: Request):
 @router.post("/open")
 def open_camera(body: OpenRequest, request: Request):
     require_local(request)
+    return open_device(body.deviceId)
+
+
+def open_device(device_id=None):
+    # LAN annotation follows the active or first configured camera only.
+    prefix = "annotation-" if device_id is None else ""
     global _active
     with _manager:
         if _active and _active.thread.is_alive():
-            if "host-" + _active.device_id != body.deviceId:
+            if device_id is not None and "host-" + _active.device_id != device_id:
                 raise HTTPException(409, "工作站正在使用另一台相机，请重新检测")
             camera = _active
-            token = camera.subscribe()
+            token = camera.subscribe(prefix)
         else:
             app = helper()
-            device = next((item for item in discover(app) if "host-" + item["uid"] == body.deviceId), None)
+            device = next((item for item in discover(app) if device_id is None or "host-" + item["uid"] == device_id), None)
             if not device:
                 raise HTTPException(404, "所选 USB 相机已断开，请重新选择")
-            camera = Camera(app, device)
+            camera = Camera(app, device, prefix)
             _active = camera
             token = camera.token
             camera.thread.start()
@@ -410,6 +454,10 @@ def current(token):
 @router.get("/{token}/preview")
 def preview(token: str, request: Request, fps: int = 30):
     require_local(request)
+    return stream_preview(token, fps)
+
+
+def stream_preview(token, fps):
     camera = current(token)
     return StreamingResponse(camera.preview(token, max(1, min(fps, 30))),
                              media_type="multipart/x-mixed-replace; boundary=frame", headers=NO_CACHE)
@@ -430,6 +478,10 @@ def stats(token: str, request: Request):
 @router.post("/{token}/close", status_code=204)
 def close_camera(token: str, request: Request):
     require_local(request)
+    return release_camera(token)
+
+
+def release_camera(token):
     with _manager:
         camera = _active
         if camera and camera.unsubscribe(token):

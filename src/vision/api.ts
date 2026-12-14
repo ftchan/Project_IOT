@@ -29,6 +29,7 @@ export interface ImageDiagnostics {
 }
 export interface PreviewLocation {
   frameAgeMs: number;
+  beforeSampleMs?: number;
   imageSizePx: Pixel;
   boardCornersPx: Pixel[] | null;
   boardVisibleEdgesPx?: Pixel[][];
@@ -195,8 +196,8 @@ export interface PhotoComparison {
 
 const BASE = "/api/v1/vision";
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(BASE + path, { cache: "no-store", ...init });
+async function request<T>(path: string, init?: RequestInit, base = BASE): Promise<T> {
+  const response = await fetch(base + path, { cache: "no-store", ...init });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     if (response.status === 404 && typeof body?.detail !== "string") throw new Error("视觉服务尚未启用");
@@ -278,22 +279,27 @@ export const visionApi = {
 export interface CameraInput { deviceId: string; label: string }
 export interface CameraStats { fps: number; fresh: boolean; recovering?: boolean; subscribers: number }
 
+type OpenCamera = CameraStats & { token: string; label: string; width: number; height: number };
+const annotationBase = "/api/v1/annotations";
+const cameraBase = (token: string) => token.startsWith("annotation-") ? annotationBase : BASE;
+
 export const cameraApi = {
+  openAnnotation: () => request<OpenCamera>("/camera/open", { method: "POST" }, annotationBase),
   devices: (signal: AbortSignal) => request<{ native: boolean; devices: CameraInput[] }>("/camera/devices", { signal }),
-  open: (deviceId: string) => request<CameraStats & { token: string; label: string; width: number; height: number }>("/camera/open", {
+  open: (deviceId: string) => request<OpenCamera>("/camera/open", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ deviceId }),
   }),
-  preview: (token: string) => BASE + "/camera/" + token + "/preview",
+  preview: (token: string) => cameraBase(token) + "/camera/" + token + "/preview",
   stats: (token: string, signal: AbortSignal) => request<CameraStats>(
-    "/camera/" + token + "/stats", { signal },
+    "/camera/" + token + "/stats", { signal }, cameraBase(token),
   ),
   async frame(token: string) {
-    const response = await fetch(BASE + "/camera/" + token + "/frame", { cache: "no-store" });
+    const response = await fetch(cameraBase(token) + "/camera/" + token + "/frame", { cache: "no-store" });
     if (!response.ok) {
       const body = await response.json().catch(() => null);
-      throw new Error(body?.detail ?? "无法读取本机相机画面");
+      throw new Error(body?.detail ?? "无法读取工作站相机画面");
     }
     return response.blob();
   },
-  close: (token: string) => fetch(BASE + "/camera/" + token + "/close", { method: "POST", keepalive: true }),
+  close: (token: string) => fetch(cameraBase(token) + "/camera/" + token + "/close", { method: "POST", keepalive: true }),
 };
