@@ -81,10 +81,10 @@
   inset: 0;
   z-index: -1;
   pointer-events: auto;
-  --stage-aqua: #07bddc;
-  --stage-blue: #4181fc;
-  --stage-iris: #8460fc;
-  --stage-shadow: #203873;
+  --stage-aqua: #d9d9d6;
+  --stage-blue: #a3a3a3;
+  --stage-iris: #5c5c5c;
+  --stage-shadow: #161616;
   background:
     radial-gradient(ellipse at 32% 86%, color-mix(in srgb, var(--stage-blue) 24%, transparent), transparent 41%),
     radial-gradient(ellipse at 32% 34%, var(--card) 3%, transparent 56%),
@@ -93,10 +93,10 @@
     linear-gradient(var(--background), var(--card));
 }
 .dark .digital-stage {
-  --stage-aqua: #36ddf4;
-  --stage-blue: #458aff;
-  --stage-iris: #a287ff;
-  --stage-shadow: #050722;
+  --stage-aqua: #ededed;
+  --stage-blue: #a3a3a3;
+  --stage-iris: #5c5c5c;
+  --stage-shadow: #000000;
   background:
     radial-gradient(ellipse at 32% 84%, color-mix(in srgb, var(--stage-blue) 32%, transparent), transparent 44%),
     radial-gradient(ellipse at 32% 41%, color-mix(in srgb, var(--stage-aqua) 12%, transparent), transparent 48%),

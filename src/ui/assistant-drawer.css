@@ -513,7 +513,7 @@
 .quality-photo-checks { font-size: var(--ef-size-caption); }
 .quality-photo-key-metrics dd { margin: 2px 0 0; font-weight: 650; }
 .quality-photo-key-metrics [data-state="fail"] dd,
-.quality-photo-checks tr[data-state="fail"] td:last-child { color: var(--ef-danger); }
+.quality-photo-checks tr[data-state="fail"] td:last-child { color: var(--warning); }
 
 .quality-photo-checks { margin: 6px 9px 0; }
 .quality-photo-checks summary { cursor: pointer; }
@@ -546,8 +546,8 @@
 }
 
 .quality-photo-status[data-result="ng"] {
-  color: var(--destructive);
-  background: var(--destructive-bg);
+  color: var(--ef-on-signal);
+  background: var(--warning-bg);
 }
 
 @keyframes assistant-float-in {
@@ -685,8 +685,8 @@
 }
 
 .assistant-float-reply[data-error="true"] {
-  color: var(--destructive);
-  background: var(--destructive-bg);
+  color: var(--ef-on-signal);
+  background: var(--warning-bg);
 }
 
 .assistant-float-reply h4 {
@@ -1300,9 +1300,9 @@
 }
 
 .assistant-message[data-error="true"], .assistant-error {
-  background: var(--destructive-bg);
+  background: var(--warning-bg);
   border-color: transparent;
-  color: var(--destructive);
+  color: var(--ef-on-signal);
 }
 
 .assistant-error {
@@ -1435,12 +1435,12 @@
 .assistant-context-usage[data-tone="warn"] {
   border-color: transparent;
   background: var(--warning-bg);
-  color: var(--warning);
+  color: var(--ef-on-signal);
 }
 .assistant-context-usage[data-tone="danger"] {
   border-color: transparent;
-  background: var(--destructive-bg);
-  color: var(--destructive);
+  background: var(--warning-bg);
+  color: var(--ef-on-signal);
 }
 
 .assistant-context-usage svg {

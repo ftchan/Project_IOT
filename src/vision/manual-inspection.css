@@ -97,8 +97,8 @@
 }
 
 .manual-inspection-actions .manual-inspection-ng:not(:disabled) {
-  color: var(--ef-danger);
-  background: var(--ef-danger-bg);
+  color: var(--ef-on-signal);
+  background: var(--warning-bg);
 }
 
 @media (max-width: 560px) {

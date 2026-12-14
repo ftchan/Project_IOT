@@ -1,21 +1,22 @@
 .lens, .lens-select-menu {
-  --primary: #5045ee;
+  --primary: var(--foreground);
   --primary-foreground: #fff;
-  --foreground: #181922;
-  --background: #f4f6fb;
+  --foreground: #161616;
+  --background: #f4f4f2;
   --card: #fff;
-  --border: #dce0ea;
-  --muted: #f1f3f8;
-  --muted-foreground: #646b7e;
-  --accent: #ebeaff;
-  --ring: #8077fb;
+  --border: #d9d9d6;
+  --muted: #e4e4e0;
+  --muted-foreground: #5c5c5c;
+  --accent: var(--muted);
+  --ring: var(--foreground);
   --board: #f87708;
   --blue: #1073f8;
   --green: #0d9c50;
-  --canvas: #171d28;
-  --success: #138449;
-  --destructive: #c23344;
-  --shadow: 0 8px 28px rgb(23 28 51 / 13%);
+  --canvas: #191919;
+  --success: var(--foreground);
+  --warning: var(--foreground);
+  --destructive: #b3261e;
+  --shadow: 0 8px 28px rgb(22 22 22 / 13%);
   color-scheme: light;
   font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   font-variant-numeric: tabular-nums;
@@ -40,7 +41,7 @@
 .lens h2 { font-size: 18px; font-weight: 650; }
 .lens h3 { font-size: 15px; font-weight: 600; }
 .lens small { font-size: 12px; }
-.lens ::selection { background: var(--accent); color: var(--foreground); }
+.lens ::selection { background: var(--ef-signal); color: var(--ef-on-signal); }
 .ef .lens :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .lens-panel, .lens-dialog {
   border: 1px solid var(--border);
@@ -70,7 +71,7 @@
   color: var(--primary); background-color: var(--accent);
 }
 .lens .lens-button.primary { color: var(--primary-foreground); background: var(--primary); border-color: var(--primary); }
-.lens .lens-button.primary:hover:enabled, .lens a.lens-button.primary:hover { background: #3c32d8; color: var(--primary-foreground); }
+.lens .lens-button.primary:hover:enabled, .lens a.lens-button.primary:hover { background: var(--ef-signal); color: var(--ef-on-signal); }
 .lens-top {
   background: var(--card);
   border-bottom: 1px solid var(--border);
@@ -98,7 +99,7 @@
   box-shadow: var(--shadow);
   line-height: 1.75;
 }
-.lens-dialog::backdrop { background: rgb(24 27 46 / 34%); }
+.lens-dialog::backdrop { background: rgb(22 22 22 / 34%); }
 .lens-dialog header { justify-content: space-between; }
 .lens-dialog h3 { margin-top: 18px; }
 .lens-dialog p { color: var(--muted-foreground); margin-top: 5px; }

@@ -1,0 +1,49 @@
+{
+  "active": null,
+  "deleted": {},
+  "history": [
+    {
+      "record": "997ee8ababd664860aca7a7b34d07aa7635bbe4aa62e452a0ed8ccdee3bdff2c",
+      "version": 1
+    },
+    {
+      "record": "15249ec4a737fb0c6a10ae25f8b26ed355e6bef9ffe2db0e47c833e68e097bb4",
+      "version": 2
+    },
+    {
+      "record": "25454fa747b4b2fc2820290b9172532b2981a9578e5989ca66502c9fd94252bf",
+      "version": 3
+    },
+    {
+      "record": "368ea47ed5f44d2519fd37db9420d2700c0bfba9a56c5ad8504b0a81f3a760bd",
+      "version": 4
+    },
+    {
+      "record": "67923ba9d7bed9a58b57b2ca1babd4a4b340b9f358fa41b8f10d510612d526fb",
+      "version": 5
+    },
+    {
+      "record": "c186f6a4bf742faf5d787f0c097e92a74e02d45eaaa46a4012bd6ae13dda9d4a",
+      "version": 6
+    },
+    {
+      "record": "d7ea1a935a0832ef29c71af10c9960d65e2958ecb69d9d6625bda625b4cd435e",
+      "version": 7
+    }
+  ],
+  "samples": [
+    {
+      "ancestors": [
+        "62434272024e406e1d7cae48547fba7205db62557d957e9099aa9a3d308fd921"
+      ],
+      "annotation": "67145414bd3eafd70a98d7f8240928397b08bfceb98cb83eedfb1fd9ee174ee1",
+      "id": "0c27fe41730d4aa29e848488d20d6c1d"
+    },
+    {
+      "ancestors": [],
+      "annotation": "0cd2087fd36fe5a138473a513ccfa4ba1069b0a0d202b0e45fe687c876a99374",
+      "id": "9d0a617599cb41a69661f8e3598a338b"
+    }
+  ],
+  "schema": 1
+}

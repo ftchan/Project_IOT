@@ -111,8 +111,8 @@
 }
 
 .blueprint-toolbar .blueprint-sidebar-toggle[aria-pressed="true"] {
-  background: var(--ef-mark);
-  color: var(--ef-trace);
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
 }
 
 .blueprint-canvas-stage {
@@ -694,8 +694,8 @@
 
 .blueprint-filter-pill:hover,
 .blueprint-filter-pill[aria-pressed="true"] {
-  background: var(--ef-mark);
-  color: var(--ef-trace);
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
 }
 
 .blueprint-filter-pill[aria-pressed="true"] {

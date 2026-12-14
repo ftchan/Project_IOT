@@ -1,0 +1,46 @@
+{
+  "created": "2026-12-13T15:55:28.288+00:00",
+  "experiment": {
+    "bytes": 42914,
+    "centerError": null,
+    "detected": 0,
+    "features": 300,
+    "options": {
+      "blur": 0,
+      "brightness": 0,
+      "contrast": 20,
+      "margin": 1,
+      "maxFeatures": 300,
+      "threshold": 40
+    },
+    "predictionMs": 31.94,
+    "trainingMs": 82.1,
+    "used": [
+      "0c27fe41730d4aa29e848488d20d6c1d"
+    ]
+  },
+  "model": "f6fe4c12912400eaa8611ad9c3543def4e3590ec38c496deb254c91994c8b614",
+  "results": [
+    {
+      "blue": false,
+      "board": false,
+      "green": false,
+      "id": "9d0a617599cb41a69661f8e3598a338b",
+      "name": "教学样图 · 涂胶前",
+      "prediction": {}
+    }
+  ],
+  "snapshot": [
+    [
+      "0c27fe41730d4aa29e848488d20d6c1d",
+      2,
+      "train"
+    ],
+    [
+      "9d0a617599cb41a69661f8e3598a338b",
+      1,
+      "validation"
+    ]
+  ],
+  "version": 7
+}

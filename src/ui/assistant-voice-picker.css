@@ -184,8 +184,8 @@
 
 .voice-picker-error {
   padding: 4px 8px;
-  background: var(--destructive-bg);
-  color: var(--destructive);
+  background: var(--warning-bg);
+  color: var(--ef-on-signal);
   border-radius: var(--radius-sm);
   font-weight: 700;
 }

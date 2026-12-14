@@ -1101,7 +1101,7 @@ export class Runtime {
       return true;
     };
     const items = this.editor ? ids.map(id => this.sceneObjects.get(id)).filter((item): item is Drawn => !!item && visible(item)) : [];
-    const selectionColor = getEffectiveTheme() === "dark" ? "#6155e8" : "#5045ee";
+    const selectionColor = getEffectiveTheme() === "dark" ? "#fffa00" : "#161616";
     for (const item of items) this.selection.add(new BoxHelper(item.visual, selectionColor));
     const object = this.selectedId ? items[0]?.group : undefined;
     if (object) {

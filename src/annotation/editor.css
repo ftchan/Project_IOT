@@ -132,7 +132,7 @@
 .le-save > div { gap: 6px; }
 .le-save span { margin-left: auto; font-size: 12px; color: var(--muted-foreground); }
 .le-save p { font-size: 13px; margin-bottom: 8px; color: var(--muted-foreground); overflow-wrap: anywhere; }
-.le-save [role="alert"] { color: var(--destructive); }
+.le-save [role="alert"] { color: var(--warning); }
 .le-save .lens-button { width: 100%; min-height: 42px; margin-top: 13px; font-size: 15px; position: relative; }
 .le-save button svg { position: absolute; right: 16px; }
 

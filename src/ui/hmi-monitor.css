@@ -42,7 +42,7 @@
 }
 .hmi-source[data-state="online"] { background: var(--success-bg); color: var(--success); }
 .hmi-source[data-state="simulation"] { background: var(--ef-mark); color: var(--ef-trace); }
-.hmi-source[data-state="offline"] { background: var(--warning-bg); color: var(--warning); }
+.hmi-source[data-state="offline"] { background: var(--warning-bg); color: var(--ef-on-signal); }
 
 .hmi-native-viewport {
   position: relative;

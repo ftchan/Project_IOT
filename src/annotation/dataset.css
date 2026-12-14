@@ -86,7 +86,7 @@
 .ld-record time, .ld-record > span + span small { width: 100%; font-size: 12px; }
 .ld-record .ld-good { padding: 0 8px; }
 .ld-good, .ld-bad { color: var(--success); background: color-mix(in srgb, var(--success) 10%, var(--card)); padding: 3px 10px; gap: 4px; border-radius: 18px; font-size: 13px; white-space: nowrap; }
-.ld-bad, .ld-error, .ld-model .ld-warning { color: var(--destructive); background: color-mix(in srgb, var(--destructive) 7%, var(--card)); }
+.ld-bad, .ld-error, .ld-model .ld-warning { color: var(--warning); background: color-mix(in srgb, var(--warning) 7%, var(--card)); }
 .ld-error, .ld-model .ld-warning { padding: 10px; border-radius: 6px; }
 .ld-error { margin-bottom: 15px; }
 .ld-metrics { display: grid; grid-template-columns: 1fr 1fr; margin: 4px 0; text-align: center; }

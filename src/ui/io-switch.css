@@ -30,7 +30,7 @@
 }
 
 .io-switch[aria-checked="true"] .io-switch-track {
-  background: var(--primary);
+  background: var(--ef-signal);
 }
 
 .io-switch[aria-checked="true"] .io-switch-track > span {

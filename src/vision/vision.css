@@ -4,7 +4,7 @@
   --lab-control: 38px;
   --lab-muted: var(--ef-ink-2);
   --lab-top: var(--body-top);
-  --lab-image-label: rgb(23 29 40 / 80%);
+  --lab-image-label: rgb(22 22 22 / 80%);
   display: grid;
   grid-template-columns: clamp(192px, 15.75vw, 252px) minmax(0, 1fr);
   align-items: start;
@@ -292,7 +292,7 @@
   border-radius: 5px;
   padding: 2px 7px;
   background: var(--lab-image-label);
-  color: var(--ef-on-signal);
+  color: #ededed;
   font-size: var(--ef-size-secondary);
   font-weight: 550;
 }
@@ -502,7 +502,7 @@
   padding: 2px 6px;
   border-radius: 5px;
   background: var(--warning-bg);
-  color: var(--warning);
+  color: var(--ef-on-signal);
   font-weight: 600;
 }
 .vision-unit { display: block; margin-top: 12px; color: var(--ef-ink-2); font-size: var(--ef-size-caption); line-height: 1.5; }
@@ -517,10 +517,10 @@
 .vision-decision { margin-block: 0.5rem; }
 .vision-decision summary { cursor: pointer; color: var(--ef-trace); font-weight: 550; padding-block: 5px; }
 .vision-decision [data-state="fail"] {
-  background: var(--ef-danger-bg);
+  background: var(--warning-bg);
   padding-inline: 6px;
 }
-.vision-decision [data-state="fail"] :is(dt, dd) { color: var(--ef-danger); font-weight: 600; }
+.vision-decision [data-state="fail"] :is(dt, dd) { color: var(--ef-on-signal); font-weight: 600; }
 .vision-record-metadata { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .vision-key .red { color: #67e085; }
 .vision-key .gap { color: #ff9d45; }

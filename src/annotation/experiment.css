@@ -71,7 +71,7 @@
 .lx-explain { justify-content:flex-start; gap:18px; }
 .lx-explain strong { color:var(--primary); font-size:26px; }
 .lx-explain span { flex:1; min-width:170px; }
-.lx-error { color:var(--destructive); }
+.lx-error { color:var(--warning); }
 .lx-controls { gap:clamp(9px,1.55vh,18px); }
 .lx-controls label { display:grid; grid-template-columns:1fr auto; align-items:center; gap:4px; }
 .lx-controls input { grid-column:1/-1; }

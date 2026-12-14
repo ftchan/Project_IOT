@@ -2,7 +2,7 @@
 .df-wrap :is(h2,h3,p) { margin:0; overflow-wrap:anywhere; }
 .df-wrap p,.df-wrap small,.df-head span { color:var(--muted-foreground); }
 .df-wrap > p { margin:8px 0; }
-.df-wrap [role=alert] { color:var(--destructive); }
+.df-wrap [role=alert] { color:var(--warning); }
 .df-wrap .df-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
 .df-head { margin-bottom:18px; }
 .df-head span { margin-left:auto; }
@@ -12,10 +12,10 @@
 .df-list,.df-editor,.df-eval { display:grid; grid-template-columns:minmax(0,1fr); gap:14px; padding:16px; margin:0; }
 .df-list { max-height:calc(100dvh - 195px); overflow:auto; }
 .df-sample { display:flex; align-items:center; gap:10px; color:inherit; cursor:pointer; text-align:left; padding:8px; border-radius:8px; overflow-wrap:anywhere; }
-.df-sample[aria-pressed=true],.df-sample:hover { background:var(--accent); color:var(--primary); }
+.df-sample[aria-pressed=true],.df-sample:hover { background:var(--ef-signal); color:var(--ef-on-signal); }
 .df-sample img { width:30%; border-radius:4px; }
 .df-sample small { display:block; }
-.df-sample small:last-child { color:var(--destructive); }
+.df-sample small:last-child { color:var(--warning); }
 .df-wrap i { display:inline-block; width:12px; height:12px; border-radius:50%; box-shadow:0 0 0 1px var(--border); }
 .df-view { max-height:58vh; overflow:auto; background:var(--canvas); border-radius:9px; }
 .df-view img,.df-compare img { width:100%; display:block; }

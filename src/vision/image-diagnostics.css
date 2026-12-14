@@ -131,7 +131,7 @@
   background: var(--success-bg);
   color: var(--success);
 }
-.diagnostic-summary[data-retake="true"] { background: var(--warning-bg); color: var(--warning); }
+.diagnostic-summary[data-retake="true"] { background: var(--warning-bg); color: var(--ef-on-signal); }
 .diagnostic-summary strong { font-size: 2rem; line-height: 1; letter-spacing: -.04em; }
 .diagnostic-summary > div:first-child { white-space: nowrap; }
 .diagnostic-dialog h3 { font-size: var(--ef-size-body); font-weight: 650; }
@@ -162,7 +162,7 @@
   font-size: var(--ef-size-secondary);
 }
 .diagnostic-actions .button { flex: 1; min-height: 40px; padding-inline: 8px; }
-.diagnostic-actions [role="alert"] { color: var(--destructive); }
+.diagnostic-actions [role="alert"] { color: var(--warning); }
 @media (max-width: 800px), (max-height: 480px) {
   .diagnostic-dialog[data-slot="dialog-content"] {
     grid-template: "title" auto "layers" auto "photo" max(255px, 41dvh) "panel" auto / minmax(0, 1fr);

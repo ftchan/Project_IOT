@@ -31,6 +31,6 @@
   padding: 9px 12px;
   border-radius: 8px;
   background: var(--warning-bg);
-  color: var(--warning);
+  color: var(--ef-on-signal);
   font-weight: 550;
 }

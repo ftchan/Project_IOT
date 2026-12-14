@@ -34,9 +34,9 @@
 .knowledge-page [data-variant="outline"] { border-color: var(--input); background: var(--card); }
 .knowledge-page [data-variant="ghost"] { background: transparent; }
 .knowledge-page [data-slot="button"]:hover, .kb-examples [aria-pressed="true"] {
-  color: var(--accent-foreground);
-  background: var(--accent);
-  border-color: color-mix(in srgb, var(--accent-foreground) 40%, transparent);
+  color: var(--ef-on-signal);
+  background: var(--ef-signal);
+  border-color: color-mix(in srgb, var(--ef-on-signal) 40%, transparent);
 }
 .kb-layout {
   display: grid;
@@ -55,7 +55,7 @@
   box-shadow: var(--shadow-panel);
 }
 .kb-status { grid-column: 1 / -1; padding-block: 12px; color: var(--success); }
-.kb-status[role="alert"] { color: var(--destructive); }
+.kb-status[role="alert"] { color: var(--warning); }
 .kb-meta, .kb-local, .kb-voice {
   font-size: var(--ef-size-secondary);
   font-weight: 450;
@@ -82,7 +82,7 @@
   color: var(--primary-foreground);
   background: var(--primary);
 }
-.kb-search form button[data-slot]:hover { background: var(--primary-hover); }
+.kb-search form button[data-slot]:hover { background: var(--primary-hover); color: var(--ef-on-signal); }
 .kb-search form button svg { width: 19px; height: 19px; }
 .kb-examples { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .kb-examples .kb-meta { margin-right: 4px; }

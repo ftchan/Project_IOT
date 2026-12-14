@@ -118,7 +118,7 @@ const contactMaterial = (isDark: boolean) => new ShaderMaterial({
   uniforms: {
     uHalfSize: { value: new Vector2() },
     uPadding: { value: contactPadding },
-    uColor: { value: new Color(isDark ? "#1d243d" : "#293451") },
+    uColor: { value: new Color(isDark ? "#000000" : "#161616") },
   },
   vertexShader: `
     varying vec2 vUv;
@@ -161,8 +161,8 @@ export class MonitorEffects {
     this.stageHalo = new Mesh(new PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new ShaderMaterial({
       transparent: true, depthWrite: false,
       uniforms: {
-        uFillColor: { value: new Color("#756aff") },
-        uCornerColor: { value: new Color(isDark ? "#7368f2" : "#5045ee") },
+        uFillColor: { value: new Color("#a3a3a3") },
+        uCornerColor: { value: new Color(isDark ? "#fffa00" : "#161616") },
         uOpacity: { value: haloOpacity },
       },
       vertexShader: `
@@ -204,8 +204,8 @@ export class MonitorEffects {
 
   setTheme(isDark: boolean) {
     this.floor.material.uniforms.uDark.value = isDark ? 1.0 : 0.0;
-    this.contactShadow.material.uniforms.uColor.value.set(isDark ? "#1d243d" : "#293451");
-    this.stageHalo.material.uniforms.uCornerColor.value.set(isDark ? "#7368f2" : "#5045ee");
+    this.contactShadow.material.uniforms.uColor.value.set(isDark ? "#000000" : "#161616");
+    this.stageHalo.material.uniforms.uCornerColor.value.set(isDark ? "#fffa00" : "#161616");
   }
 
   setLayout(table: Object3D | null, showFloor: boolean) {

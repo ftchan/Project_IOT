@@ -95,14 +95,14 @@
 .lr-results b { margin-left: auto; font-weight: 600; }
 .lr-results small, .lr-dialog footer span { color: var(--muted-foreground); font-size: 13px; }
 .lr-hit { color: var(--success); }
-.lr-miss { color: var(--destructive); }
+.lr-miss { color: var(--warning); }
 .lr-total { background: var(--accent); color: var(--primary); font-weight: 600; border-radius: 8px; padding: 10px; text-align: center; }
 .lr-pager { justify-content: center; }
 .lr-dialog footer { border-top: 1px solid var(--border); justify-content: center; }
 .lr-dialog footer span { margin-right: auto; }
 .lr-dialog footer button { min-width: 112px; min-height: 42px; font-size: 15px; }
 .lr-loading { padding: 90px var(--lr-pad); text-align: center; }
-.lr-loading[role=alert] { color: var(--destructive); }
+.lr-loading[role=alert] { color: var(--warning); }
 @media (max-height: 800px) {
   .lens .lr-dialog { --lr-pad: 16px; }
   .lr-dialog > header, .lr-dialog footer, .lr-dialog nav button { padding-block: 9px; }

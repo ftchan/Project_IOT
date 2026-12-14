@@ -19,9 +19,9 @@
 
   /* Shared by the canvas backdrop and Three.js materials. */
   --iot-scene-background: var(--background);
-  --iot-scene-floor: #c9d6f6;
-  --iot-scene-grid: #acb7d8;
-  --iot-scene-trajectory: #4c51ef;
+  --iot-scene-floor: var(--muted);
+  --iot-scene-grid: #bdbdb9;
+  --iot-scene-trajectory: var(--ef-trace);
 
   --viewport-tools-width: 5.75rem;
   --edge: 20px;
@@ -37,7 +37,7 @@
 :root.dark {
   --iot-scene-floor: var(--card);
   --iot-scene-grid: var(--input);
-  --iot-scene-trajectory: var(--accent-foreground);
+  --iot-scene-trajectory: var(--ef-signal);
 }
 
 *,
@@ -225,18 +225,18 @@ svg {
 }
 .button-accent:hover:not(:disabled) {
   background: var(--primary-hover);
-  color: var(--primary-foreground);
+  color: var(--ef-on-signal);
 }
 .button[aria-pressed="true"] {
   border-color: transparent;
-  background: var(--accent);
-  color: var(--accent-foreground);
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
 }
 .button:focus-visible { outline-offset: 1px; }
 .muted { color: var(--muted-foreground); }
 .accent-text { color: var(--accent-foreground); font-weight: 600; }
 .text-ok { color: var(--success); font-weight: 600; }
-.text-ng { color: var(--destructive); font-weight: 600; }
+.text-ng { color: var(--warning); font-weight: 600; }
 .text-review { color: var(--warning); font-weight: 600; }
 .spin { animation: spin .9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -294,8 +294,8 @@ svg {
 }
 [data-slot="tabs-trigger"]:where(:hover:not(:disabled)) { color: var(--foreground); }
 [data-slot="tabs-trigger"][data-state="active"] {
-  background: var(--card);
-  color: var(--accent-foreground);
+  background: var(--primary);
+  color: var(--primary-foreground);
   box-shadow: var(--shadow-segment);
   font-weight: 650;
 }
@@ -375,6 +375,7 @@ svg {
 }
 .workspace-tabs [role="tab"] {
   position: relative;
+  isolation: isolate;
   flex: none;
   padding-inline: clamp(8px, .85vw, 16px);
   gap: 8px;
@@ -383,34 +384,35 @@ svg {
   font-weight: 550;
 }
 .workspace-tabs [role="tab"]:is(:hover, [data-state="active"]) {
-  color: var(--accent-foreground);
   background: transparent;
   box-shadow: none;
 }
-.workspace-tabs [role="tab"]::after {
+.workspace-tabs [role="tab"]::before {
   content: "";
   position: absolute;
-  inset: auto 4px 0;
-  height: 3px;
-  border-radius: 2px 2px 0 0;
-  background: currentColor;
-  opacity: 0;
-  transition: opacity 140ms;
+  z-index: -1;
+  inset: 0;
+  margin-block: auto;
+  height: min(38px, 100% - 12px);
+  border-radius: var(--radius-md);
+  transition: background-color 140ms;
 }
-.workspace-tabs [role="tab"][data-state="active"]::after { opacity: 1; }
+.workspace-tabs [role="tab"]:hover::before { background: var(--ef-chip); }
+.workspace-tabs [role="tab"][data-state="active"] { color: var(--ef-on-signal); }
+.workspace-tabs [role="tab"][data-state="active"]::before { background: var(--ef-signal); }
 .workspace-tabs [role="tab"] svg { width: 18px; height: 18px; stroke-width: 1.9; }
 .topbar-details { justify-self: end; gap: clamp(12px, 1vw, 18px); }
 .topbar-status {
   gap: 6px;
   padding: 5px 9px;
-  border-radius: 99px;
+  border-radius: var(--radius-md);
   font-size: var(--ef-size-caption);
-  color: var(--warning);
+  color: var(--ef-on-signal);
   background: var(--warning-bg);
   font-weight: 600;
 }
 .topbar-status[data-connection="online"] { color: var(--success); background: var(--success-bg); }
-.topbar-status[data-connection="offline"] { color: var(--destructive); background: var(--destructive-bg); }
+.topbar-status[data-connection="offline"] { color: var(--ef-on-signal); background: var(--warning-bg); }
 .topbar-status-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .topbar-tools {
   justify-content: center;
@@ -587,9 +589,9 @@ svg {
   background: currentColor;
 }
 .badge-replay { background: var(--accent); color: var(--accent-foreground); }
-.badge-paused, .badge-review { background: var(--warning-bg); color: var(--warning); }
+.badge-paused, .badge-review { background: var(--warning-bg); color: var(--ef-on-signal); }
 .badge-ok { background: var(--success-bg); color: var(--success); }
-.badge-ng { background: var(--destructive-bg); color: var(--destructive); }
+.badge-ng { background: var(--warning-bg); color: var(--ef-on-signal); }
 
 .program-lines {
   padding: 6px 0;
@@ -623,7 +625,7 @@ svg {
   padding: 6px 10px;
   border-radius: var(--radius-sm);
   background: var(--warning-bg);
-  color: var(--warning);
+  color: var(--ef-on-signal);
   font-size: var(--ef-size-caption);
   font-weight: 700;
 }
@@ -1034,8 +1036,8 @@ svg {
   background: var(--background);
 }
 .trace-axis-table tbody td.trace-peak-load {
-  background: var(--accent);
-  color: var(--accent-foreground);
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
   border-radius: var(--radius-md);
   font-weight: 650;
 }
@@ -2041,7 +2043,7 @@ svg {
   padding: 2px 8px;
   border-radius: var(--radius-sm);
   background: var(--warning-bg);
-  color: var(--warning);
+  color: var(--ef-on-signal);
   font-family: var(--ef-font-ui);
   font-size: var(--ef-size-caption);
   font-weight: 650;

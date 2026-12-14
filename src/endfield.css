@@ -9,35 +9,35 @@
 
 :root {
   color-scheme: light;
-  --background: #f4f6fb;
-  --foreground: #181922;
+  --background: #f4f4f2;
+  --foreground: #161616;
   --card: #fff;
   --card-foreground: var(--foreground);
   --popover: var(--card);
   --popover-foreground: var(--foreground);
-  --muted: #f1f3f8;
-  --muted-foreground: #646b7e;
-  --primary: #5045ee;
-  --primary-hover: #4338d8;
-  --primary-foreground: #fff;
+  --muted: #e4e4e0;
+  --muted-foreground: #5c5c5c;
+  --primary: var(--foreground);
+  --primary-hover: var(--ef-signal);
+  --primary-foreground: var(--card);
   --secondary: var(--muted);
   --secondary-foreground: var(--foreground);
-  --accent: #ebeaff;
+  --accent: var(--muted);
   --accent-foreground: var(--primary);
-  --border: #dce0ea;
-  --input: #d1d7e5;
-  --ring: #8077fb;
-  --success: #138449;
-  --success-bg: #e5f7ee;
-  --warning: #99600a;
-  --warning-bg: #fff4db;
-  --destructive: #c23344;
-  --destructive-bg: #ffedf0;
+  --border: #d9d9d6;
+  --input: var(--border);
+  --ring: var(--foreground);
+  --success: var(--foreground);
+  --success-bg: var(--muted);
+  --warning: var(--foreground);
+  --warning-bg: var(--ef-signal);
+  --destructive: #b3261e;
+  --destructive-bg: var(--muted);
   --radius: 10px;
-  --shadow-segment: 0 1px 4px rgb(30 40 72 / 10%);
-  --shadow-panel: 0 1px 3px rgb(30 40 72 / 4%);
-  --shadow-float: 0 4px 16px rgb(31 42 77 / 8%), 0 1px 3px rgb(31 42 77 / 4%);
-  --shadow-overlay: 0 12px 40px rgb(23 28 51 / 14%), 0 2px 8px rgb(23 28 51 / 6%);
+  --shadow-segment: 0 1px 4px rgb(22 22 22 / 10%);
+  --shadow-panel: 0 1px 3px rgb(22 22 22 / 4%);
+  --shadow-float: 0 4px 16px rgb(22 22 22 / 8%), 0 1px 3px rgb(22 22 22 / 4%);
+  --shadow-overlay: 0 12px 40px rgb(22 22 22 / 14%), 0 2px 8px rgb(22 22 22 / 6%);
 
   --ef-paper: var(--background);
   --ef-panel: var(--card);
@@ -45,13 +45,13 @@
   --ef-ink-2: var(--muted-foreground);
   --ef-rule: var(--border);
   --ef-chip: var(--muted);
-  --ef-signal: var(--primary);
-  --ef-on-signal: var(--primary-foreground);
-  --ef-trace: var(--accent-foreground);
+  --ef-signal: #fffa00;
+  --ef-on-signal: #161616;
+  --ef-trace: var(--foreground);
   --ef-mark: var(--accent);
   --ef-danger: var(--destructive);
   --ef-danger-bg: var(--destructive-bg);
-  --ef-scrim: rgb(22 26 50 / 36%);
+  --ef-scrim: rgb(22 22 22 / 36%);
   --ef-cmdbar: var(--card);
   --ef-cmdbar-text: var(--foreground);
   --ef-cmdbar-muted: var(--muted-foreground);
@@ -73,7 +73,7 @@
   --ef-ease: cubic-bezier(0.2, 0.7, 0.1, 1);
   --ef-snap: cubic-bezier(0.16, 1, 0.3, 1);
   --ef-mech: var(--ef-ease);
-  --ef-scrollbar-thumb: #c3c9da;
+  --ef-scrollbar-thumb: #a3a3a3;
   --ef-scrollbar-track: transparent;
   scrollbar-color: var(--ef-scrollbar-thumb) var(--ef-scrollbar-track);
   scrollbar-width: thin;
@@ -82,28 +82,28 @@
 
 :root.dark {
   color-scheme: dark;
-  --background: #141622;
-  --foreground: #f0f1fa;
-  --card: #1e2131;
-  --muted: #2a2e42;
-  --muted-foreground: #acb3cc;
-  --primary: #6559ee;
-  --primary-hover: #584ce2;
-  --accent: #33325b;
-  --accent-foreground: #b3abff;
-  --border: #353a51;
-  --input: #454d6c;
-  --ring: #a79fff;
-  --success: #62d6a0;
-  --success-bg: #193d38;
-  --warning: #f7c275;
-  --warning-bg: #453421;
-  --destructive: #ff8e9b;
-  --destructive-bg: #482a39;
-  --ef-scrim: rgb(4 6 18 / 62%);
-  --ef-scrollbar-thumb: #515970;
-  --shadow-float: 0 6px 20px rgb(5 6 17 / 20%);
-  --shadow-overlay: 0 12px 40px rgb(3 4 13 / 35%);
+  --background: #191919;
+  --foreground: #ededed;
+  --card: #222222;
+  --muted: #2e2e2e;
+  --muted-foreground: #a3a3a3;
+  --primary: var(--foreground);
+  --primary-hover: var(--ef-signal);
+  --accent: var(--muted);
+  --accent-foreground: var(--foreground);
+  --border: #353535;
+  --input: #5c5c5c;
+  --ring: var(--ef-signal);
+  --success: var(--foreground);
+  --success-bg: var(--muted);
+  --warning: var(--foreground);
+  --warning-bg: var(--ef-signal);
+  --destructive: #ff8a7a;
+  --destructive-bg: var(--muted);
+  --ef-scrim: rgb(0 0 0 / 62%);
+  --ef-scrollbar-thumb: #5c5c5c;
+  --shadow-float: 0 6px 20px rgb(0 0 0 / 20%);
+  --shadow-overlay: 0 12px 40px rgb(0 0 0 / 35%);
 }
 
 /* Base typography & surface */
@@ -153,8 +153,8 @@
   font-variant-numeric: tabular-nums;
 }
 .ef-tag.is-current {
-  background: var(--accent);
-  color: var(--accent-foreground);
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
 }
 
 .ef-progress {

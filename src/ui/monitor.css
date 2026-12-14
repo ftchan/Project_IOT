@@ -43,8 +43,8 @@
   background: var(--ef-chip);
 }
 .route-monitor .viewport-tools .button[aria-pressed="true"]:not(:disabled) {
-  background: var(--ef-mark);
-  color: var(--ef-trace);
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
 }
 .route-monitor .viewport-tools .button:focus-visible { outline: 2px solid var(--ef-trace); outline-offset: -2px; }
 .route-monitor .viewport-tools .viewport-tool-icon,
@@ -58,7 +58,7 @@
   right: 0;
   bottom: calc(100% + 6px);
   background: var(--warning-bg);
-  color: var(--warning);
+  color: var(--ef-on-signal);
   border-radius: calc(var(--radius) - 3px);
   font-weight: 600;
   padding: 5px 10px;
@@ -175,8 +175,8 @@
   background: color-mix(in srgb, var(--ef-panel) 60%, transparent);
 }
 .monitor-card .monitor-tabs [role="tab"][data-state="active"] {
-  color: var(--ef-trace);
-  background: var(--ef-panel);
+  color: var(--primary-foreground);
+  background: var(--primary);
   box-shadow: 0 1px 3px color-mix(in srgb, var(--ef-ink) 12%, transparent);
   font-weight: 650;
 }
@@ -372,8 +372,8 @@
   line-height: 1.35;
 }
 .ef-state-pill[data-tone="active"] { background: var(--success-bg); color: var(--success); }
-.ef-state-pill[data-tone="current"] { background: var(--ef-mark); color: var(--ef-trace); }
-.ef-state-pill[data-tone="warn"] { background: var(--warning-bg); color: var(--warning); }
+.ef-state-pill[data-tone="current"] { background: var(--ef-signal); color: var(--ef-on-signal); }
+.ef-state-pill[data-tone="warn"] { background: var(--warning-bg); color: var(--ef-on-signal); }
 .monitor-section-meta .ef-state-pill::before {
   content: "";
   width: 6px;
@@ -663,7 +663,7 @@
   font-weight: 500;
   overflow-wrap: anywhere;
 }
-.inspection-record-error { background: var(--warning-bg); color: var(--warning); }
+.inspection-record-error { background: var(--warning-bg); color: var(--ef-on-signal); }
 .inspection-record-card {
   display: grid;
   min-inline-size: 0;
@@ -765,8 +765,8 @@
 }
 .inspection-record-card:has(.badge-ng) .inspection-record-reason,
 .inspection-shot:has(.badge-ng) .inspection-reason {
-  background: var(--destructive-bg);
-  color: var(--destructive);
+  background: var(--warning-bg);
+  color: var(--ef-on-signal);
 }
 .inspection-record-routing,
 .inspection-routing-box {
@@ -805,7 +805,7 @@
 }
 .inspection .inspection-actions .inspection-replay:hover:not(:disabled) {
   background: var(--primary-hover);
-  color: var(--primary-foreground);
+  color: var(--ef-on-signal);
 }
 @container (inline-size < 310px) {
   .inspection-record-meta-row {
@@ -1105,7 +1105,7 @@
   padding: 6px 8px;
   border-radius: 6px;
   background: var(--warning-bg);
-  color: var(--warning);
+  color: var(--ef-on-signal);
   font-weight: 600;
 }
 .bp-active-signals {
@@ -1180,12 +1180,12 @@
 .bp-bar-icon { min-width: 32px; }
 .bp-bar-speed { min-width: 40px; }
 .bp-bar-chip[aria-pressed="true"] {
-  background: var(--ef-mark);
-  color: var(--ef-trace);
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
 }
 @media (hover: hover) {
   .bp-bar-play:hover:not(:disabled) {
-    background: var(--primary-hover);
+    background: color-mix(in srgb, var(--ef-signal) 88%, var(--ef-on-signal));
   }
   .bp-bar-chip:hover:not(:disabled),
   .bp-bar-icon:hover:not(:disabled) {
@@ -1244,8 +1244,8 @@
 }
 .product-subtab:hover { color: var(--ef-ink); background: var(--muted); }
 .product-subtab[aria-selected="true"] {
-  background: var(--accent);
-  color: var(--ef-trace);
+  background: var(--ef-signal);
+  color: var(--ef-on-signal);
   font-weight: 650;
 }
 .product-subtab:focus-visible { outline: 2px solid var(--ef-trace); outline-offset: -2px; }
