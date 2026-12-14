@@ -27,11 +27,12 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 5173,
     strictPort: true,
+    watch: { ignored: ["**/shared/vision-training/**"] },
     fs: {
       deny: [
         ".env", ".env.*", "*.{crt,pem,key,p12,pfx,cer,der}", ".npmrc", ".yarnrc.yml", "**/.git/**",
         "**/var/**", "**/data/**", "**/server/**", "**/iot_program/**", "**/shared/trace-history/**",
-        "**/shared/workstation-defaults/**",
+        "**/shared/workstation-defaults/**", "**/shared/vision-training/**",
       ],
     },
     proxy: {

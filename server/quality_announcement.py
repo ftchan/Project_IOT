@@ -44,6 +44,45 @@ def _measure(check):
     return f"{_checks[check['key']]}{value:g}{unit}{rule}"
 
 
+def manual_precheck_report(inspection):
+    """Describe one observation from the pending photo, without issuing a verdict."""
+    result = inspection.result
+    prompt = "请质量人员复核。"
+    if not result.get("glue"):
+        return "未能可靠定位胶路，" + prompt
+    if any(c["key"] in _readability and c["state"] != "pass" for c in result["checks"]):
+        return "实拍图像质量不足，" + prompt
+    if result["status"] == "ok":
+        return "实拍初检未见明显胶路异常，" + prompt
+
+    regions = result.get("regions") or [result]
+    for region in regions:
+        if not region["glue"]["presence"]:
+            return region.get("label", "目标区域") + "未检出红胶，" + prompt
+
+    # Both the measured gap and the recipe path are in rectified board coordinates.
+    gaps = [r for r in regions if any(c["key"] == "gap" and c["state"] == "fail" for c in r["checks"])]
+    if gaps:
+        region = max(gaps, key=lambda r: r["glue"]["longestGapPx"])
+        label = region.get("label", "胶路")
+        center = region["glue"].get("gapCenterPx")
+        for target in (inspection.matched_recipe or {}).get("targets", []):
+            if center and target["id"] == region.get("id"):
+                xs = [p[0] for p in target["pathPx"]]
+                third = (max(xs) - min(xs)) / 3
+                side = "左侧" if center[0] < min(xs) + third else "右侧" if center[0] > max(xs) - third else "前侧"
+                label = label.removesuffix("前半圈") + side
+                break
+        return f"当前工件{label}疑似断胶，最长缺口超限。已标记缺陷区域，" + prompt
+
+    for key, issue in (("spill", "疑似溢胶"), ("residue", "疑似区域外粘胶"), ("coverage", "胶路覆盖不足"),
+                       ("thin", "胶路偏窄"), ("thick", "胶路偏宽"), ("spread", "胶宽波动超限")):
+        for region in [*result.get("regions", []), result]:
+            if any(c["key"] == key and c["state"] == "fail" for c in region["checks"]):
+                return region.get("label", "当前工件") + issue + "，" + prompt
+    return "胶路测量结果待确认，" + prompt
+
+
 def summarize_quality(capture):
     status = capture["status"]
     regions = capture.get("regions", [])

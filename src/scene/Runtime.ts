@@ -466,7 +466,6 @@ export class Runtime {
     const adapter = debugRenderer ? String(graphics.getParameter(debugRenderer.UNMASKED_RENDERER_WEBGL)) : "";
     this.softwareRendering = /swiftshader|llvmpipe|software rasterizer/i.test(adapter);
     this.renderer.toneMapping = ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.20;
     this.renderer.domElement.dataset.viewport = "workcell";
     this.renderer.domElement.setAttribute("aria-label", "Three.js 工作台 3D 场景");
     host.append(this.renderer.domElement);
@@ -557,18 +556,23 @@ export class Runtime {
     this.syncVisibility();
   }
 
+  private syncStageSurface(stage: CSSStyleDeclaration, isDark: boolean) {
+    const background = stage.getPropertyValue("--iot-scene-background").trim();
+    this.scene.background = this.workcellView ? null : new Color(background);
+    this.scene.fog?.color.set(background);
+    this.floorColor = stage.getPropertyValue("--iot-scene-floor").trim();
+    const exposure = this.framing === "default" ? 1.20 : .96;
+    this.renderer.toneMappingExposure = isDark ? exposure * .75 : exposure;
+  }
+
   private syncTheme = () => {
     if (this.destroyed) return;
     const isDark = getEffectiveTheme() === "dark";
     const stage = getComputedStyle(this.host);
-    const background = stage.getPropertyValue("--iot-scene-background").trim() || (isDark ? "#191919" : "#f4f4f2");
-    const floor = stage.getPropertyValue("--iot-scene-floor").trim() || (isDark ? "#1f1f1d" : "#ecece8");
-    const gridColor = stage.getPropertyValue("--iot-scene-grid").trim() || (isDark ? "#333330" : "#d2d2ce");
-    const traceColor = stage.getPropertyValue("--ef-trajectory-gold").trim();
-    this.scene.background = this.workcellView ? null : new Color(background);
-    this.scene.fog?.color.set(background);
-    this.floorColor = floor;
-    this.stageFloor.material.color.set(floor);
+    this.syncStageSurface(stage, isDark);
+    const gridColor = stage.getPropertyValue("--iot-scene-grid").trim();
+    const traceColor = stage.getPropertyValue("--iot-scene-trajectory").trim();
+    this.stageFloor.material.color.set(this.floorColor);
     this.shadowFloor.material.color.set(isDark ? "#000000" : "#161616");
     this.shadowFloor.material.opacity = isDark ? 0.16 : 0.05;
     this.path.material.color.set(traceColor);
@@ -660,11 +664,13 @@ export class Runtime {
     let half: number;
     let horizontalShift = 0;
     let verticalShift: number;
-    if (this.workcellView && (width > 780 || this.framing === "trace") && this.framingRight > 170) {
+    const alongsideRail = this.framingRight < width;
+    if (this.workcellView && (alongsideRail || width > 780 || this.framing === "trace") && this.framingRight > 170) {
       const right = this.framingRight;
       const left = width > 780 ? Math.min(144, right * .3) : 16;
       const top = this.framingTop;
-      const bottom = height - Math.min(32, height * .08);
+      // Leave space below the workbench for the two rows of monitor controls.
+      const bottom = height - (this.framing === "monitor" ? Math.min(80, height * .2) : Math.min(32, height * .08));
       const fit = this.monitorFit;
       half = Math.max(
         Math.max(this.compactLayout ? 1.8 : 3.9, fit.halfWidth + .28) * width / (right - left),
@@ -786,17 +792,13 @@ export class Runtime {
     this.framing = framing;
     this.nextMonitorDrawAt = -Infinity;
     this.highlightedStage = null;
-    const stage = getComputedStyle(this.host);
-    const background = stage.getPropertyValue("--iot-scene-background").trim();
     const monitor = framing === "monitor";
     const studioLighting = framing !== "default";
     const studioEffects = this.workcellView;
     this.monitorEntryPending = monitor;
     this.monitorIntroInterrupted = false;
     this.monitorIntroArmed = false;
-    this.scene.background = studioEffects ? null : new Color(background);
-    this.scene.fog?.color.set(background);
-    this.floorColor = stage.getPropertyValue("--iot-scene-floor").trim();
+    this.syncStageSurface(getComputedStyle(this.host), getEffectiveTheme() === "dark");
     this.ambient.intensity = studioLighting ? .12 : .18;
     this.hemisphere.intensity = studioLighting ? .56 : .78;
     this.fillLight.intensity = studioLighting ? .42 : .72;
@@ -804,7 +806,6 @@ export class Runtime {
     this.keyLight.color.set(studioLighting ? "#fffaf0" : "#fff4e8");
     this.keyLight.intensity = studioLighting ? 1.62 : 1.98;
     this.scene.environmentIntensity = studioLighting ? .68 : 1.05;
-    this.renderer.toneMappingExposure = studioLighting ? .96 : 1.20;
     if (studioEffects) void this.loadStudioEffects();
     else {
       this.monitorEffects?.dispose();
@@ -853,6 +854,7 @@ export class Runtime {
       centerX: center.dot(right), centerY: center.dot(up),
       halfWidth: halfExtent(right), halfHeight: halfExtent(up),
     };
+    // Both workcell views share the table-anchored Three.js contour surface.
     this.monitorEffects?.setLayout(table, hasDevices);
     this.updateMonitorStage();
     this.updateCameraProjection();
@@ -1099,7 +1101,7 @@ export class Runtime {
       return true;
     };
     const items = this.editor ? ids.map(id => this.sceneObjects.get(id)).filter((item): item is Drawn => !!item && visible(item)) : [];
-    const selectionColor = getEffectiveTheme() === "dark" ? "#fffa00" : "#161616";
+    const selectionColor = getEffectiveTheme() === "dark" ? "#6155e8" : "#5045ee";
     for (const item of items) this.selection.add(new BoxHelper(item.visual, selectionColor));
     const object = this.selectedId ? items[0]?.group : undefined;
     if (object) {

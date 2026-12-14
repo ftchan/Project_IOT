@@ -287,7 +287,7 @@ export interface OperationAnnouncement {
   id: string;
   text: string;
   observedAtMs: number;
-  kind?: "stage";
+  kind?: "stage" | "diagnostic";
 }
 
 export interface Snapshot {

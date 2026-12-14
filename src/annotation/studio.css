@@ -1,0 +1,177 @@
+.lens, .lens-select-menu {
+  --primary: #5045ee;
+  --primary-foreground: #fff;
+  --foreground: #181922;
+  --background: #f4f6fb;
+  --card: #fff;
+  --border: #dce0ea;
+  --muted: #f1f3f8;
+  --muted-foreground: #646b7e;
+  --accent: #ebeaff;
+  --ring: #8077fb;
+  --board: #f87708;
+  --blue: #1073f8;
+  --green: #0d9c50;
+  --canvas: #171d28;
+  --success: #138449;
+  --destructive: #c23344;
+  --shadow: 0 8px 28px rgb(23 28 51 / 13%);
+  color-scheme: light;
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-variant-numeric: tabular-nums;
+  accent-color: var(--primary);
+}
+.lens {
+  display: grid;
+  grid-template: 64px minmax(0, 1fr) / minmax(0, 1fr);
+  height: 100dvh;
+  color: var(--foreground);
+  background: var(--background);
+}
+.lens a { color: inherit; text-decoration: none; }
+:where(.lens) button, :where(.lens) input[type="search"] {
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+:where(.lens) button, :where(.lens) select, :where(.lens) input { font: inherit; }
+.lens :where(button, input, select) { font-family: inherit; }
+.lens figure { margin: 0; }
+.lens h2 { font-size: 18px; font-weight: 650; }
+.lens h3 { font-size: 15px; font-weight: 600; }
+.lens small { font-size: 12px; }
+.lens ::selection { background: var(--accent); color: var(--foreground); }
+.ef .lens :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.lens-panel, .lens-dialog {
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--card);
+  min-width: 0;
+  min-height: 0;
+}
+.lens-top, .lens-brand, .lens-actions, .lens-top a, .lens-top nav, .lens-button, .lens-icon,
+.lens-dialog header, .lens-toast, .lens-state {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.lens-button, .lens-icon {
+  justify-content: center;
+  background: var(--card);
+  border-radius: 7px;
+  white-space: nowrap;
+  border: 1px solid var(--border);
+  min-height: 36px;
+  padding: 0 14px;
+  font-weight: 550;
+}
+.lens-icon { background: transparent; border-color: transparent; width: 34px; min-height: 34px; padding: 0; }
+.lens .lens-button:hover:enabled, .lens .lens-icon:hover:enabled, .lens a.lens-button:hover {
+  color: var(--primary); background-color: var(--accent);
+}
+.lens .lens-button.primary { color: var(--primary-foreground); background: var(--primary); border-color: var(--primary); }
+.lens .lens-button.primary:hover:enabled, .lens a.lens-button.primary:hover { background: #3c32d8; color: var(--primary-foreground); }
+.lens-top {
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+  padding: 0 clamp(14px, 2vw, 32px);
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  position: relative;
+  z-index: 5;
+}
+.lens-brand { font-size: 22px; font-weight: 780; white-space: nowrap; }
+.lens-project { border-left: 1px solid var(--border); padding-left: 18px; margin-left: 9px; }
+.lens-top nav { gap: clamp(18px, 3vw, 52px); height: 100%; }
+.lens-top a { font-size: 15px; font-weight: 550; white-space: nowrap; height: 100%; position: relative; }
+.lens-top a:hover, .lens-top a[aria-current] { color: var(--primary); }
+.lens-top a[aria-current]::after { content: ""; position: absolute; inset: auto 0 0; background: currentColor; height: 3px; border-radius: 3px 3px 0 0; }
+.lens-actions { justify-self: end; gap: 18px; }
+.lens-actions a { border-right: 1px solid var(--border); padding-right: 20px; font-size: 14px; }
+.lens-state { justify-content: center; padding: 16px; }
+.lens-dialog {
+  color: inherit;
+  max-height: 85dvh;
+  width: min(510px, 94vw);
+  padding: 22px;
+  margin: auto;
+  box-shadow: var(--shadow);
+  line-height: 1.75;
+}
+.lens-dialog::backdrop { background: rgb(24 27 46 / 34%); }
+.lens-dialog header { justify-content: space-between; }
+.lens-dialog h3 { margin-top: 18px; }
+.lens-dialog p { color: var(--muted-foreground); margin-top: 5px; }
+.lens-toast { position: fixed; z-index: 10; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--canvas); padding: 10px 18px; color: var(--card); border-radius: 9px; box-shadow: var(--shadow); pointer-events: none; width: max-content; max-width: 90%; }
+@media (max-width: 1080px) {
+  .lens-project { display: none; }
+  .lens-top nav { gap: 20px; }
+}
+@media (max-width: 800px) {
+  .lens { grid-template-rows: 94px minmax(0, 1fr); }
+  .lens-top { grid-template-columns: 1fr 1fr; grid-template-rows: 52px 42px; gap: 0; }
+  .lens-top nav { grid-area: 2 / 1 / 3 / -1; justify-content: space-around; gap: 8px; }
+  .lens-brand { font-size: 20px; }
+  .lens-top a { font-size: 13px; gap: 6px; }
+  .lens-actions { gap: 6px; }
+  .lens-actions a { padding-right: 9px; }
+}
+@media (max-width: 430px) { .lens-top nav svg { display: none; } }
+
+/* Radix mounts the listbox in a portal, so it shares the studio tokens above. */
+.lens .lens-select {
+  display: inline-flex; align-items: center; justify-content: space-between; gap: 9px;
+  height: 38px; max-width: 100%; min-width: 0; padding: 0 11px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--card);
+  color: var(--foreground); font-size: 14px; font-weight: 550; letter-spacing: normal;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--canvas) 4%, transparent);
+}
+.lens .lens-select:enabled:hover { border-color: var(--ring); background: var(--card); }
+.lens .lens-select:is(:focus-visible, [data-state=open]) {
+  outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--accent);
+}
+.lens-select > svg { color: var(--muted-foreground); flex: none; }
+.lens-select[data-state=open] > svg { color: var(--primary); opacity: 1; }
+.lens-select [data-slot=select-value] { flex: 1; display: flex; align-items: center; gap: 9px; min-width: 0; }
+.lens-select-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lens-select-tag {
+  flex: none; font-size: 12px; font-weight: 550; white-space: nowrap; line-height: 21px;
+  border-radius: 5px; padding: 0 6px; color: var(--muted-foreground); background: var(--muted);
+}
+.lens-select-menu {
+  z-index: 80; border: 1px solid var(--border); border-radius: 11px; box-shadow: var(--shadow);
+  background: var(--card); color: var(--foreground); max-height: min(340px, var(--radix-select-content-available-height));
+  min-width: var(--radix-select-trigger-width); max-width: min(420px, var(--radix-select-content-available-width));
+}
+.lens-select-menu [data-radix-select-viewport] { padding: 5px; }
+.lens-select-menu [data-slot=select-item] {
+  min-height: 37px; padding: 8px 35px 8px 10px; cursor: pointer; border-radius: 7px;
+  font-size: 14px; font-weight: 500; line-height: 1.45; color: var(--foreground);
+}
+.lens-select-menu [data-slot=select-item] + [data-slot=select-item] { margin-top: 2px; }
+.lens-select-menu [data-slot=select-item] > span:last-child { display: flex; flex: 1; gap: 12px; min-width: 0; align-items: center; }
+.lens-select-menu [data-slot=select-item-indicator] { right: 11px; color: var(--primary); }
+.lens-select-menu [data-highlighted] { outline: none; background: var(--muted); }
+.lens-select-menu [data-slot=select-item][data-state=checked] {
+  color: var(--primary); background: var(--accent); font-weight: 650;
+}
+.lens-select-menu [data-highlighted][data-state=checked] { background: color-mix(in srgb, var(--primary) 5%, var(--accent)); }
+.lens-select-menu [data-state=checked] .lens-select-tag { background: var(--card); color: var(--primary); }
+.lens-select-menu img { width: 62px; height: 40px; border-radius: 5px; object-fit: contain; background: var(--canvas); flex: none; }
+.lens-option { display: grid; flex: 1; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.lens-option-detail { font-size: 12px; font-weight: 450; color: var(--muted-foreground); }
+@media (prefers-reduced-motion: reduce) {
+  .lens .lens-select, .lens-select > svg, .lens-select-menu, .lens-select-menu [data-slot=select-item] {
+    animation: none; transition: none;
+  }
+}
+
+@media (min-width: 801px) and (max-width: 1320px) {
+  .lens-top .lens-project { display: none; }
+  .lens-top nav { gap: 16px; }
+}
+@media (max-width: 540px) {
+  .lens-top nav svg { display: none; }
+  .lens-top nav { gap: 4px; }
+  .lens-top nav a { font-size: 12px; }
+}

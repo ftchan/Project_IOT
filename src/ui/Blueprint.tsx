@@ -1,14 +1,15 @@
 import * as Blockly from "blockly";
 import {
-  Check,
   ChevronDown,
   LocateFixed,
   PanelRightClose,
   PanelRightOpen,
   Play,
   RotateCcw,
+  Save,
   Sparkles,
   Trash2,
+  Workflow,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -211,7 +212,7 @@ export function Blueprint({
       toolbox: WORKCELL_TOOLBOX,
       theme: getEffectiveTheme() === "dark" ? WORKCELL_DARK_THEME : WORKCELL_THEME,
       renderer: "zelos",
-      grid: { spacing: 22, length: 2, colour: "#a8a8a3", snap: true },
+      grid: { spacing: 22, length: 2, colour: "var(--blueprint-grid)", snap: true },
       zoom: { controls: false, wheel: true, startScale: 0.88, maxScale: 1.6, minScale: 0.45, scaleSpeed: 1.15 },
       trashcan: false,
       move: { scrollbars: { horizontal: true, vertical: true }, drag: true, wheel: true },
@@ -430,7 +431,7 @@ export function Blueprint({
       <Panel className="blueprint-canvas-panel" role="region" aria-labelledby="blueprint-heading">
         <header className="blueprint-toolbar">
           <div className="blueprint-toolbar-title">
-            <h1 id="blueprint-heading">可视化作业蓝图</h1>
+            <h1 id="blueprint-heading"><Workflow size={20} aria-hidden="true" />可视化作业蓝图</h1>
             <span className="blueprint-meta-pill">
               {program.steps.length} 步 · {totalDuration.toFixed(1)}s · {program.loop ? "循环" : "单次"}
             </span>
@@ -439,12 +440,12 @@ export function Blueprint({
             <div className="blueprint-action-group" role="group" aria-label="画布模板">
               <Button
                 tone="plain"
-                icon={<Sparkles size={14} />}
+                icon={<Sparkles size={16} />}
                 onClick={() => loadWorkspaceState(createDefaultWorkspaceState(), true)}
               >
                 标准仿真流程
               </Button>
-              <Button tone="plain" icon={<RotateCcw size={14} />} onClick={clearCanvas}>
+              <Button tone="plain" icon={<RotateCcw size={16} />} onClick={clearCanvas}>
                 清空
               </Button>
             </div>
@@ -452,7 +453,7 @@ export function Blueprint({
             <div className="blueprint-primary-group" role="group" aria-label="同步与运行">
               <Button
                 tone="soft"
-                icon={<Check size={14} />}
+                icon={<Save size={16} />}
                 disabled={syncing || preparing}
                 onClick={() => void saveBlueprintToAll(false)}
               >
@@ -460,7 +461,7 @@ export function Blueprint({
               </Button>
               <Button
                 tone="accent"
-                icon={<Play size={14} />}
+                icon={<Play size={16} />}
                 disabled={syncing || preparing || !program.steps.length || !debugEnabled || !online}
                 title={debugEnabled ? `保存后等待模拟机器人 ${PLC_START_SIGNAL} 进入 1–6` : "请先开启 I/O 调试模式"}
                 onClick={() => void saveBlueprintToAll(true)}

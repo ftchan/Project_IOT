@@ -1,5 +1,6 @@
 import { Database, Plus, Trash2 } from "lucide-react";
 import { QualityHandoff } from "./QualityHandoff";
+import { LabPage } from "./LabPage";
 import { WorkcellIoPanel } from "./WorkcellIoPanel";
 import {
   useEffect,
@@ -763,16 +764,7 @@ export function OperationWorkbench({
   }
 
   return (
-    <section
-      className="vision-workbench operation-workbench"
-      aria-labelledby="operation-heading"
-    >
-      <header className="vision-title">
-        <div className="vision-title-copy">
-          <h1 id="operation-heading">真实作业</h1>
-          <p className="developer-page-desc">管理现场 PLC / 机器人接入状态、点位绑定与 I/O 模拟调试。</p>
-        </div>
-      </header>
+    <LabPage tool="operation" className="operation-workbench">
       <Panel
         className="operation-panel operation-debug"
         data-enabled={debugEnabled}
@@ -1059,6 +1051,6 @@ export function OperationWorkbench({
           </section>
         </Panel>
       </div>
-    </section>
+    </LabPage>
   );
 }

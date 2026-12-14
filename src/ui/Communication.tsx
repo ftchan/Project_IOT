@@ -1,4 +1,7 @@
-import { Bot, Camera, Cpu, Database, Focus, Minus, Monitor, Pause, Play, Plus, Radio, ScanLine, Server } from "lucide-react";
+import {
+  Activity, Camera, ChevronDown, Cpu, Database, Focus, Minus, Monitor, Network,
+  Pause, Play, Plus, Radio, RobotArm, ScanLine, Server,
+} from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -383,7 +386,7 @@ export function Communication({
     {
       id: "robot",
       layer: "现场设备",
-      icon: Bot,
+      icon: RobotArm,
       title: "六轴机器人",
       tech: "Robot Web Services",
       status: deviceLabels[workcell?.abb ?? "waiting"],
@@ -443,27 +446,30 @@ export function Communication({
       <div className="network-canvas-shell">
         <header className="network-toolbar">
           <div className="network-hud-summary" role="status" aria-label="链路概览">
-            <strong>通信架构拓扑</strong>
-            <span className="network-hud-sep" aria-hidden="true">·</span>
-            <span>在线节点 {onlineCount} / {modules.length}</span>
+            <strong><Network size={20} aria-hidden="true" />通信架构拓扑</strong>
+            <span className="network-hud-count">在线节点 {onlineCount} / {modules.length}</span>
             {checks?.api.duration !== undefined && (
-              <>
-                <span className="network-hud-sep" aria-hidden="true">·</span>
-                <span className="network-hud-latency">API {checks.api.duration} ms</span>
-              </>
+              <span className="network-hud-latency">API {checks.api.duration} ms</span>
             )}
           </div>
           <div className="network-actions" role="group" aria-label="画布操作">
-            <details className="network-timing"><summary>断流实测</summary><div>
-              {(["plc", "abb"] as const).map(device => {
-                const event = workcell?.interruptions?.[device];
-                return <p key={device}><strong>{device === "plc" ? "PLC" : "机器人"}</strong> · {event
-                  ? <>末次上报 {new Date(event.lastPacketAtMs).toLocaleTimeString("zh-CN")} ·
-                    {event.delayMs === null ? " 未观测到失效时刻" : " 首次判超时 " + (event.delayMs / 1000).toFixed(3) + " s"} ·
-                    {event.recoveredAtMs === null ? " 等待恢复" : " 恢复于 " + new Date(event.recoveredAtMs).toLocaleTimeString("zh-CN")}</>
-                  : "暂无断流记录"}</p>;
-              })}
-            </div></details>
+            <details className="network-timing">
+              <summary>
+                <Activity size={16} aria-hidden="true" />
+                断流实测
+                <ChevronDown size={14} aria-hidden="true" />
+              </summary>
+              <div>
+                {(["plc", "abb"] as const).map(device => {
+                  const event = workcell?.interruptions?.[device];
+                  return <p key={device}><strong>{device === "plc" ? "PLC" : "机器人"}</strong> · {event
+                    ? <>末次上报 {new Date(event.lastPacketAtMs).toLocaleTimeString("zh-CN")} ·
+                      {event.delayMs === null ? " 未观测到失效时刻" : " 首次判超时 " + (event.delayMs / 1000).toFixed(3) + " s"} ·
+                      {event.recoveredAtMs === null ? " 等待恢复" : " 恢复于 " + new Date(event.recoveredAtMs).toLocaleTimeString("zh-CN")}</>
+                    : "暂无断流记录"}</p>;
+                })}
+              </div>
+            </details>
             <Button
               className="network-flow-toggle"
               tone="plain"
@@ -568,6 +574,7 @@ export function Communication({
                   return (
                     <Panel
                       className={ioCard ? "network-node network-plc" : "network-node"}
+                      data-node={id}
                       data-tone={tone}
                       key={id}
                       style={{
@@ -579,7 +586,7 @@ export function Communication({
                     >
                       <div className="network-node-head">
                         <span className="network-node-icon" aria-hidden="true">
-                          <Icon size={18} />
+                          <Icon size={23} />
                         </span>
                         <div className="network-node-title">
                           <span className="network-node-layer">{layer}</span>

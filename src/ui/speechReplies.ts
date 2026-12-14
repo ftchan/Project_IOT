@@ -122,21 +122,24 @@ export function loadRuleAnswer(rule: RuleMatch, text: string, signal: AbortSigna
 
 type OperationReply = ({
   answer: OperationAnswer | Pick<OperationAnswer, "text">;
+  inspectionId?: string | null;
   sources: OperationSource[]; voice: string | null; usage?: TokenUsage; local?: boolean;
 } & ReplyAudioResult) | { answer: null };
 
 export async function askOperationData(question: string,
-  context: { contextCycleId?: string; contextStage?: string; history: ConversationTurn[] },
+  context: { contextCycleId?: string; contextInspectionId?: string; contextStage?: string; history: ConversationTurn[] },
   signal: AbortSignal, { engine, onDelta, voice = "3", localOnly = false }: ReplyOptions & { voice?: string; localOnly?: boolean }) {
   const query = new URLSearchParams({ stream: "true", audio: String(engine === "backend"), voice });
   const cycleId = context.contextCycleId?.trim();
   const contextCycleId = cycleId && Array.from(cycleId).length <= 80 ? cycleId : undefined;
+  const inspectionId = context.contextInspectionId?.trim();
+  const contextInspectionId = inspectionId && /^[A-Za-z0-9-]{1,80}$/.test(inspectionId) ? inspectionId : undefined;
   const contextStage = STEPS.find(step => step.id === context.contextStage)?.id;
   const history = context.history
     .map(turn => ({ question: turn.question.trim(), answer: turn.answer.trim(), structured: turn.structured }))
     .filter(turn => turn.question && turn.answer && Array.from(turn.question).length <= 2000)
     .slice(-4);
-  const body = { question, contextCycleId, contextStage, history };
+  const body = { question, contextCycleId, contextInspectionId, contextStage, history };
   const url = LINE_API + "/operations/ask?";
   const unavailable = "无法取得产线助手回复，请重试。";
   const readLocal = () => requestReply<OperationReply>(url + new URLSearchParams({ localOnly: "true" }), body, signal, unavailable);

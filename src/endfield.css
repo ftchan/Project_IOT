@@ -1,164 +1,110 @@
-/* ==========================================================================
-   Endfield-flavoured industrial UI tokens & core kit
-   Variant: yellow / neutral / standard / contours / standard / calm
-   Light by default; dark via <html data-theme="dark"> or system preference.
-   ========================================================================== */
-
+/* Workstation theme. Keep the existing custom properties for scene
+   materials, telemetry widgets and locally owned UI components. */
 @font-face {
-  font-family: "Saira";
-  src: url("./assets/fonts/Saira.ttf") format("truetype");
-  font-style: normal;
+  font-family: Inter;
+  src: url("./assets/fonts/inter-latin.woff2") format("woff2");
   font-weight: 100 900;
-  font-stretch: 50% 125%;
   font-display: swap;
 }
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
+  --background: #f4f6fb;
+  --foreground: #181922;
+  --card: #fff;
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --muted: #f1f3f8;
+  --muted-foreground: #646b7e;
+  --primary: #5045ee;
+  --primary-hover: #4338d8;
+  --primary-foreground: #fff;
+  --secondary: var(--muted);
+  --secondary-foreground: var(--foreground);
+  --accent: #ebeaff;
+  --accent-foreground: var(--primary);
+  --border: #dce0ea;
+  --input: #d1d7e5;
+  --ring: #8077fb;
+  --success: #138449;
+  --success-bg: #e5f7ee;
+  --warning: #99600a;
+  --warning-bg: #fff4db;
+  --destructive: #c23344;
+  --destructive-bg: #ffedf0;
+  --radius: 10px;
+  --shadow-segment: 0 1px 4px rgb(30 40 72 / 10%);
+  --shadow-panel: 0 1px 3px rgb(30 40 72 / 4%);
+  --shadow-float: 0 4px 16px rgb(31 42 77 / 8%), 0 1px 3px rgb(31 42 77 / 4%);
+  --shadow-overlay: 0 12px 40px rgb(23 28 51 / 14%), 0 2px 8px rgb(23 28 51 / 6%);
 
-  --ef-paper: #f4f4f2;
-  --ef-panel: #ffffff;
-  --ef-ink: #141414;
-  --ef-ink-2: #3a3a38;
-  --ef-rule: #d0d0cc;
-  --ef-chip: #e4e4e0;
-  --ef-signal: #fffa00;
-  --ef-gold: #ffb31f;
-  --ef-trajectory-gold: #F5C46B;
-  --ef-on-signal: #141414;
-  --ef-trace: var(--ef-ink);
-  --ef-tag-bg: var(--ef-ink);
-  --ef-tag-fg: var(--ef-panel);
-  --ef-danger: #b3261e;
-  --ef-danger-bg: color-mix(in srgb, #b3261e 10%, var(--ef-panel));
-  --ef-scrim: rgb(22 22 22 / 50%);
+  --ef-paper: var(--background);
+  --ef-panel: var(--card);
+  --ef-ink: var(--foreground);
+  --ef-ink-2: var(--muted-foreground);
+  --ef-rule: var(--border);
+  --ef-chip: var(--muted);
+  --ef-signal: var(--primary);
+  --ef-on-signal: var(--primary-foreground);
+  --ef-trace: var(--accent-foreground);
+  --ef-mark: var(--accent);
+  --ef-danger: var(--destructive);
+  --ef-danger-bg: var(--destructive-bg);
+  --ef-scrim: rgb(22 26 50 / 36%);
+  --ef-cmdbar: var(--card);
+  --ef-cmdbar-text: var(--foreground);
+  --ef-cmdbar-muted: var(--muted-foreground);
+  --ef-cmdbar-rule: var(--border);
 
-  --ef-cmdbar: #161616;
-  --ef-cmdbar-text: #f3f3f0;
-  --ef-cmdbar-muted: #bdbdb6;
-  --ef-cmdbar-rule: #343431;
-
-  --ef-tri-a: #ff00f0;
-  --ef-tri-b: var(--ef-signal);
-  --ef-tri-c: #00ffa2;
-
-  --ef-mark: color-mix(in srgb, var(--ef-signal) 55%, transparent);
-  --ef-contour: color-mix(in srgb, var(--ef-ink) 9%, transparent);
-  --ef-hatch: repeating-linear-gradient(
-    -45deg,
-    transparent 0 5px,
-    color-mix(in srgb, var(--ef-ink) 22%, transparent) 5px 6.5px
-  );
-  --ef-hatch-soft: repeating-linear-gradient(
-    -45deg,
-    transparent 0 5px,
-    color-mix(in srgb, var(--ef-ink) 11%, transparent) 5px 6.5px
-  );
-
-  --ef-font-ui:
-    "Saira", "Noto Sans SC", "PingFang SC", "HarmonyOS Sans SC",
-    "Microsoft YaHei", system-ui, sans-serif;
-  --ef-font-text:
-    "Noto Sans SC", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei",
-    system-ui, sans-serif;
-  --ef-font-mono:
-    "JetBrains Mono", ui-monospace, "SFMono-Regular", "Cascadia Code", Consolas,
-    monospace;
-
-  --ef-wide: 112%;
-  --ef-wider: 125%;
-
-  --ef-cut-k: 1;
-  --ef-cut: calc(7px * var(--ef-cut-k));
-  --ef-cut-btn: calc(8px * var(--ef-cut-k));
-  --ef-cut-panel: calc(18px * var(--ef-cut-k));
-
+  --ef-font-cjk: "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", "Noto Sans SC";
+  --ef-font-text: Inter, var(--ef-font-cjk), system-ui, sans-serif;
+  --ef-font-ui: var(--ef-font-text);
+  --ef-font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", "Cascadia Code",
+    Consolas, var(--ef-font-cjk), monospace;
+  --ef-size-caption: 0.75rem;
+  --ef-size-secondary: 0.8125rem;
+  --ef-size-body: 0.875rem;
+  --ef-size-heading: 1.125rem;
+  --ef-size-title: 1.375rem;
+  --ef-size-display: 1.625rem;
+  --ef-wide: 100%;
+  --ef-wider: 100%;
   --ef-ease: cubic-bezier(0.2, 0.7, 0.1, 1);
   --ef-snap: cubic-bezier(0.16, 1, 0.3, 1);
-  --ef-mech: cubic-bezier(0.7, 0, 0.2, 1);
-
-  --ef-scrollbar-thumb: #9a9a95;
+  --ef-mech: var(--ef-ease);
+  --ef-scrollbar-thumb: #c3c9da;
   --ef-scrollbar-track: transparent;
   scrollbar-color: var(--ef-scrollbar-thumb) var(--ef-scrollbar-track);
-  accent-color: var(--ef-ink);
+  scrollbar-width: thin;
+  accent-color: var(--primary);
 }
 
-:root[data-theme="light"] {
-  color-scheme: light;
-}
-
-:root[data-theme="dark"] {
+:root.dark {
   color-scheme: dark;
-  --ef-paper: #191919;
-  --ef-panel: #222222;
-  --ef-ink: #f2f2ee;
-  --ef-ink-2: #c4c4be;
-  --ef-rule: #3d3d3a;
-  --ef-chip: #2e2e2e;
-  --ef-trace: var(--ef-signal);
-  --ef-tag-bg: #3a3a3a;
-  --ef-tag-fg: var(--ef-ink);
-  --ef-danger: #ff8a7a;
-  --ef-danger-bg: color-mix(in srgb, #ff8a7a 14%, var(--ef-panel));
-  --ef-scrim: rgb(0 0 0 / 64%);
-  --ef-mark: color-mix(in srgb, var(--ef-signal) 22%, transparent);
-  --ef-scrollbar-thumb: #555550;
-  accent-color: var(--ef-signal);
+  --background: #141622;
+  --foreground: #f0f1fa;
+  --card: #1e2131;
+  --muted: #2a2e42;
+  --muted-foreground: #acb3cc;
+  --primary: #6559ee;
+  --primary-hover: #584ce2;
+  --accent: #33325b;
+  --accent-foreground: #b3abff;
+  --border: #353a51;
+  --input: #454d6c;
+  --ring: #a79fff;
+  --success: #62d6a0;
+  --success-bg: #193d38;
+  --warning: #f7c275;
+  --warning-bg: #453421;
+  --destructive: #ff8e9b;
+  --destructive-bg: #482a39;
+  --ef-scrim: rgb(4 6 18 / 62%);
+  --ef-scrollbar-thumb: #515970;
+  --shadow-float: 0 6px 20px rgb(5 6 17 / 20%);
+  --shadow-overlay: 0 12px 40px rgb(3 4 13 / 35%);
 }
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) {
-    color-scheme: dark;
-    --ef-paper: #191919;
-    --ef-panel: #222222;
-    --ef-ink: #f2f2ee;
-    --ef-ink-2: #c4c4be;
-    --ef-rule: #3d3d3a;
-    --ef-chip: #2e2e2e;
-    --ef-trace: var(--ef-signal);
-    --ef-tag-bg: #3a3a3a;
-    --ef-tag-fg: var(--ef-ink);
-    --ef-danger: #ff8a7a;
-    --ef-danger-bg: color-mix(in srgb, #ff8a7a 14%, var(--ef-panel));
-    --ef-scrim: rgb(0 0 0 / 64%);
-    --ef-mark: color-mix(in srgb, var(--ef-signal) 22%, transparent);
-    --ef-scrollbar-thumb: #555550;
-    accent-color: var(--ef-signal);
-  }
-}
-
-/* Variant dimensions (configured once on <html>) */
-:root[data-ef-accent="lime"] { --ef-signal: #b8ff3d; }
-:root[data-ef-accent="ice"] { --ef-signal: #7de6ff; }
-:root[data-ef-accent="amber"] { --ef-signal: var(--ef-gold); }
-
-:root[data-ef-paper="warm"] {
-  --ef-paper: #f3f1ea;
-  --ef-panel: #fffefa;
-  --ef-rule: #dcd8cc;
-  --ef-chip: #e7e3d8;
-}
-:root[data-ef-paper="warm"][data-theme="dark"] {
-  --ef-paper: #1b1a17;
-  --ef-panel: #24221e;
-  --ef-rule: #38352f;
-  --ef-chip: #302d28;
-}
-:root[data-ef-paper="cool"] {
-  --ef-paper: #f0f3f5;
-  --ef-panel: #ffffff;
-  --ef-rule: #d3dadf;
-  --ef-chip: #e0e6ea;
-}
-:root[data-ef-paper="cool"][data-theme="dark"] {
-  --ef-paper: #171a1c;
-  --ef-panel: #1f2326;
-  --ef-rule: #323a3f;
-  --ef-chip: #2a3034;
-}
-
-:root[data-ef-cut="tight"] { --ef-cut-k: 0.6; }
-:root[data-ef-cut="wide"] { --ef-cut-k: 1.6; }
 
 /* Base typography & surface */
 .ef {
@@ -175,104 +121,42 @@
 }
 
 .ef :focus-visible {
-  outline: 2px solid currentColor;
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 
-/* Background contours (non-3D pages & developer workbenches) */
-.ef-contours-layer::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background: var(--ef-contour);
-  -webkit-mask:
-    url("./assets/contours/contour-a.svg") right -9rem top -6rem / 50rem auto no-repeat,
-    url("./assets/contours/contour-b.svg") left -6rem bottom -12rem / 38rem auto no-repeat;
-  mask:
-    url("./assets/contours/contour-a.svg") right -9rem top -6rem / 50rem auto no-repeat,
-    url("./assets/contours/contour-b.svg") left -6rem bottom -12rem / 38rem auto no-repeat;
-}
-
-@media (max-width: 719px) {
-  .ef-contours-layer::before {
-    -webkit-mask: url("./assets/contours/contour-a.svg") right -12rem top -4rem / 34rem auto no-repeat;
-    mask: url("./assets/contours/contour-a.svg") right -12rem top -4rem / 34rem auto no-repeat;
-  }
-}
-
-/* Three-colour strip: top edge of viewport only */
-.ef-tri {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  height: 3px;
-  width: 100%;
-  flex: none;
-}
-.ef-tri > i:nth-child(1) { background: var(--ef-tri-a); }
-.ef-tri > i:nth-child(2) { background: var(--ef-tri-b); }
-.ef-tri > i:nth-child(3) { background: var(--ef-tri-c); }
-
-/* Eyebrow & field utilities (widen Latin only, keep Chinese crisp) */
 .ef-eyebrow {
-  font-family: var(--ef-font-ui);
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  line-height: 1.35;
-  color: var(--ef-ink-2);
-}
-.ef-eyebrow:lang(en) {
-  font-size: 0.6875rem;
-  font-stretch: var(--ef-wider);
+  font-size: var(--ef-size-caption);
   font-weight: 600;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  line-height: 1.4;
+  color: var(--muted-foreground);
 }
-.ef-eyebrow.slash::before {
-  content: "// ";
-  letter-spacing: 0;
-}
-
 .ef-field {
   font-family: var(--ef-font-ui);
-  font-stretch: var(--ef-wide);
-  letter-spacing: 0.02em;
   font-variant-numeric: tabular-nums;
 }
-
 .ef-read {
   font-family: var(--ef-font-text);
   font-weight: 400;
 }
-
-/* Cut-corner tag & chip helpers */
 .ef-tag {
-  --fill: var(--ef-tag-bg);
   display: inline-flex;
   align-items: center;
-  padding: 0.1rem calc(0.45rem + var(--ef-cut)) 0.1rem 0.5rem;
-  background: linear-gradient(
-    -45deg,
-    transparent calc(var(--ef-cut) - 0.5px),
-    var(--fill) var(--ef-cut)
-  );
-  color: var(--ef-tag-fg);
-  font-family: var(--ef-font-ui);
-  font-stretch: var(--ef-wide);
-  font-size: 0.78rem;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: var(--ef-size-caption);
   font-weight: 600;
   line-height: 1.45;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 .ef-tag.is-current {
-  --fill: var(--ef-signal);
-  color: var(--ef-on-signal);
+  background: var(--accent);
+  color: var(--accent-foreground);
 }
 
-/* Segmented mechanical progress bar (replaces circular spinners) */
 .ef-progress {
   display: grid;
   grid-template-columns: 1fr auto;
@@ -284,26 +168,19 @@
   grid-column: 1 / -1;
   position: relative;
   display: block;
-  height: 10px;
+  height: 5px;
   overflow: hidden;
-  background: repeating-linear-gradient(
-    90deg,
-    var(--ef-chip) 0 calc(100% / 24 - 2px),
-    transparent calc(100% / 24 - 2px) calc(100% / 24)
-  );
+  border-radius: 99px;
+  background: var(--muted);
 }
 .ef-progress > i::before {
   content: "";
   position: absolute;
   inset: 0;
   width: calc(var(--p, 0) * 100%);
-  background: repeating-linear-gradient(
-    90deg,
-    var(--ef-signal) 0 calc(100% / 24 - 2px),
-    transparent calc(100% / 24 - 2px) calc(100% / 24)
-  );
-  border-right: 2px solid var(--ef-ink);
-  transition: width 0.24s var(--ef-mech);
+  border-radius: inherit;
+  background: var(--primary);
+  transition: width 0.24s var(--ef-ease);
 }
 .ef-progress.is-unknown > i::before {
   width: 30%;
@@ -314,11 +191,6 @@
 @keyframes ef-progress-scan {
   0% { transform: translateX(-110%); }
   100% { transform: translateX(350%); }
-}
-
-/* Hatching utility */
-.ef-hatch-fill {
-  background-image: var(--ef-hatch);
 }
 
 /* Forced colors (Windows High Contrast) fallback */

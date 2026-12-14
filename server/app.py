@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .abb_collector import AbbCollectorManager, abb_router
 from .assistant_history import history_router
+from .assistant_link import DisplayOnly, router as link_router
 from .cycle_history import history_router as cycle_history_router
 from .local_access import require_local
 from .operation import (
@@ -26,6 +27,11 @@ from .speech_api import router as speech_router
 from .speech_replies import router as reply_router
 from .speech_synthesis import router as synthesis_router
 from .vision_api import announce_simulated_capture, router as vision_router
+from .annotation_api import router as annotation_router
+from .defect_api import router as defect_router
+from .production_review import review_router
+from .process_knowledge import router as knowledge_router
+from .lab_profiles import router as profiles_router
 from .vision_comparison import router as vision_comparison_router
 from .vision_camera import router as camera_router
 from .vision_profiles import recipe
@@ -76,7 +82,15 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="PCB 数字孪生工作站", version="0.2.0", lifespan=lifespan)
+if os.getenv("IOT_ASSISTANT_LAN") == "1":
+    app.add_middleware(DisplayOnly)
+app.include_router(link_router)
 app.include_router(vision_router)
+app.include_router(annotation_router)
+app.include_router(defect_router)
+app.include_router(knowledge_router)
+app.include_router(review_router(archive, workcell))
+app.include_router(profiles_router)
 app.include_router(vision_comparison_router)
 app.include_router(camera_router)
 app.include_router(speech_router)

@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from pypinyin import Style, lazy_pinyin
 
 from .assistant_reply_format import FORMAT_INSTRUCTION, format_assistant_reply
-from .local_access import require_local
+from .assistant_link import require_assistant
 from .reply_audio import ReplyAudio
 from .speech import command_text, declines_action, load_settings, spoken_command
 from .speech_correction import correct_speech_text
@@ -28,7 +28,7 @@ from .speech_reply_config import (
 )
 from .speech_synthesis import generate_wav, installed_kokoro, synthesis_revision, voices, wav_response
 
-router = APIRouter(prefix="/api/v1/speech/replies", dependencies=[Depends(require_local)])
+router = APIRouter(prefix="/api/v1/speech/replies", dependencies=[Depends(require_assistant)])
 DEEPSEEK_CONTEXT_WINDOWS = {
     # https://api-docs.deepseek.com/api/list-models/
     "deepseek-flash": 1_048_576,

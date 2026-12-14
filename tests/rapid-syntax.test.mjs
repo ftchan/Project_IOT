@@ -5,7 +5,9 @@ import { createServer } from "vite";
 test("RAPID highlighting preserves source and keeps comment and string contents intact", async t => {
   const vite = await createServer({
     configFile: false,
+    cacheDir: "node_modules/.vite-rapid-syntax-test",
     appType: "custom",
+    optimizeDeps: { noDiscovery: true, include: [] },
     server: { middlewareMode: true, ws: false, hmr: false, watch: null },
   });
   t.after(() => vite.close());

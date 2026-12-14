@@ -1,6 +1,6 @@
-import { ArrowUp, History, Mic, MicOff, Plus, Settings2, Square, SquarePen, Trash2, Volume1, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowLeft, ArrowUp, AudioLines, History, MessageSquareText, Mic, MicOff, Plus, Settings2, Square, SquarePen, Trash2, Volume1, Volume2, VolumeX, X } from "lucide-react";
 import { AnimatePresence, domAnimation, LazyMotion, useReducedMotion } from "motion/react";
-import { div as MotionDiv } from "motion/react-m";
+import { aside as MotionAside, div as MotionDiv } from "motion/react-m";
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties,
   type KeyboardEvent, type PointerEvent } from "react";
 import { AnimatedCircularProgressBar } from "@/components/ui/animated-circular-progress-bar";
@@ -9,24 +9,30 @@ import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
 import { productionReportWording } from "../lib/reportWording";
 import { clamp, fmtTime, STEPS, type Frame, type OperationAnnouncement, type QualityAnnouncement, type WorkcellStatus } from "../sim/types";
-import { robotStateSpeech } from "../sim/workcellIo";
+import type { Connection } from "../sim/useTelemetry";
 import { Button, formatBeijingDateTime } from "./common";
 import { AssistantVoicePicker } from "./AssistantVoicePicker";
 import { InspectionEvidenceCard } from "./InspectionEvidence";
 import { PhotoViewerDialog, type OpenPhotoPreview, type PhotoPreviewSelection } from "../vision/PhotoPreview";
 import { addAssistantTurn, addInspectionTurn, deleteConversation, finishAssistantTurn, getAssistantHistory, previewAssistantTurn,
-  refreshAssistantConversations, restoreAssistantHistory, selectConversation, startNewConversation,
+  refreshAssistantConversations, resetAssistantHistory, restoreAssistantHistory, selectConversation, startNewConversation,
   subscribeAssistantHistory, type AssistantConversation, type AssistantReply as Reply, type AssistantTurn } from "./assistantHistory";
 import { askOperationData, defaultPlayback, loadContextWindow, loadPlaybackSettings, loadRuleAnswer, matchSpeechText,
   type RuleMatch, type SpeechMatch, type TokenUsage } from "./speechReplies";
 import { useLocalSpeech, type SpeechCommandHandler } from "./useLocalSpeech";
+import { companionName, type AssistantContext, type AssistantLink, type AssistantRequest } from "./assistantLink";
+import { createLineReporter } from "./lineReports";
+import { alreadySpoken, rememberSpeech } from "./reportSpeech";
 import { useSpeechPlayback } from "./useSpeechPlayback";
+import { gestureDuration, gestureLabel, type Gesture, type TimedGesture } from "../scene/xiaozhiGestures";
+import { useXiaozhiPosition } from "./useXiaozhiPosition";
+import { XiaozhiAvatar } from "./XiaozhiAvatar";
+import { matchXiaozhiReaction } from "./xiaozhiReactions";
 import "./assistant-drawer.css";
 
 const readbackKey = "iot.speech.readback";
 const autoSpeakKey = "iot.speech.auto-speak-answers";
 const wakeListeningKey = "iot.speech.wake-listening";
-const qualitySpeechKey = "iot.quality.speech";
 const noQualityAnnouncements: QualityAnnouncement[] = [];
 const noOperationAnnouncements: OperationAnnouncement[] = [];
 const tokenNumber = new Intl.NumberFormat("zh-CN");
@@ -35,10 +41,14 @@ const minVisibleContextArc = 4;
 const reportTimestamp = /(?<!\d)\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?(?!\d)/gi;
 const unfinishedTimestamp = /(?<!\d)\d{4}-\d{2}-\d{2}T[\d:.+-]*$/i;
 const widthKey = "iot.monitor.assistant-width";
+const assistantName = "小智 AI";
+const reportClock = new Intl.DateTimeFormat("zh-CN", { timeStyle: "medium", hour12: false, timeZone: "Asia/Shanghai" });
+type ReportEntry = { sequence: number; text: string; time: string; inspectionId?: string };
+type QueuedReport = { id: string; text: string; operationSignal?: AbortSignal; at: number; inspectionId?: string };
 const minWidth = 360;
 const maxWidthRatio = 0.9;
 const fixedReplyDelay = 550;
-const bubbleEase = [0.22, 1, 0.36, 1] as const;
+const bubbleEase = [0.16, 1, 0.3, 1] as const;
 const stoppedStatus: Partial<Record<string, string>> = {
   no_speech: "未听到语音，点击麦克风重试",
   idle_timeout: "监听已结束，点击麦克风继续",
@@ -86,7 +96,7 @@ function waitUntil(time: number, signal: AbortSignal) {
   });
 }
 
-function analyzeWorkpiece(frame: Frame | null): Reply {
+function analyzeWorkpiece(frame: AssistantContext["frame"] | null): Reply {
   const result = frame?.captures.find(shot => shot.captureSeq === 2);
   if (!frame) return { text: "正在等待产线数据。" };
   if (frame.source === "live" && !result) return {
@@ -168,63 +178,6 @@ function formatReplyTimes(text: string, streaming = false, report = false) {
 
 function isProductionReply(reply?: Reply) {
   return Boolean(reply?.ai?.structured || reply?.evidence);
-}
-
-function AssistantOrb({
-  size = "sm",
-  active = false,
-  awakened = false,
-  withOrbit = false,
-}: {
-  size?: "sm" | "lg";
-  active?: boolean;
-  awakened?: boolean;
-  withOrbit?: boolean;
-}) {
-  const frontClipId = useId();
-  return (
-    <span
-      className="assistant-ai-orb-wrap"
-      data-size={size}
-      data-active={active || undefined}
-      data-awakened={awakened || undefined}
-      data-orbit={withOrbit || undefined}
-      aria-hidden="true"
-    >
-      {withOrbit && (
-        <svg className="assistant-orbit-svg is-back" viewBox="0 0 88 88" fill="none">
-          <g className="assistant-orbit-tilt">
-            <ellipse className="assistant-orbit-track" cx="44" cy="44" rx="37" ry="13.5" />
-            <ellipse className="assistant-orbit-sweep" cx="44" cy="44" rx="37" ry="13.5" pathLength="100" />
-          </g>
-        </svg>
-      )}
-      <span className="assistant-ai-orb">
-        <span className="assistant-ai-orb-fluid" />
-        <span className="assistant-ai-orb-core" />
-      </span>
-      {withOrbit && (
-        <>
-          <svg className="assistant-orbit-svg is-front" viewBox="0 0 88 88" fill="none">
-            <defs>
-              <clipPath id={frontClipId}>
-                <rect x="0" y="44" width="88" height="44" />
-              </clipPath>
-            </defs>
-            <g className="assistant-orbit-tilt">
-              <g clipPath={`url(#${frontClipId})`}>
-                <ellipse className="assistant-orbit-track" cx="44" cy="44" rx="37" ry="13.5" />
-                <ellipse className="assistant-orbit-sweep" cx="44" cy="44" rx="37" ry="13.5" pathLength="100" />
-              </g>
-            </g>
-          </svg>
-          <span className="assistant-ai-badge" data-live={awakened || active || undefined}>
-            AI
-          </span>
-        </>
-      )}
-    </span>
-  );
 }
 
 function AssistantContextUsage({ usage, configuredLimit }: { usage?: TokenUsage | null; configuredLimit?: number }) {
@@ -312,21 +265,112 @@ function AssistantContextUsage({ usage, configuredLimit }: { usage?: TokenUsage 
   );
 }
 
-export function MonitorAssistant({ active, visible = true, frame, workcell = null, qualityAnnouncements = noQualityAnnouncements,
-  operationAnnouncements = noOperationAnnouncements, contextCycleId, contextStage, onEvidence, onCommand, answerQuestion }: {
+function HistoryEntries({ conversations, currentId, grouped, onSelect, onDelete }: {
+  conversations: AssistantConversation[];
+  currentId: string | null;
+  grouped: boolean;
+  onSelect: (id: string) => void;
+  onDelete?: (item: AssistantConversation) => void;
+}) {
+  const now = Date.now();
+  const today = formatBeijingDateTime(new Date(now)).split(" ")[0];
+  const yesterday = formatBeijingDateTime(new Date(now - 86400000)).split(" ")[0];
+  const groups = new Map<string, { item: AssistantConversation; time: string }[]>();
+  // The history store already sorts conversations by most recent activity.
+  for (const item of conversations) {
+    const updated = new Date(item.updatedAt);
+    const [day, time] = grouped ? formatBeijingDateTime(updated, "minute").split(" ")
+      : ["", reportDateTime(updated, "minute")];
+    const entries = groups.get(day) ?? [];
+    entries.push({ item, time });
+    groups.set(day, entries);
+  }
+
+  return Array.from(groups, ([day, entries]) => {
+    const label = day === today ? "今天" : day === yesterday ? "昨天" : day;
+    return <div key={day}>
+      {grouped && <h3 className="assistant-history-day ef-field">{label}</h3>}
+      <ol className="assistant-history-list" aria-label={label || undefined}>
+        {entries.map(({ item, time }, index) => {
+          const isCurrent = item.id === currentId;
+          return <li key={item.id}>
+            <button type="button" className="assistant-history-row" title={item.title}
+              aria-current={isCurrent ? "true" : undefined} onClick={() => onSelect(item.id)}>
+              {grouped ? <span className="assistant-history-icon"><MessageSquareText size={17} aria-hidden /></span>
+                : <span className={isCurrent ? "ef-tag is-current" : "ef-tag"}>No.{String(entries.length - index).padStart(2, "0")}</span>}
+              <span className="assistant-history-copy">
+                <span className="assistant-history-subject">
+                  <strong>{item.title}</strong>
+                  {grouped && isCurrent && <span className="assistant-history-current">当前</span>}
+                </span>
+                <span className="assistant-history-meta ef-field">
+                  <time dateTime={new Date(item.updatedAt).toISOString()}>{time}</time>
+                  <span aria-hidden="true">{grouped ? "·" : "│"}</span>
+                  <span>{item.turnCount} 轮对话</span>
+                </span>
+              </span>
+            </button>
+            {onDelete && <Button tone="plain" className="assistant-history-delete" aria-label={`删除对话 ${item.title}`} title="删除对话"
+              icon={<Trash2 size={16} aria-hidden="true" />} onClick={() => onDelete(item)} />}
+          </li>;
+        })}
+      </ol>
+    </div>;
+  });
+}
+
+export function MonitorAssistant({ active, visible = true, frame: mainFrame, workcell = null, qualityAnnouncements = noQualityAnnouncements,
+  operationAnnouncements = noOperationAnnouncements, contextCycleId: mainCycleId, contextStage: mainStage, onEvidence,
+  onInspection, onCommand, answerQuestion, connection = "online", workspace, companion, viewRequest, onAvatar }: {
   active: boolean;
   visible?: boolean;
-  frame: Frame | null;
+  frame?: Frame | null;
+  workspace?: AssistantLink;
+  viewRequest?: AssistantRequest;
+  companion?: AssistantLink;
+  connection?: Connection;
+  onAvatar?(gesture: Gesture, talking: boolean, cue: { gesture: TimedGesture } | null): void;
   contextCycleId?: string;
   contextStage?: string;
   workcell?: WorkcellStatus | null;
   qualityAnnouncements?: QualityAnnouncement[];
   operationAnnouncements?: OperationAnnouncement[];
-  onEvidence(shot: 1 | 2, id?: string): void;
-  onCommand: SpeechCommandHandler;
+  onEvidence?(shot: 1 | 2, id?: string): void;
+  onInspection?(inspectionId: string): void;
+  onCommand?: SpeechCommandHandler;
   answerQuestion?(question: string): Reply;
 }) {
+  const reporting = Boolean(workspace?.connected);
+  const [pairedOnce, setPairedOnce] = useState(false);
+  useEffect(() => {
+    if (!workspace?.lan) setPairedOnce(false);
+    else if (reporting) setPairedOnce(true);
+  }, [workspace?.lan, reporting]);
+  const detailed = reporting || Boolean(workspace?.lan && pairedOnce);
+  const remoteOutput = useRef(workspace);
+  useLayoutEffect(() => { remoteOutput.current = workspace; }, [workspace]);
+  const [receivedReport, setReceivedReport] = useState("");
+  const incoming = useRef(new Set<string>());
+  const busy = Boolean(reporting && workspace?.busy);
+  const interactive = active && (companion ? companion.connected : !reporting);
+  const frame = (companion ? companion.context.frame : mainFrame) ?? null;
+  const contextCycleId = companion ? companion.context.cycleId : mainCycleId;
+  const contextStage = companion ? companion.context.stage : mainStage;
+  const [reports, setReports] = useState<ReportEntry[]>([]);
+  const mainInspection = companion?.context.inspectionId;
+  const [lastInspectionId, setLastInspectionId] = useState(mainInspection);
+  useLayoutEffect(() => { setLastInspectionId(mainInspection); }, [mainInspection]);
+  const wakeInspection = useRef<{ id?: string } | null>(null);
+  const [collectReports] = useState(createLineReporter);
+  const displayWasOnline = useRef(false);
   const [open, setOpen] = useState(false);
+  const [cue, setCue] = useState<{ gesture: TimedGesture } | null>(null);
+  const currentTurn = useRef<string | null>(null);
+  useEffect(() => {
+    if (!cue) return;
+    const timer = window.setTimeout(() => setCue(null), gestureDuration[cue.gesture] * 1000);
+    return () => window.clearTimeout(timer);
+  }, [cue]);
   const [hasOpened, setHasOpened] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -337,13 +381,11 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
   const [floatTurnId, setFloatTurnId] = useState<string | null>(null);
   const [floatNote, setFloatNote] = useState<{ user?: string; reply?: string } | null>(null);
   const [floatHovered, setFloatHovered] = useState(false);
+  const [floatFocused, setFloatFocused] = useState(false);
   const [qualityBubble, setQualityBubble] = useState<{ id: string; problem?: string; played?: boolean }>();
   const [inspectionPhoto, setInspectionPhoto] = useState<PhotoPreviewSelection>();
   const openInspectionPhoto: OpenPhotoPreview = (photo, trigger) => setInspectionPhoto({ ...photo, trigger });
   const lastQualityCapture = useRef<string>(undefined);
-  const operationSpeechStarted = useRef(false);
-  const seenOperationAnnouncements = useRef(new Map<string, number>());
-  const previousQualitySpeech = useRef(new Set<string>());
   const qualityBubbleElement = useRef<HTMLElement>(null);
   const seenQualityTurns = useRef(new Set<string>());
   const [localOnly, setLocalOnly] = useState(false);
@@ -351,6 +393,8 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
   const {
     conversations,
     activeConversationId,
+    resetId,
+    savedInspectionTurnId,
     turns,
     loadingConversations,
     loadingTurns,
@@ -389,6 +433,16 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
   const reduceMotion = useReducedMotion();
   const settingsId = useId();
   const historyPanelId = useId();
+  const historyToggle = useRef<HTMLButtonElement>(null);
+  const companionHistory = Boolean(companion && historyOpen);
+  const wasInHistory = useRef(false);
+  useLayoutEffect(() => {
+    // Entering history replaces the trigger with a back button, and vice versa.
+    if (wasInHistory.current !== companionHistory && document.activeElement === document.body) {
+      historyToggle.current?.focus({ preventScroll: true });
+    }
+    wasInHistory.current = companionHistory;
+  }, [companionHistory]);
   const threadId = useId();
   const title = useRef<HTMLHeadingElement>(null);
   const thread = useRef<HTMLDivElement>(null);
@@ -398,10 +452,17 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
   const historyRequest = useRef<Promise<void> | null>(null);
   const requests = useRef(new Map<string, AbortController>());
   const qualityPlaybackQueue = useRef(Promise.resolve());
+  const reportLifetime = useRef(new AbortController());
   const operationSpeech = useRef(new AbortController());
-  const waitingQualitySpeech = useRef(new Map<string, { text: string; operationSignal?: AbortSignal }>());
+  const waitingQualitySpeech = useRef(new Map<string, QueuedReport>());
   const queuedQualitySpeech = useRef(new Map<string, AbortSignal | undefined>());
-  const drawerOpen = active && open;
+  const drawerOpen = active && (Boolean(companion) || open);
+  const reportPaused = useRef(busy);
+  const dualScreen = useRef(reporting);
+  useLayoutEffect(() => {
+    reportPaused.current = busy;
+    dualScreen.current = reporting;
+  }, [busy, reporting]);
   const drawerOpenRef = useRef(drawerOpen);
   useEffect(() => { drawerOpenRef.current = drawerOpen; }, [drawerOpen]);
   const replyPlaybackRef = useRef(replyPlayback);
@@ -413,8 +474,14 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
   const localSpeech = useLocalSpeech(
     ({ text, ...match }) => void send(text, "voice", match),
     {
-      autoStart: active && wakeListening,
+      autoStart: interactive && wakeListening,
       onWake: (_keyword, reply, interrupted) => {
+        if (!interactive) return;
+        companion?.setBusy(true);
+        if (incoming.current.size) playback.stop();
+        wakeInspection.current = { id: lastInspectionId };
+        currentTurn.current = null;
+        setCue({ gesture: "wave" });
         if (interrupted) {
           cancelAssistantRequests(requests.current);
           setTextPending(false);
@@ -434,7 +501,119 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
     localSpeech.resume,
     active || hasOpened,
     localSpeech.resumeListening,
+    Boolean(companion),
   );
+  const publishContext = workspace?.setContext;
+  const replaying = Boolean(answerQuestion);
+  useEffect(() => {
+    if (!publishContext) return;
+    publishContext({
+      cycleId: contextCycleId ?? frame?.cycleId,
+      stage: contextStage,
+      replaying,
+      inspectionId: lastInspectionId,
+      conversationId: activeConversationId ?? undefined,
+      resetId,
+      savedInspectionTurnId,
+      frame: frame ? { source: frame.source, cycleId: frame.cycleId,
+        captures: workspace?.lan ? frame.captures.map(({ cycleId, captureSeq, at, result, reason, measurements }) =>
+          ({ cycleId, captureSeq, at, result, reason, measurements, image: null })) : frame.captures,
+        stage: frame.stage, stageIndex: frame.stageIndex } : undefined,
+    });
+  }, [publishContext, workspace?.lan, contextCycleId, contextStage, replaying, lastInspectionId, activeConversationId, resetId, savedInspectionTurnId, frame]);
+
+  const requestMain = companion?.request;
+  const mainConversation = companion?.context.conversationId;
+  const mainReset = companion?.context.resetId;
+  const mainInspectionTurn = companion?.context.savedInspectionTurnId;
+  useEffect(() => {
+    if (!requestMain || !mainConversation) return;
+    const history = getAssistantHistory();
+    if (mainReset && mainReset !== history.resetId) {
+      historyRequest.current = null;
+      resetAssistantHistory(mainReset, mainConversation);
+    }
+    if (mainConversation !== getAssistantHistory().activeConversationId) historyRequest.current = selectConversation(mainConversation);
+  }, [requestMain, mainConversation, mainReset]);
+  useEffect(() => {
+    if (!mainInspectionTurn || !mainConversation) return;
+    // A save notification can arrive after an in-flight read took its snapshot.
+    historyRequest.current = Promise.resolve(historyRequest.current).then(() => {
+      const history = getAssistantHistory();
+      if (history.activeConversationId === mainConversation && !history.turns.some(turn => turn.id === mainInspectionTurn)) {
+        return restoreAssistantHistory();
+      }
+    });
+  }, [mainInspectionTurn, mainConversation]);
+  function shareConversation(conversationId: string | null) {
+    if (requestMain && conversationId) {
+      void requestMain({ type: "conversation", conversationId }).catch(error => setReplyReplayProblem(error.message));
+    }
+  }
+
+  const yieldConversation = useEffectEvent(() => {
+    localSpeech.stop();
+    if (workspace?.lan && workspace.connected && workspace.output === "display") playback.stop();
+    else playback.interruptReplies();
+    replyReplayRequest.current?.abort();
+    cancelAssistantRequests(requests.current);
+    currentTurn.current = null;
+    wakeInspection.current = null;
+    setCue(null);
+    setTextPending(false);
+    setFloatOpen(false);
+    setPendingDelete(undefined);
+    changeOpen(false);
+  });
+  useLayoutEffect(() => {
+    if (!interactive) yieldConversation();
+  }, [interactive]);
+  const revealWorkspaceView = useEffectEvent(() => {
+    changeOpen(false);
+    setInspectionPhoto(undefined);
+  });
+  useLayoutEffect(() => {
+    if (viewRequest) revealWorkspaceView();
+  }, [viewRequest]);
+  const observedReset = useRef(resetId);
+  const clearConversation = useEffectEvent(() => {
+    playback.stop();
+    cancelAssistantRequests(requests.current);
+    replyReplayRequest.current?.abort();
+    operationSpeech.current.abort();
+    operationSpeech.current = new AbortController();
+    reportLifetime.current.abort();
+    reportLifetime.current = new AbortController();
+    waitingQualitySpeech.current.clear();
+    wakeInspection.current = null;
+    currentTurn.current = null;
+    setTextPending(false);
+    setHistoryOpen(false);
+    setPendingDelete(undefined);
+    setFloatOpen(false);
+    setQualityBubble(undefined);
+    setInspectionPhoto(undefined);
+    setLastInspectionId(undefined);
+    setReports([]);
+  });
+  useEffect(() => {
+    if (resetId && resetId !== observedReset.current) clearConversation();
+    observedReset.current = resetId;
+  }, [resetId]);
+  useEffect(() => {
+    const syncPreferences = (event: StorageEvent) => {
+      if (event.key === wakeListeningKey) {
+        setWakeListening(event.newValue !== "false");
+        if (event.newValue === "false") localSpeech.stop();
+      } else if (event.key === readbackKey) setReadback(event.newValue === "true");
+      else if (event.key === autoSpeakKey) {
+        autoSpeakEnabled.current = event.newValue !== "false";
+        setAutoSpeak(autoSpeakEnabled.current);
+      }
+    };
+    window.addEventListener("storage", syncPreferences);
+    return () => window.removeEventListener("storage", syncPreferences);
+  }, [localSpeech.stop]);
 
   async function replayReply(reply: Reply) {
     if (replyReplayRequest.current) return;
@@ -461,51 +640,98 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
     }
   }
 
-  function playQuality(text: string, fromClick = false, id?: string, operationSignal?: AbortSignal) {
-    if (operationSignal?.aborted) return;
-    if (id && queuedQualitySpeech.current.has(id)) return;
-    if (fromClick && id) waitingQualitySpeech.current.delete(id);
-    if (fromClick) playback.prepareOutput();
-    if (id) queuedQualitySpeech.current.set(id, operationSignal);
+  function playReport(report: QueuedReport, fromClick = false) {
+    const { id, text, operationSignal, inspectionId, at } = report;
+    const lifetime = reportLifetime.current.signal;
+    if (operationSignal?.aborted || lifetime.aborted || queuedQualitySpeech.current.has(id)) return;
+    const defer = () => {
+      if (operationSignal?.aborted || lifetime.aborted) return;
+      const waiting = waitingQualitySpeech.current;
+      if (dualScreen.current) {
+        for (const [otherId, other] of waiting) {
+          if (Boolean(other.inspectionId) !== Boolean(inspectionId) || Boolean(other.operationSignal) !== Boolean(operationSignal)) continue;
+          if (other.at > at) return;
+          waiting.delete(otherId);
+        }
+      }
+      waiting.set(id, report);
+    };
+    if (reportPaused.current) return defer();
+    if (fromClick) {
+      waitingQualitySpeech.current.delete(id);
+      playback.prepareOutput();
+    }
+    queuedQualitySpeech.current.set(id, operationSignal);
     qualityPlaybackQueue.current = qualityPlaybackQueue.current.then(async () => {
-      if (operationSignal?.aborted) return;
-      const timeout = AbortSignal.timeout(3000);
-      const signal = operationSignal ? AbortSignal.any([operationSignal, timeout]) : timeout;
+      if (operationSignal?.aborted || lifetime.aborted) return;
+      const signal = AbortSignal.any([lifetime, AbortSignal.timeout(3000), ...(operationSignal ? [operationSignal] : [])]);
       const settings = await loadPlaybackSettings(signal).catch(() => replyPlaybackRef.current);
-      if (operationSignal?.aborted) return;
+      if (operationSignal?.aborted || lifetime.aborted) return;
       replyPlaybackRef.current = settings;
       setReplyPlayback(settings);
       const updateBubble = (problem?: string, played = false) => {
-        if (id) setQualityBubble(current => current?.id === id ? { id, problem, played } : current);
+        if (inspectionId) setQualityBubble(current => current?.id === id ? { id, problem, played } : current);
       };
-      if (id && !fromClick && (document.hidden || navigator.userActivation?.hasBeenActive === false)) {
-        waitingQualitySpeech.current.set(id, { text, operationSignal });
+      const link = remoteOutput.current;
+      const remote = link?.lan && link.connected && link.output !== "main";
+      if (reportPaused.current || !remote && !fromClick && (document.hidden && !dualScreen.current || navigator.userActivation?.hasBeenActive === false)) {
+        defer();
         queuedQualitySpeech.current.delete(id);
-        if (!document.hidden) updateBubble("与页面交互后将自动播报，也可点击重播。");
+        if (!reportPaused.current && !document.hidden) updateBubble("与页面交互后将自动播报，也可点击重播。");
         return;
       }
       updateBubble();
-      playback.enqueueInspection(formatReplyTimes(text, false, true), settings, (played, problem) => {
-        if (id) {
-          queuedQualitySpeech.current.delete(id);
-          if (played) {
-            try {
-              const announced = (localStorage.getItem(qualitySpeechKey) ?? "").split(",").filter(Boolean);
-              localStorage.setItem(qualitySpeechKey, [...announced.filter(item => item !== id).slice(-95), id].join(","));
-            } catch { /* Playback still works without shared storage. */ }
-          }
+      const phrase = formatReplyTimes(text, false, !dualScreen.current);
+      let started = false;
+      const finish = (played: boolean, problem?: string) => {
+        queuedQualitySpeech.current.delete(id);
+        if (played) rememberSpeech(id);
+        if (!played && reportPaused.current) {
+          if (!started) defer();
+          return;
         }
         updateBubble(played ? undefined : problem ?? "播报已中断，可点击重播。", played);
-      }, () => {
-        if (fromClick || !id) return true;
-        try { return !(localStorage.getItem(qualitySpeechKey) ?? "").split(",").includes(id); }
-        catch { return true; }
-      }, Boolean(operationSignal));
+      };
+      const start = () => {
+        if (started) return;
+        started = true;
+        if (inspectionId) setLastInspectionId(inspectionId);
+        const time = reportClock.format(new Date());
+        setReports(previous => [{ sequence: (previous[0]?.sequence ?? 0) + 1, text: phrase, time, inspectionId },
+          ...previous.slice(0, 49)]);
+      };
+      const local = () => {
+        if (operationSignal?.aborted || lifetime.aborted || reportPaused.current) return finish(false);
+        playback.enqueueInspection(phrase, settings, finish, () => fromClick || !alreadySpoken(id), Boolean(operationSignal), start);
+      };
+      if (!remote) return local();
+      if (!fromClick && alreadySpoken(id)) return finish(true);
+      const both = link.output === "both";
+      const cancellation = operationSignal ? AbortSignal.any([lifetime, operationSignal]) : lifetime;
+      link.report({ id: crypto.randomUUID(), text: phrase, engine: settings.engine, speed: settings.speed,
+        operation: Boolean(operationSignal) }, start, played => {
+        if (!both) {
+          if (played) finish(true);
+          else local();
+        }
+      }, cancellation);
+      if (both) local();
     }).finally(() => {
-      if (id && operationSignal?.aborted) queuedQualitySpeech.current.delete(id);
+      if (operationSignal?.aborted || lifetime.aborted) queuedQualitySpeech.current.delete(id);
     });
   }
-  const enqueueQuality = useEffectEvent(playQuality);
+  function replayInspection(id: string, text: string) {
+    playReport({ id, text, inspectionId: id, at: Date.now() }, true);
+  }
+  const enqueueReport = useEffectEvent(playReport);
+  const testReport = workspace?.testReport;
+  useEffect(() => {
+    if (!testReport || !active) return;
+    testReport.current = () => enqueueReport({
+      id: crypto.randomUUID(), text: "你好，我是小智。这是一条产线测试播报。", at: Date.now(),
+    }, true);
+    return () => { testReport.current = undefined; };
+  }, [active, testReport]);
   const discardOldOperationSpeech = useEffectEvent(() => {
     const previous = operationSpeech.current;
     let backlogged = Array.from(queuedQualitySpeech.current.values()).includes(previous.signal);
@@ -525,45 +751,22 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
     addInspectionTurn(event, time);
   });
   useEffect(() => {
-    if (!active || !visible || !workcell) return;
-    const cutoff = Date.now() - 60000;
-    const seen = seenOperationAnnouncements.current;
-    for (const [id, observedAtMs] of seen) {
-      if (observedAtMs <= cutoff) seen.delete(id);
-    }
-    if (!operationSpeechStarted.current) {
-      operationSpeechStarted.current = true;
-      if (workcell.liveRunning && !workcell.ioDebugEnabled) {
-        for (const event of operationAnnouncements) seen.set(event.id, event.observedAtMs);
-        for (const event of qualityAnnouncements) {
-          if (!event.speechInOperationFeed) previousQualitySpeech.current.add(event.id);
-        }
-        const state = workcell.robotWorkState;
-        const robotSpeech = state != null && state >= 2 && state <= 6 ? robotStateSpeech(state) : undefined;
-        const stage = STEPS.find(step => step.id === workcell.liveStage);
-        const text = robotSpeech ?? (stage && `${stage.label}。`);
-        if (text) enqueueQuality(text, false, crypto.randomUUID(), operationSpeech.current.signal);
-        return;
-      }
-    }
-    const fresh: OperationAnnouncement[] = [];
-    let latestStage = -1;
-    let stageCount = 0;
-    for (const event of operationAnnouncements) {
-      if (event.observedAtMs <= cutoff || seen.has(event.id)) continue;
-      seen.set(event.id, event.observedAtMs);
-      if (event.kind === "stage") {
-        latestStage = fresh.length;
-        stageCount++;
-      }
-      fresh.push(event);
-    }
+    if (!active || !visible) return;
+    const fresh = collectReports(connection, {
+      workcell: workcell ?? undefined, sentAt: Date.now(), operationAnnouncements, qualityAnnouncements,
+    }, detailed, reporting && !displayWasOnline.current);
+    displayWasOnline.current = reporting;
+    const latestStage = fresh.reduce((latest, event, index) => event.stage ? index : latest, -1);
     const backlogged = latestStage >= 0 && discardOldOperationSpeech();
-    const start = backlogged || stageCount > 1 ? latestStage : 0;
-    for (const event of fresh.slice(start)) {
-      enqueueQuality(event.text, false, event.id, operationSpeech.current.signal);
+    const catchUp = backlogged || fresh.some((event, index) => event.stage && index < latestStage);
+    for (const [index, event] of fresh.entries()) {
+      const inspection = event.id && qualityAnnouncements.find(item => item.id === event.id);
+      if (catchUp && index < latestStage && !inspection && (event.stage || event.id)) continue;
+      const operation = !inspection && (event.stage || event.id);
+      enqueueReport({ text: event.text, id: event.id ?? crypto.randomUUID(), at: Date.now(),
+        operationSignal: operation ? operationSpeech.current.signal : undefined, inspectionId: inspection ? inspection.id : undefined });
     }
-  }, [active, visible, workcell, operationAnnouncements, qualityAnnouncements]);
+  }, [active, visible, connection, workcell, operationAnnouncements, qualityAnnouncements, detailed, reporting, collectReports]);
   const operationTelemetryReady = workcell !== null;
   useEffect(() => {
     if (!active || !visible || !operationTelemetryReady) return;
@@ -587,9 +790,6 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
         sessionStorage.setItem(key, [...saved.slice(-23), event.id].join(","));
       } catch { /* The in-memory ids still prevent repeats during this session. */ }
       void saveQuality(event, Date.parse(event.capturedAt));
-      if (!event.speechInOperationFeed && !previousQualitySpeech.current.delete(event.id)) {
-        enqueueQuality(event.text, false, event.id);
-      }
     }
   }, [active, visible, operationTelemetryReady, qualityAnnouncements]);
   const qualityReportReady = qualityAnnouncements.some(event => event.id === qualityBubble?.id && Boolean(event.text));
@@ -601,18 +801,26 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
     }, 4000);
     return () => window.clearTimeout(timer);
   }, [qualityBubble, qualityReportReady, inspectionPhoto]);
+  const continueReports = useEffectEvent(() => {
+    const remote = workspace?.lan && reporting && workspace.output !== "main";
+    if (busy || !remote && (document.hidden && !reporting || navigator.userActivation?.hasBeenActive === false)) return;
+    for (const [id, report] of waitingQualitySpeech.current) {
+      waitingQualitySpeech.current.delete(id);
+      if (Date.now() - report.at < 60000) enqueueReport(report);
+    }
+  });
+  const stopReports = useEffectEvent(() => playback.stop());
+  useEffect(() => {
+    if (busy) stopReports();
+    else if (active) continueReports();
+  }, [busy, reporting, active]);
   useEffect(() => {
     if (!active) return;
     let timer: number;
     function resumeQualitySpeech() {
       if (document.hidden || !waitingQualitySpeech.current.size) return;
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        for (const [id, { text, operationSignal }] of waitingQualitySpeech.current) {
-          waitingQualitySpeech.current.delete(id);
-          enqueueQuality(text, false, id, operationSignal);
-        }
-      }, 0);
+      timer = window.setTimeout(continueReports, 0);
     }
     window.addEventListener("pointerup", resumeQualitySpeech);
     window.addEventListener("keydown", resumeQualitySpeech);
@@ -632,9 +840,9 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
     });
   };
   useEffect(() => {
-    if (!active || replyPlayback.engine !== "backend" || !playback.voice?.id) return;
+    if (!interactive || input.status !== "idle" || replyPlayback.engine !== "backend" || !playback.voice?.id) return;
     playback.warmWakeReply(input.wakeReply || "我在，请说", playback.voice.id);
-  }, [active, replyPlayback.engine, playback.voice?.id, input.wakeReply]);
+  }, [interactive, input.status, replyPlayback.engine, playback.voice?.id, input.wakeReply]);
   const playbackMessage = replyReplayProblem || playback.message || (replyPlayback.engine === "backend" && playback.catalogProblem);
   const speaking = Boolean(playback.status);
   const awakened = input.status === "listening" || input.status === "finalizing" || playback.wakeSpeaking;
@@ -658,7 +866,7 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
     setOpen(next);
     if (next) {
       setFloatOpen(false);
-      historyRequest.current = restoreAssistantHistory();
+      if (!reporting) historyRequest.current = restoreAssistantHistory();
       setHasOpened(true);
       return;
     }
@@ -667,30 +875,32 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
   }
 
   function handleNewConversation() {
+    currentTurn.current = null;
+    setCue(null);
     playback.interruptReplies();
     cancelAssistantRequests(requests.current);
     setTextPending(false);
     setSettingsOpen(false);
     setHistoryOpen(false);
-    startNewConversation();
+    shareConversation(startNewConversation());
     requestAnimationFrame(() => composerInput.current?.focus());
   }
 
   function handleToggleHistory() {
     setSettingsOpen(false);
-    setHistoryOpen(current => {
-      const next = !current;
-      if (next) void refreshAssistantConversations();
-      return next;
-    });
+    if (!historyOpen) void refreshAssistantConversations();
+    setHistoryOpen(!historyOpen);
   }
 
   function handleSelectConversation(conversationId: string) {
     if (conversationId !== activeConversationId) {
+      currentTurn.current = null;
+      setCue(null);
       playback.interruptReplies();
       cancelAssistantRequests(requests.current);
       setTextPending(false);
       void selectConversation(conversationId);
+      shareConversation(conversationId);
     }
     setHistoryOpen(false);
   }
@@ -707,6 +917,7 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
         setTextPending(false);
       }
       await deleteConversation(target);
+      if (target === activeConversationId) shareConversation(getAssistantHistory().activeConversationId);
       setPendingDelete(undefined);
     } catch (error) {
       setDeleteProblem(error instanceof Error ? error.message : "无法删除产线助手对话。");
@@ -715,14 +926,11 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
     }
   }
 
-  const closeOnExit = useEffectEvent(() => {
-    changeOpen(false);
-    if (listening) localSpeech.stop();
-  });
-  useEffect(() => { if (!active) closeOnExit(); }, [active]);
+  useEffect(() => {
+    if (interactive) historyRequest.current = restoreAssistantHistory();
+  }, [interactive]);
   useEffect(() => {
     if (!active) return;
-    historyRequest.current = restoreAssistantHistory();
     const controller = new AbortController();
     loadPlaybackSettings(controller.signal).then(settings => {
       if (!controller.signal.aborted) setReplyPlayback(settings);
@@ -763,11 +971,16 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
   }, []);
   useEffect(() => {
     const pending = requests.current;
-    return () => cancelAssistantRequests(pending);
+    if (reportLifetime.current.signal.aborted) reportLifetime.current = new AbortController();
+    return () => {
+      reportLifetime.current.abort();
+      cancelAssistantRequests(pending);
+    };
   }, []);
+  const showGreeting = Boolean(companion && !turns.length && !input.partial);
   useLayoutEffect(() => {
-    if (drawerOpen && thread.current) thread.current.scrollTop = thread.current.scrollHeight;
-  }, [drawerOpen, turns, input.partial]);
+    if (drawerOpen && thread.current) thread.current.scrollTop = showGreeting ? 0 : thread.current.scrollHeight;
+  }, [drawerOpen, turns, input.partial, drawerWidth, showGreeting]);
 
   function saveWidth(width: number) {
     setPreferredWidth(width);
@@ -833,8 +1046,13 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
 
   async function send(text: string, source: AssistantTurn["source"], match?: SpeechMatch) {
     text = text.trim();
-    if (!text || !active) return;
+    if (!text || !interactive) return;
     if (source === "text" && (!drawerOpen || textPending)) return;
+    const contextInspectionId = source === "voice" && wakeInspection.current ? wakeInspection.current.id : lastInspectionId;
+    if (source === "voice") wakeInspection.current = null;
+    companion?.setBusy(true);
+    if (incoming.current.size) playback.stop();
+    setReplyReplayProblem("");
     const sentAt = performance.now();
     if (source === "text") {
       setTextPending(true);
@@ -842,6 +1060,11 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
     }
     const id = addAssistantTurn(text, source);
     liveTurnIds.current.add(id);
+    currentTurn.current = id;
+    setCue(null);
+    const reactToTurn = (gesture: TimedGesture) => {
+      if (id === currentTurn.current) setCue({ gesture });
+    };
     if (source === "voice" && !drawerOpenRef.current) {
       setFloatTurnId(id);
       setFloatNote(null);
@@ -859,6 +1082,7 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
     let system: ReturnType<typeof playback.streamSystem> | undefined;
     const complete = (result: Reply, { play = settings.autoPlay === true, fixedRule, replace = false }:
       { play?: boolean; fixedRule?: RuleMatch; replace?: boolean } = {}) => {
+      if (result.error) reactToTurn("shake");
       const correctionNote = effectiveText !== text ? `已自动纠偏：${text} → ${effectiveText}` : undefined;
       const withCorrection = correctionNote
         ? { ...result, notes: [correctionNote, ...(result.notes ?? [])] }
@@ -895,8 +1119,17 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
       }
       const { engine, autoPlay } = settings;
       const legacyPlayback = autoPlay === null;
+      const playFeedback = autoPlay === true || (legacyPlayback && (source === "voice" || readback));
       if (matched.declined) {
-        complete({ text: "好的。" }, { play: autoPlay === true || (legacyPlayback && (source === "voice" || readback)) });
+        reactToTurn("shake");
+        complete({ text: "好的。" }, { play: playFeedback });
+        return;
+      }
+      const reaction = matchXiaozhiReaction(effectiveText);
+      if (reaction) reactToTurn(reaction.gesture);
+      // Preserve configured commands and custom replies, even for a greeting.
+      if (reaction && !commandId && !replyRule) {
+        complete({ text: reaction.text, speech: { text: reaction.text } }, { play: playFeedback });
         return;
       }
       const playAI = autoPlay === true || commandId === "speak_analysis" || (legacyPlayback && autoSpeakEnabled.current);
@@ -921,7 +1154,8 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
           }
           setSettingsOpen(false);
           setHistoryOpen(false);
-          startNewConversation();
+          shareConversation(startNewConversation());
+          reactToTurn("nod");
           confirmation = "已为你开启新对话，之前的历史记录已保存在数据库中。";
           if (!drawerOpenRef.current) {
             setFloatTurnId(null);
@@ -944,37 +1178,49 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
           setOpen(true);
           setFloatOpen(false);
           setHistoryOpen(false);
-          confirmation = "已打开产线助手";
+          confirmation = companion ? `已返回与${companionName}的对话` : "已打开产线助手";
         } else if (commandId === "close_assistant") {
           setOpen(false);
           setHistoryOpen(false);
           setSettingsOpen(false);
-          confirmation = "已收起产线助手";
-          if (source === "voice") {
+          confirmation = companion ? `${companionName}会留在副屏，点击断开连接即可回到单屏模式。` : "已收起产线助手";
+          if (source === "voice" && !companion) {
             setFloatTurnId(id);
             setFloatNote(null);
             setFloatOpen(true);
           }
         } else {
-          confirmation = await onCommand(commandId);
+          confirmation = requestMain ? await requestMain({ type: "command", commandId })
+            : await onCommand?.(commandId) ?? "工作站未绑定此指令";
         }
+        signal.throwIfAborted();
+        if (!reaction) reactToTurn(commandId === "end_session" ? "wave" : "nod");
       }
       const history = getAssistantHistory().turns.flatMap(turn => turn.reply?.ai
         ? [{ question: turn.text, answer: turn.reply.speech?.text.trim() || turn.reply.text, structured: turn.reply.ai.structured }]
         : []);
       const operation = (!replyRule || localOnly) && (analyze || !commandId)
-        ? await askOperationData(effectiveText, { contextCycleId: (contextCycleId ?? frame?.cycleId) || undefined, contextStage, history }, signal,
+        ? await askOperationData(effectiveText, { contextCycleId: (contextCycleId ?? frame?.cycleId) || undefined,
+          contextInspectionId, contextStage, history }, signal,
           { engine, onDelta, voice: playback.voice?.id, localOnly })
         : null;
       signal.throwIfAborted();
       if (operation?.answer) {
         if (operation.local && system) { system.cancel(); system = undefined; streamed = ""; }
+        if (operation.inspectionId && requestMain) {
+          try {
+            await requestMain({ type: "evidence", shot: 2, inspectionId: operation.inspectionId });
+          } catch (error) {
+            if (!signal.aborted) setReplyReplayProblem(error instanceof Error ? error.message : "主屏无法打开质检照片。");
+          }
+          signal.throwIfAborted();
+        }
         const replyText = [confirmation, operation.answer.text].filter(Boolean).join("\n");
         const speech = { text: operation.answer.text, voice: operation.voice ?? undefined,
           audio: operation.audio, audioError: operation.audioError };
         complete({ ...operation.answer, text: replyText, sources: operation.sources,
           ai: { structured: "title" in operation.answer, usage: operation.usage }, speech,
-          evidence: analyze ? frame?.captures.find(shot => shot.captureSeq === 2) : undefined },
+          evidence: analyze && !operation.inspectionId ? frame?.captures.find(shot => shot.captureSeq === 2) : undefined },
           { play: playAI, replace: autoPlay !== true });
         return;
       }
@@ -995,8 +1241,11 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
           });
         }
       } else {
-        const result = !commandId && answerQuestion ? answerQuestion(effectiveText)
-          : { text: confirmation || "请先在开发者模式的「语音回复」中配置 AI 接口。" };
+        const result = !commandId && requestMain && companion?.context.replaying
+          ? { text: await requestMain({ type: "trace", question: effectiveText }) }
+          : !commandId && answerQuestion ? answerQuestion(effectiveText)
+            : { text: confirmation || "请先在「AI 实验室 → 语音回复」中配置 AI 接口。" };
+        signal.throwIfAborted();
         complete(result, { play: autoPlay === true || Boolean(legacyPlayback && confirmation && readback) });
       }
     } catch (error) {
@@ -1014,19 +1263,28 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
   }
 
   function showEvidence(shot: 1 | 2, id?: string) {
+    if (requestMain) {
+      setReplyReplayProblem("");
+      void requestMain({ type: "evidence", shot, cycleId: id }).catch(error => setReplyReplayProblem(error.message));
+      return;
+    }
     changeOpen(false);
     setFloatOpen(false);
-    onEvidence(shot, id);
+    onEvidence?.(shot, id);
   }
 
   const activeFloatTurn = floatTurnId ? turns.find(item => item.id === floatTurnId) : undefined;
   const floatPending = Boolean(activeFloatTurn && !activeFloatTurn.reply);
-  const showFloat = visible && !drawerOpen && (floatOpen || awakened || Boolean(input.partial));
+  const showFloat = visible && interactive && !drawerOpen && floatOpen;
   const wakeLabel = (input.wakeWord || "你好小智").replace(/[，,]/g, "");
 
   useEffect(() => {
-    if (!showFloat) return;
-    if (awakened || speaking || floatHovered || floatPending || input.partial) return;
+    if (!showFloat) {
+      setFloatHovered(false);
+      setFloatFocused(false);
+      return;
+    }
+    if (awakened || speaking || floatHovered || floatFocused || floatPending || input.partial) return;
     const delay = activeFloatTurn?.reply || floatNote?.reply ? 7000 : 3200;
     const timer = window.setTimeout(() => {
       setFloatOpen(false);
@@ -1034,52 +1292,85 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
       setFloatNote(null);
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [showFloat, awakened, speaking, floatHovered, floatPending, input.partial, activeFloatTurn?.reply, floatNote?.reply]);
+  }, [showFloat, awakened, speaking, floatHovered, floatFocused, floatPending, input.partial, activeFloatTurn?.reply, floatNote?.reply]);
 
-  const canPlay = !speaking && !replyReplayPending && input.status !== "starting";
+  const canPlay = !busy && !speaking && !replyReplayPending && input.status !== "starting";
   const volumePercent = Math.round(playback.volume * 100);
   if (playback.volume > 0) lastNonZeroVolume.current = playback.volume;
   const VolumeIcon = volumePercent === 0 ? VolumeX : volumePercent < 120 ? Volume1 : Volume2;
   const activeConversation = conversations.find(item => item.id === activeConversationId);
-  const headerSubtitle = activeConversation
-    ? `${activeConversation.title} │ ${activeConversation.turnCount} 轮对话`
-    : "新对话 │ 质量分析 / 故障排查 / 语音与数据问答";
   const stageLabel = frame ? (STEPS[frame.stageIndex]?.label ?? frame.stage) : undefined;
-  const headerState = textPending ? "正在思考"
-    : awakened ? "已唤醒 │ 聆听中"
-      : speaking ? "语音播报中"
-        : listening ? `待命 │ ${wakeLabel}`
-          : frame?.cycleId ? `${frame.cycleId}${stageLabel ? ` / ${stageLabel}` : ""}` : "就绪";
+  const talking = playback.status === "playing";
+  const pending = turns.some(turn => turn.id === currentTurn.current && !turn.reply);
+  const headerLive = pending || awakened || speaking;
+  const headerState = busy ? "副屏对话中" : talking ? "播报中" : pending ? "思考中"
+    : input.status === "finalizing" ? "识别中" : awakened ? "聆听中"
+      : speaking || input.status === "starting" ? "准备中" : listening ? "待命" : "就绪";
+  const headerDetail = headerLive || input.status === "starting" ? undefined
+    : listening ? wakeLabel
+      : frame?.cycleId ? [frame.cycleId, stageLabel].filter(Boolean).join(" / ") : undefined;
   const floatUserText = input.partial || activeFloatTurn?.text || floatNote?.user || "";
   const floatReply = activeFloatTurn?.reply;
   const floatReport = isProductionReply(floatReply);
   const floatPreview = activeFloatTurn?.preview;
   const floatReplyText = floatReply?.text || floatPreview || floatNote?.reply || "";
-  const floatStatusLabel = input.status === "finalizing" ? "识别中"
-    : awakened ? "已唤醒 │ 请说出指令"
+  const floatStatusLabel = talking ? "正在播报"
+    : input.status === "finalizing" || input.partial ? "识别中"
       : floatPending ? "正在处理"
         : floatReplyText ? "已回复"
-          : input.reason === "no_speech" ? "未听到指令 │ 已返回待命"
-            : `待命 │ ${wakeLabel}`;
-  const floatStatusLive = awakened || floatPending || speaking;
-  const qualityEvent = !drawerOpen && qualityAnnouncements.find(event => event.id === qualityBubble?.id);
-  const triggerTitle = awakened
-    ? "产线助手（已唤醒，正在聆听指令）"
-    : listening
-      ? `产线助手（请说「${wakeLabel}」唤醒，或点击打开）`
-      : "产线助手（点击打开）";
-  return (
-    <Dialog open={drawerOpen} onOpenChange={changeOpen}>
-      {visible && (
-        <div className="scene-assistant">
+          : awakened ? "已唤醒 │ 请说出指令"
+            : input.reason === "no_speech" ? "已返回待命" : `待命 │ ${wakeLabel}`;
+  const floatStatusLive = floatPending || speaking || (awakened && !floatReplyText);
+  const qualityEvent = !drawerOpen && !showFloat && qualityAnnouncements.find(event => event.id === qualityBubble?.id);
+  const gesture: Gesture = cue?.gesture ?? (talking ? "speak"
+    : input.partial || input.status === "listening" ? "listen"
+      : pending || input.status === "finalizing" || speaking ? "think" : "idle");
+  const setBusy = companion?.setBusy;
+  const inConversation = pending || awakened || Boolean(input.partial) || textPending || replyReplayPending ||
+    (!incoming.current.size && (speaking || input.status === "suspended"));
+  useLayoutEffect(() => {
+    if (!companion?.lan || !companion.player) return;
+    companion.player.current = (item, started, finish, signal) => {
+      if (inConversation || navigator.userActivation?.hasBeenActive === false) return finish(false);
+      incoming.current.add(item.id);
+      playback.enqueueInspection(item.text, item, played => {
+        incoming.current.delete(item.id);
+        finish(played);
+      }, undefined, item.operation, () => {
+        setReceivedReport(item.text);
+        started();
+      }, signal);
+    };
+    return () => { companion.player.current = undefined; };
+  });
+  useLayoutEffect(() => { setBusy?.(inConversation); }, [setBusy, inConversation, turns]);
+  useEffect(() => { onAvatar?.(gesture, talking, cue); }, [onAvatar, gesture, talking, cue]);
+  const expanded = showFloat || Boolean(qualityEvent) || gesture !== "idle";
+  const { avatar, trigger } = useXiaozhiPosition(visible, showFloat ? "voice" : qualityEvent ? "quality" : null);
+  const replyPhase = floatReply || floatNote?.reply ? "reply" : floatPreview ? "stream" : floatPending ? "pending" : "wake";
+  const triggerTitle = reporting ? `${assistantName} 产线播报（点击查看播报记录）` : `${assistantName} 产线助手（${awakened ? "已唤醒，正在聆听指令"
+    : listening ? `请说「${wakeLabel}」唤醒，或点击打开` : "点击打开"}）`;
+  const floating = visible && (
+        <div ref={avatar} className="scene-assistant" data-expanded={expanded}
+          data-gesture={gesture} data-talking={talking}>
+          <DialogTrigger asChild>
+            <button type="button" className="voice-trigger" {...trigger} aria-label={triggerTitle}
+              aria-description="拖动或使用方向键移动小智，按 Home 恢复默认位置"
+              title={triggerTitle + "，拖动可移动，Home 恢复默认位置"}>
+              <XiaozhiAvatar gesture={gesture} talking={talking} cue={cue} />
+              <span className="xiaozhi-name" aria-hidden="true">
+                {assistantName}{(reporting || gesture !== "idle") && <span>{busy ? "副屏对话" : gesture !== "idle" ? gestureLabel[gesture] : "产线播报"}</span>}
+              </span>
+            </button>
+          </DialogTrigger>
           {qualityEvent && (
-            <aside ref={qualityBubbleElement} className="assistant-float-stack quality-result-bubble" aria-label="质检播报">
+            <aside ref={qualityBubbleElement} className="assistant-float-stack quality-result-bubble xiaozhi-bubble" aria-label="质检播报">
               <div className="assistant-float-head">
-                <strong className="assistant-float-eyebrow">质检播报</strong>
+                <strong className="assistant-float-eyebrow">{reporting ? "最新质检" : assistantName}</strong>
                 <div className="assistant-float-head-actions">
                   {qualityEvent.text && <button type="button" className="assistant-float-btn" disabled={!canPlay}
-                    onClick={() => { if (qualityEvent.text) playQuality(qualityEvent.text, true, qualityEvent.id); }}>重播</button>}
-                  <button type="button" className="assistant-float-btn" onClick={() => changeOpen(true)}>打开对话</button>
+                    onClick={() => { if (qualityEvent.text) replayInspection(qualityEvent.id, qualityEvent.text); }}>重播</button>}
+                  <button type="button" className="assistant-float-btn" onClick={() => changeOpen(true)}>{reporting ? "播报记录" : "打开对话"}</button>
                   <button type="button" className="assistant-float-btn is-icon" aria-label="关闭质检播报"
                     onClick={() => setQualityBubble(undefined)}><X size={13} aria-hidden="true" /></button>
                 </div>
@@ -1091,173 +1382,169 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
               </div>
             </aside>
           )}
-          {showFloat && !qualityEvent && (
-            <aside
-              className="assistant-float-stack"
-              aria-live="polite"
-              aria-label="产线助手语音气泡"
-              onMouseEnter={() => setFloatHovered(true)}
-              onMouseLeave={() => setFloatHovered(false)}
-            >
-              <div className="assistant-float-head">
-                <strong className="assistant-float-eyebrow">语音助手</strong>
-                <span className="assistant-float-tag" data-live={floatStatusLive || undefined}>
-                  {floatStatusLabel}
-                </span>
-                <div className="assistant-float-head-actions">
-                  <button type="button" className="assistant-float-btn" onClick={() => changeOpen(true)}>
-                    展开
-                  </button>
-                  <button
-                    type="button"
-                    className="assistant-float-btn is-icon"
-                    aria-label="关闭语音气泡"
-                    title="关闭"
-                    onClick={() => {
-                      setFloatOpen(false);
-                      setFloatTurnId(null);
-                      setFloatNote(null);
-                    }}
-                  >
-                    <X size={13} aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-
-              {floatUserText && (
-                <div className="assistant-float-user" data-streaming={Boolean(input.partial) || undefined}>
-                  <span className="assistant-float-role">
-                    <Mic size={11} aria-hidden="true" />
-                    {input.partial ? "识别中" : "语音指令"}
-                  </span>
-                  <p>{floatUserText}</p>
-                </div>
-              )}
-
-              <div className="assistant-float-reply" data-error={floatReply?.error || undefined}>
-                {floatReply ? (
-                  <>
-                    {floatReply.title && <h4>{formatReplyTimes(floatReply.title, false, floatReport)}</h4>}
-                    {floatReply.text && <p>{formatReplyTimes(floatReply.text, false, floatReport)}</p>}
-                    {!!floatReply.facts?.length && (
-                      <dl className="assistant-float-facts">
-                        {floatReply.facts.slice(0, 3).map((fact, index) => (
-                          <div key={index}>
-                            <dt>{formatReplyTimes(fact.label, false, floatReport)}</dt>
-                            <dd>{formatReplyTimes(fact.value, false, floatReport)}</dd>
-                          </div>
-                        ))}
-                      </dl>
-                    )}
-                    {floatReply.evidence && (
-                      <div className="assistant-float-actions">
-                        <Button onClick={() => showEvidence(2, floatReply.evidence?.cycleId)}>
-                          查看质检证据
-                        </Button>
-                      </div>
-                    )}
-                  </>
-                ) : floatPreview ? (
-                  <p>
-                    {formatReplyTimes(floatPreview, true)}
-                    <span className="assistant-stream-cursor" aria-hidden="true" />
-                  </p>
-                ) : floatPending ? (
-                  <div className="assistant-pending" role="status">
-                    <span className="assistant-thinking-dots" aria-hidden="true">
-                      <i /><i /><i />
+          <LazyMotion features={domAnimation}>
+            <AnimatePresence>
+              {showFloat && (
+                <MotionAside
+                  key="voice"
+                  className="assistant-float-stack assistant-voice-bubble xiaozhi-bubble"
+                  initial={reduceMotion ? false : { opacity: 0, y: 12 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: reduceMotion ? 0 : .28, ease: bubbleEase }}
+                  exit={{ opacity: 0, y: 8, transition: { duration: reduceMotion ? 0 : .16, ease: [.7, 0, .2, 1] } }}
+                  aria-live="polite"
+                  aria-label="产线助手语音气泡"
+                  onMouseEnter={() => setFloatHovered(true)}
+                  onMouseLeave={() => setFloatHovered(false)}
+                  onFocus={() => setFloatFocused(true)}
+                  onBlur={() => setFloatFocused(false)}
+                >
+                  <div className="assistant-float-head">
+                    <strong className="assistant-float-eyebrow"><AudioLines aria-hidden="true" />{assistantName}</strong>
+                    <span className="assistant-float-tag" data-live={floatStatusLive || undefined}>
+                      {floatStatusLabel}
                     </span>
-                    <span>正在处理指令…</span>
+                    <div className="assistant-float-head-actions">
+                      <button type="button" className="assistant-float-btn" onClick={() => changeOpen(true)}>
+                        展开
+                      </button>
+                      <button
+                        type="button"
+                        className="assistant-float-btn is-icon"
+                        aria-label="关闭语音气泡"
+                        title="关闭"
+                        onClick={() => {
+                          setFloatOpen(false);
+                          setFloatTurnId(null);
+                          setFloatNote(null);
+                        }}
+                      >
+                        <X size={13} aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
-                ) : floatNote?.reply ? (
-                  <p>{floatNote.reply}</p>
-                ) : awakened ? (
-                  <>
-                    <p>{input.wakeReply || "我在，请说"}</p>
-                    <small className="assistant-float-hint">可说：打开轨迹点云 / 打开场景编辑 / 打开后端通信</small>
-                  </>
-                ) : (
-                  <p>未听到指令，已返回待命。再次说「{wakeLabel}」即可唤醒。</p>
-                )}
-              </div>
-            </aside>
-          )}
-          <DialogTrigger asChild>
-            <Button tone="plain" className="voice-trigger glass-capsule"
-              data-awakened={awakened || undefined}
-              icon={
-                <AssistantOrb
-                  size="lg"
-                  withOrbit
-                  awakened={awakened}
-                  active={drawerOpen || awakened || speaking || textPending}
-                />
-              }
-              aria-label={triggerTitle} title={triggerTitle} />
-          </DialogTrigger>
+
+                  {floatUserText && (
+                    <div className="assistant-float-user" data-streaming={Boolean(input.partial) || undefined}>
+                      <span className="assistant-float-role">
+                        <Mic size={11} aria-hidden="true" />
+                        {input.partial ? "识别中" : "语音指令"}
+                      </span>
+                      <p>{floatUserText}</p>
+                    </div>
+                  )}
+
+                  <div key={replyPhase} className="assistant-float-reply" data-error={floatReply?.error || undefined}>
+                    {floatReply ? (
+                      <>
+                        {floatReply.title && <h4>{formatReplyTimes(floatReply.title, false, floatReport)}</h4>}
+                        {floatReply.text && <p>{formatReplyTimes(floatReply.text, false, floatReport)}</p>}
+                        {!!floatReply.facts?.length && (
+                          <dl className="assistant-float-facts">
+                            {floatReply.facts.slice(0, 3).map((fact, index) => (
+                              <div key={index}>
+                                <dt>{formatReplyTimes(fact.label, false, floatReport)}</dt>
+                                <dd>{formatReplyTimes(fact.value, false, floatReport)}</dd>
+                              </div>
+                            ))}
+                          </dl>
+                        )}
+                        {floatReply.evidence && (
+                          <div className="assistant-float-actions">
+                            <Button onClick={() => showEvidence(2, floatReply.evidence?.cycleId)}>
+                              查看质检证据
+                            </Button>
+                          </div>
+                        )}
+                      </>
+                    ) : floatPreview ? (
+                      <p>
+                        {formatReplyTimes(floatPreview, true)}
+                        <span className="assistant-stream-cursor" aria-hidden="true" />
+                      </p>
+                    ) : floatPending ? (
+                      <div className="assistant-pending" role="status">
+                        <span className="assistant-thinking-dots" aria-hidden="true">
+                          <i /><i /><i />
+                        </span>
+                        <span>正在处理指令…</span>
+                      </div>
+                    ) : floatNote?.reply ? (
+                      <p>{floatNote.reply}</p>
+                    ) : awakened ? (
+                      <>
+                        <p>{input.wakeReply || "我在，请说"}</p>
+                        <small className="assistant-float-hint">试试说「和评委打个招呼」或「分析当前工件」</small>
+                      </>
+                    ) : (
+                      <p>未听到指令，已返回待命。再次说「{wakeLabel}」即可唤醒。</p>
+                    )}
+                  </div>
+                </MotionAside>
+              )}
+            </AnimatePresence>
+          </LazyMotion>
         </div>
-      )}
-      <DialogContent className="assistant-drawer" overlayClassName="assistant-drawer-overlay"
-        data-resizing={isResizing || undefined}
-        style={{ "--assistant-width": `${drawerWidth}px` } as CSSProperties}
-        showCloseButton={false} aria-describedby={undefined}
-        onEscapeKeyDown={event => {
-          if (settingsOpen) {
-            event.preventDefault();
-            setSettingsOpen(false);
-            return;
-          }
-          if (historyOpen) {
-            event.preventDefault();
-            setHistoryOpen(false);
-          }
-        }}
-        onOpenAutoFocus={event => {
-          event.preventDefault();
-          title.current?.focus({ preventScroll: true });
-        }}>
+      );
+  const contextUsage = <AssistantContextUsage usage={usage} configuredLimit={contextWindow} />;
+  const panel = (
+    <>
         <header className="assistant-drawer-header">
           <div className="assistant-toolbar">
-            <span className="assistant-mark">
-              <AssistantOrb size="sm" awakened={awakened} active={textPending || awakened || speaking} />
-            </span>
-            <div className="assistant-title-group">
-              <div className="assistant-title-row">
-                <DialogTitle ref={title} tabIndex={-1}>产线助手</DialogTitle>
-                <span className="assistant-header-badge" data-live={textPending || awakened || speaking || undefined}>
-                  {headerState}
-                </span>
+            {companionHistory ? <div className="assistant-title-row">
+              <Button ref={historyToggle} tone="plain" className="assistant-icon-button assistant-history-toggle"
+                data-history-toggle="true" aria-controls={historyPanelId} aria-expanded="true"
+                aria-label="返回当前对话" title="返回当前对话" onClick={handleToggleHistory}
+                icon={<ArrowLeft aria-hidden />} />
+              <h2>对话历史</h2>
+              <span className="assistant-header-badge ef-field">{conversations.length} 条</span>
+            </div> : <>
+              <div className="assistant-title-row" title={headerDetail}>
+                {companion ? <h2>当前对话</h2> :
+                  <DialogTitle ref={title} tabIndex={-1}>{reporting ? "小智 · 产线播报" : assistantName}</DialogTitle>}
+                <span className="assistant-header-badge" data-live={headerLive || undefined}>{headerState}</span>
+                {headerDetail && <span className="assistant-header-detail">{headerDetail}</span>}
               </div>
-              <p className="assistant-header-subtitle" title={headerSubtitle}>{headerSubtitle}</p>
-            </div>
+              <p className="assistant-header-subtitle">
+                {reporting ? <>
+                  <span>设备连接 / 工序进度 / 质检结果</span><span>最近 {reports.length} 条</span>
+                </> : <>
+                  <span title={receivedReport || activeConversation?.title}>{receivedReport || (activeConversation?.title ?? "新对话")}</span>
+                  <span>{activeConversation ? `${activeConversation.turnCount} 轮对话` : "质量分析 / 故障排查 / 数据问答"}</span>
+                </>}
+              </p>
+            </>}
             <div className="assistant-toolbar-actions">
-              <Button tone="plain" className="assistant-icon-button"
-                aria-label="新增对话" title="新增对话（保留历史记录）"
-                onClick={handleNewConversation} icon={<SquarePen size={16} aria-hidden="true" />} />
-              <Button tone="plain" className="assistant-icon-button assistant-history-toggle"
-                data-history-toggle="true"
-                aria-label="对话历史" title={conversations.length ? `对话历史（共 ${conversations.length} 条）` : "对话历史"}
-                aria-controls={historyPanelId} aria-expanded={historyOpen}
-                onClick={handleToggleHistory}
-                icon={<History size={16} aria-hidden="true" />}>
-                {conversations.length > 0 && <span className="assistant-history-count ef-field">{conversations.length}</span>}
-              </Button>
+              {companionHistory ? <Button tone="accent" className="assistant-history-new"
+                icon={<Plus aria-hidden />} onClick={handleNewConversation}>新建对话</Button> : !reporting && <>
+                <Button tone="plain" className="assistant-icon-button"
+                  aria-label="新增对话" title="新增对话（保留历史记录）"
+                  onClick={handleNewConversation} icon={<SquarePen size={16} aria-hidden="true" />} />
+                <Button ref={historyToggle} tone="plain" className="assistant-icon-button assistant-history-toggle"
+                  data-history-toggle="true"
+                  aria-label="对话历史" title={conversations.length ? `对话历史（共 ${conversations.length} 条）` : "对话历史"}
+                  aria-controls={historyPanelId} aria-expanded={historyOpen}
+                  onClick={handleToggleHistory}
+                  icon={<History size={16} aria-hidden="true" />}>
+                  {conversations.length > 0 && <span className="assistant-history-count ef-field">{conversations.length}</span>}
+                </Button>
+              </>}
               <Button tone="plain" className="assistant-icon-button" data-settings-toggle="true"
                 aria-label="语音设置" title="语音设置"
                 aria-controls={settingsId} aria-expanded={settingsOpen} aria-haspopup="menu"
                 onClick={() => { setHistoryOpen(false); setSettingsOpen(value => !value); }}
                 icon={<Settings2 size={17} aria-hidden="true" />} />
-              <DialogClose asChild>
+              {!companion && <DialogClose asChild>
                 <Button tone="plain" className="assistant-icon-button" aria-label="关闭产线助手" title="关闭"
                   icon={<X size={18} aria-hidden="true" />} />
-              </DialogClose>
+              </DialogClose>}
             </div>
           </div>
           <div className="assistant-settings" id={settingsId} hidden={!settingsOpen}
             role="region" aria-label="语音与播报设置">
             <div className="assistant-settings-heading">语音与播报设置</div>
-            <label className="assistant-readback"><input type="checkbox" checked={localOnly}
-              onChange={event => setLocalOnly(event.target.checked)} />生产记录直接从本机查询</label>
+            {!reporting && <label className="assistant-readback"><input type="checkbox" checked={localOnly}
+              onChange={event => setLocalOnly(event.target.checked)} />生产记录直接从本机查询</label>}
             <div className="assistant-volume-control">
               <Button tone="plain" className="assistant-volume-mute"
                 aria-label={volumePercent === 0 ? "取消静音" : "静音"}
@@ -1273,8 +1560,8 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
               </span>
             </div>
             {replyPlayback.engine === "system" ? <small>当前使用系统语音</small>
-              : <AssistantVoicePicker playback={playback} micStarting={input.status === "starting"} />}
-            {replyPlayback.autoPlay === null && <>
+              : <AssistantVoicePicker playback={playback} micStarting={busy || input.status === "starting"} />}
+            {!reporting && replyPlayback.autoPlay === null && <>
               <label className="assistant-readback">
                 <input type="checkbox" checked={autoSpeak} onChange={event => {
                   const enabled = event.target.checked;
@@ -1296,9 +1583,24 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
             {replyPlayback.engine === "backend" && playback.loading && <small role="status">正在读取播报人声…</small>}
           </div>
         </header>
-        {historyOpen ? (
+        {reporting ? (
+          <ol id={threadId} className="assistant-reports" aria-label="播报记录，最新在前" aria-live="polite" tabIndex={0}>
+            {!reports.length && <li>等待下一条产线播报</li>}
+            {reports.map(({ sequence, text, time, inspectionId }, index) => (
+              <li key={sequence} aria-current={index === 0 && talking || undefined}>
+                <div className="assistant-report-meta">
+                  <time className="ef-field">{time}</time>
+                  {index === 0 && talking && <strong>正在播报</strong>}
+                  {inspectionId && qualityAnnouncements.some(item => item.id === inspectionId && item.imageUrl) &&
+                    <Button tone="plain" onClick={() => { onInspection?.(inspectionId); changeOpen(false); }}>查看质检照片</Button>}
+                </div>
+                <p>{text}</p>
+              </li>
+            ))}
+          </ol>
+        ) : historyOpen ? (
           <section id={historyPanelId} className="assistant-history-panel" aria-label="对话历史列表">
-            <div className="assistant-history-head">
+            {!companion && <div className="assistant-history-head">
               <div className="assistant-history-title">
                 <div className="assistant-history-heading-row">
                   <h3>对话历史</h3>
@@ -1312,7 +1614,7 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
                 </Button>
                 <Button tone="soft" onClick={() => setHistoryOpen(false)}>返回</Button>
               </div>
-            </div>
+            </div>}
             <div className="assistant-history-scroll">
               {loadingConversations && conversations.length === 0 ? (
                 <div className="assistant-history-loading" role="status">
@@ -1327,35 +1629,9 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
                   还没有历史对话。发送第一条消息后，对话记录会自动保存在本地数据库中。
                 </p>
               ) : (
-                <ol className="assistant-history-list">
-                  {conversations.map((item, index) => {
-                    const isCurrent = item.id === activeConversationId;
-                    const numberTag = `No.${String(conversations.length - index).padStart(2, "0")}`;
-                    return (
-                      <li key={item.id}>
-                        <button
-                          type="button"
-                          className="assistant-history-row"
-                          aria-current={isCurrent ? "true" : undefined}
-                          onClick={() => handleSelectConversation(item.id)}
-                        >
-                          <span className={isCurrent ? "ef-tag is-current" : "ef-tag"}>{numberTag}</span>
-                          <span className="assistant-history-copy">
-                            <strong>{item.title}</strong>
-                            <span className="assistant-history-meta ef-field">
-                              <span>{reportDateTime(new Date(item.updatedAt), "minute")}</span>
-                              <span aria-hidden="true">│</span>
-                              <span>{item.turnCount} 轮对话</span>
-                            </span>
-                          </span>
-                        </button>
-                        <Button tone="plain" className="assistant-history-delete" aria-label={`删除对话 ${item.title}`} title="删除对话"
-                          icon={<Trash2 size={16} aria-hidden="true" />}
-                          onClick={() => { setDeleteProblem(""); setPendingDelete(item); }} />
-                      </li>
-                    );
-                  })}
-                </ol>
+                <HistoryEntries conversations={conversations} currentId={activeConversationId}
+                  grouped={Boolean(companion)} onSelect={handleSelectConversation}
+                  onDelete={companion?.lan ? undefined : item => { setDeleteProblem(""); setPendingDelete(item); }} />
               )}
             </div>
             <Dialog open={Boolean(pendingDelete)} onOpenChange={next => { if (!next && !deleting) setPendingDelete(undefined); }}>
@@ -1389,7 +1665,13 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
               ) : (
               <div className="assistant-message is-welcome">
                 <span className="sr-only">助手：</span>
-                <p>可以做质量分析、问题诊断、轨迹优化和作业数据整合。查询时可指定工件编号、工序或时间。</p>
+                {companion ? <>
+                  <p>你好，我是小智。你可以让我介绍项目，也可以在主屏播报后追问质检结果。</p>
+                  <div className="assistant-message-actions" aria-label="常用提问">
+                    {["介绍一下这个项目", "打开视觉质检", lastInspectionId ? "刚才的质检结果怎么样" : "向评委打个招呼"].map(question =>
+                      <Button key={question} disabled={textPending} onClick={() => void send(question, "text")}>{question}</Button>)}
+                  </div>
+                </> : <p>你好，我是产线助手小智。可以问我「上一次质检结果怎么样」，也可以说「向评委打个招呼」或「鼓鼓掌」。</p>}
               </div>
               )}
               {turns.map(turn => {
@@ -1399,8 +1681,8 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
                 return (
                   <div className="assistant-turn" key={turn.id}>
                     {turn.source !== "inspection" && <MotionDiv className="assistant-message is-user"
-                      initial={animateTurn ? { opacity: 0, y: 10, scale: 0.96 } : false}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      initial={animateTurn ? { opacity: 0, y: 10 } : false}
+                      animate={{ opacity: 1, y: 0 }}
                       transition={{ duration: 0.24, ease: bubbleEase }}
                       style={{ transformOrigin: "bottom right" }}>
                       <span className="sr-only">你：</span>
@@ -1412,9 +1694,9 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
                       data-structured={turn.reply?.ai?.structured || undefined}
                       data-pending={pending || undefined}
                       aria-busy={!turn.reply || undefined}
-                      initial={animateTurn ? { opacity: 0, y: 10, scale: 0.97 } : false}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      transition={{ duration: 0.28, delay: animateTurn ? 0.05 : 0, ease: bubbleEase }}
+                      initial={animateTurn ? { opacity: 0, y: 10 } : false}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.28, delay: animateTurn ? 0.045 : 0, ease: bubbleEase }}
                       style={{ transformOrigin: "bottom left" }}>
                       <span className="sr-only">助手：</span>
                       {turn.reply ? (
@@ -1454,7 +1736,10 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
                                 icon={<Volume2 size={15} />}
                                 onClick={() => {
                                   if (!turn.reply) return;
-                                  if (turn.source === "inspection") playQuality(turn.reply.text, true);
+                                  if (turn.source === "inspection") {
+                                    const inspectionId = turn.inspectionRef?.id ?? turn.id;
+                                    replayInspection(inspectionId, turn.reply.text);
+                                  }
                                   else void replayReply(turn.reply);
                                 }}>播报回复</Button>}
                             </div>
@@ -1479,7 +1764,7 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
               {input.partial && (
                 <MotionDiv key="transcribing" className="assistant-message is-user is-transcribing" aria-hidden="true"
                   initial={reduceMotion ? false : { opacity: 0, y: 8, scale: 0.96 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  animate={{ opacity: 1, y: 0 }}
                   exit={reduceMotion ? undefined : { opacity: 0, y: -4, scale: 0.96 }}
                   transition={{ duration: 0.18, ease: bubbleEase }}
                   style={{ transformOrigin: "bottom right" }}>
@@ -1492,7 +1777,7 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
         </div>
         )}
         <footer className="assistant-footer">
-          <form className="assistant-composer" onSubmit={event => {
+          {!reporting && <form className="assistant-composer" onSubmit={event => {
             event.preventDefault();
             if (!draft.trim() || textPending) return;
             if (historyOpen) setHistoryOpen(false);
@@ -1502,6 +1787,7 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
             <Input ref={composerInput} aria-label="输入消息" placeholder="输入消息…" value={draft} maxLength={2000}
               onChange={event => setDraft(event.target.value)} />
             <div className="assistant-composer-actions">
+              {companion && contextUsage}
               <Button tone="plain" className="assistant-icon-button assistant-mic-button" data-listening={listening}
                 aria-label={listenAction} title={listenAction} disabled={speaking && !listening}
                 onClick={() => {
@@ -1513,15 +1799,18 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
                     playback.prepareOutput();
                     localSpeech.start();
                   }
-                }} icon={listening ? <MicOff size={18} aria-hidden="true" /> : <Mic size={18} aria-hidden="true" />} />
-              <AssistantContextUsage usage={usage} configuredLimit={contextWindow} />
+                }} icon={listening ? <MicOff size={18} aria-hidden="true" /> : <Mic size={18} aria-hidden="true" />}>
+                {companion && (listening ? "关闭监听" : "语音")}
+              </Button>
+              {!companion && contextUsage}
               <Button type="submit" tone="accent" className="assistant-icon-button" aria-label="发送消息" title="发送消息"
                 disabled={textPending || !draft.trim()} icon={<ArrowUp size={19} aria-hidden="true" />} />
             </div>
-          </form>
+          </form>}
           <div className="assistant-status-row">
             <small role="status">
-              {input.reason === "no_speech" && input.status === "idle" ? "未听到语音。 " : ""}{listenStatus}
+              {reporting ? busy ? "副屏正在对话，已暂停播报" : `请在副屏与${companionName}对话`
+                : (input.reason === "no_speech" && input.status === "idle" ? "未听到语音。 " : "") + listenStatus}
             </small>
             <div className="assistant-status-actions">
               <Button tone="plain" className="assistant-volume-pill" data-settings-toggle="true"
@@ -1538,7 +1827,7 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
           {playbackMessage && <small className="assistant-error" role="status">{playbackMessage}</small>}
           {(saveError || loadError) && <small className="assistant-error" role="status">{saveError || loadError}</small>}
         </footer>
-        <div className="assistant-resize" role="separator" tabIndex={0} aria-orientation="vertical"
+        {!companion && <div className="assistant-resize" role="separator" tabIndex={0} aria-orientation="vertical"
           data-resizing={isResizing || undefined}
           aria-label="调整产线助手宽度" aria-controls={threadId} aria-valuemin={minWidth} aria-valuemax={widthLimit}
           aria-valuenow={drawerWidth} aria-valuetext={`${drawerWidth} 像素（约 ${widthPercent}% 宽度）`}
@@ -1548,9 +1837,45 @@ export function MonitorAssistant({ active, visible = true, frame, workcell = nul
           {isResizing && (
             <span className="assistant-resize-badge" aria-hidden="true">{widthPercent}% · {drawerWidth}px</span>
           )}
-        </div>
+        </div>}
+    </>
+  );
+  const photoViewer = <PhotoViewerDialog selection={inspectionPhoto} onClose={() => setInspectionPhoto(undefined)} />;
+  if (companion) return (
+    <section className="assistant-drawer digital-chat" aria-label={`${companionName}对话`} onKeyDown={event => {
+      if (event.key !== "Escape") return;
+      if (settingsOpen) setSettingsOpen(false);
+      else if (!pendingDelete) setHistoryOpen(false);
+    }}>
+      {panel}
+      {photoViewer}
+    </section>
+  );
+  return (
+    <Dialog open={drawerOpen} onOpenChange={changeOpen}>
+      {floating}
+      <DialogContent className="assistant-drawer" overlayClassName="assistant-drawer-overlay"
+        data-resizing={isResizing || undefined}
+        style={{ "--assistant-width": `${drawerWidth}px` } as CSSProperties}
+        showCloseButton={false} aria-describedby={undefined}
+        onEscapeKeyDown={event => {
+          if (settingsOpen) {
+            event.preventDefault();
+            setSettingsOpen(false);
+            return;
+          }
+          if (historyOpen) {
+            event.preventDefault();
+            setHistoryOpen(false);
+          }
+        }}
+        onOpenAutoFocus={event => {
+          event.preventDefault();
+          title.current?.focus({ preventScroll: true });
+        }}>
+        {panel}
       </DialogContent>
-      <PhotoViewerDialog selection={inspectionPhoto} onClose={() => setInspectionPhoto(undefined)} />
+      {photoViewer}
     </Dialog>
   );
 }

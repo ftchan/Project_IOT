@@ -1,0 +1,13 @@
+.process-lab .workcell-panel, .process-lab form:not(.process-row) { display:grid; gap:var(--lab-gap); }
+.process-lab article, .process-lab .process-row + .process-row { border-top:1px solid var(--ef-rule); padding-top:12px; }
+.process-lab p, .process-lab small { color:var(--lab-muted); overflow-wrap:anywhere; }
+.process-lab h2 { font-size:var(--ef-size-body); font-weight:650; }
+.process-lab select { color:var(--ef-ink); background:var(--ef-paper); border:1px solid var(--ef-rule); padding-inline:10px; max-width:100%; }
+.process-lab label { display:grid; gap:6px; min-width:0; }
+.process-row { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+.process-row > :first-child { flex:1 1 168px; overflow-wrap:anywhere; min-width:0; }
+.process-grid { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(min(100%,192px),1fr)); }
+.process-grid.pair { grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr)); }
+.process-grid figure { margin:0; }
+.process-grid img { width:100%; margin-block:10px; }
+.process-lab form > button { justify-self:start; }

@@ -18,7 +18,7 @@ from .assistant_reply_format import (
     FORMAT_INSTRUCTION, PRODUCTION_REPORT_INSTRUCTION, REPORT_TIME_ZONE, format_assistant_reply, format_duration,
     format_report_text, report_lines,
 )
-from .local_access import require_local
+from .assistant_link import require_assistant
 from .operation import PROCESS
 from .operation_analysis import (
     ANALYSES, QUALITY_COUNTS, QUALITY_RANKING, QUALITY_SUBJECT, RECENT_INSPECTIONS, RECORD_ACTION, analysis_intents,
@@ -26,6 +26,7 @@ from .operation_analysis import (
 )
 from .operation_queries import BASE, RESOURCES, OperationQuery, Resource, Stage, read_operation, source_summary
 from .operation_quality_review import metric_text, quality_review_answer
+from .production_review import review as production_review
 from .reply_audio import ReplyAudio
 from .speech import declines_action
 from .speech_correction import correct_speech_text
@@ -53,6 +54,17 @@ ROBOT_AXIS = re.compile(r"(?<![A-Za-z0-9])J\s*([1-6一二两三四五六])(?![A-
 FOLLOW_UP = re.compile(r"^(?:那|同一|上一|刚才|该工序|这个工件|换成|再看看|其中|这(?:几|两|三)[次条期]|哪(?:一)?[期次条轮个块])")
 FOLLOW_UP_SCOPE = re.compile(r"(?:工序|工件|累计|时长|结果|状态|数据|记录|轨迹|报告|原因|今天|昨天|前天|最近|\d+[秒分小时])")
 LATEST_INSPECTION = re.compile(r"上一次|上一期|上次|前一次|前一期|刚才(?:那次|的)|刚(?:做完|完成|拍完)的|最新的|最后(?:那次|一张)")
+INSPECTION_FOLLOW_UP = re.compile(
+    r"(?:小智)?(?:请问|请|帮我)?(?:看看|看一下|查看|打开|展示|分析一下|解释一下|说一下|说说)?"
+    r"(?:为什么|为啥)?(?:(?:刚才|刚刚|刚)(?:播报)?的?)?(?:[这那]一?[个次张块条]?|本次|该)?"
+    r"(?:(?:工件|电路板|板子|PCB)的?)?(?:视觉)?(?:质检|检测)?(?:结果|报告|照片|图片)?"
+    r"(?:为什么|为啥|怎么|是?哪里|是?怎么回事)?(?:会|就|被?判定?为)?"
+    r"(?:不合格|合格|没(?:有)?通过|未通过|NG|OK|有问题|失败)?"
+    r"(?:的?原因(?:是什么)?|是?什么原因|怎么样|如何|是什么|是为什么)?(?:了|呢|啊|吗)*", re.I,
+)
+INSPECTION_REFERENCE = re.compile(
+    r"为什么|为啥|原因|怎么回事|怎么没|哪里不|(?:刚才|刚刚|刚播报|[这那]一?[个次张块条]).+"
+)
 QUALITY_VERDICT = re.compile(r"不合格|未通过|没(?:有)?通过|未达标|失败|合格|通过|达标|(?<![A-Za-z0-9_-])(?:NG|OK)(?![A-Za-z0-9_-])", re.I)
 VERDICT_NG = {"不合格", "未通过", "没通过", "没有通过", "未达标", "失败", "ng"}
 VERDICT_LIST = re.compile(r"哪些|哪(?:几|一)?[次条期张轮]|列出|筛选|只看|找出|不合格记录|合格记录|未通过记录|(?:NG|OK)\s*记录", re.I)
@@ -138,6 +150,7 @@ class OperationQuestion(BaseModel):
 
     question: str = Field(min_length=1, max_length=2000)
     contextCycleId: str | None = Field(default=None, min_length=1, max_length=80)
+    contextInspectionId: str | None = Field(default=None, min_length=1, max_length=80, pattern=r"^[A-Za-z0-9-]+$")
     contextStage: Stage | None = None
     resources: list[Resource] = Field(default_factory=list, max_length=7)
     filters: OperationQuery | None = None
@@ -621,6 +634,24 @@ def plain_result(text, voice, usage=None):
     return result
 
 
+def announced_inspection_reply(workcell, identifier, question):
+    wording = re.sub(r"[\s,。.!?，！？]", "", question)
+    if not INSPECTION_REFERENCE.search(wording) or not INSPECTION_FOLLOW_UP.fullmatch(wording):
+        return None
+    event = next((item for item in workcell.snapshot()["qualityAnnouncements"]
+                  if identifier in (item["id"], item.get("turnId"))), None)
+    if not event:
+        return {**plain_result("刚才播报的质检记录已过期，请在质检历史中核对。", None), "local": True}
+    if not event.get("text"):
+        return {**plain_result("这次质检报告还在生成，请稍后再问。", None), "local": True}
+    facts = [{"label": "拍摄时间", "value": format_report_text(event["capturedAt"])}]
+    if event.get("reason"):
+        facts.append({"label": "检测依据", "value": event["reason"][:180]})
+    answer = {"title": "刚才播报的质检结果", "text": event["text"], "facts": facts, "notes": []}
+    return {"answer": answer, "inspectionId": event["id"] if event.get("imageUrl") else None, "voice": None, "local": True,
+            "sources": [source_summary({"resource": "quality", "rows": [event], "truncated": False})]}
+
+
 def stream_plain_answer(settings, question, instruction, voice, speech=None, *, history=(), known_ids=()):
     answer = yield from stream_text_answer(settings, ai_prompt(instruction), question, speech,
                                           history=history, known_ids=known_ids)
@@ -866,7 +897,7 @@ def resolve_recency_cycle(archive, question, context_cycle_id=None):
 
 
 def assistant_router(archive, workcell):
-    router = APIRouter(prefix=BASE, tags=["operations"], dependencies=[Depends(require_local)])
+    router = APIRouter(prefix=BASE, tags=["operations"], dependencies=[Depends(require_assistant)])
 
     @router.post("/ask")
     def ask(body: OperationQuestion, stream: bool = False, audio: bool = False, voice: str = "3", localOnly: bool = False):
@@ -887,6 +918,15 @@ def assistant_router(archive, workcell):
         if rule and rule.mode == "fixed":
             return plain_result(rule.text, rule.voice)
         normalized_question = normalize("NFKC", body.question)
+        if body.contextInspectionId and not (rule or body.resources or body.filters):
+            if reply := announced_inspection_reply(workcell, body.contextInspectionId, normalized_question):
+                return reply
+        if not (rule or body.resources or body.filters):
+            identifiers = list(dict.fromkeys(next(v for v in m.groups() if v).rstrip(".")
+                                             for m in CYCLE_ID.finditer(normalized_question)))
+            if joined := production_review(archive, workcell, normalized_question, identifiers,
+                                           context=body.contextCycleId, ai=None if localOnly else config.ai):
+                return joined
         quick_overview = not rule and re.fullmatch(r"作业数据[。.!?]*", normalized_question) is not None
         ai_enabled = bool(config.ai.apiUrl and config.ai.model) and not localOnly
         remote = ai_enabled and not quick_overview

@@ -1,4 +1,4 @@
-import { Box3, BoxGeometry, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Object3D, Quaternion, Raycaster, Vector3 } from "three";
+import { Box3, BoxGeometry, BufferGeometry, Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Object3D, Quaternion, Raycaster, Vector3 } from "three";
 import { PROCESS, type IoPointStatus, type PlcBits } from "../sim/types";
 
 export type InspectionDecision = "ok" | "ng";
@@ -140,6 +140,35 @@ function traySurface(tray: Object3D, bounds: Box3, surface = tray) {
   };
 }
 
+// The opening search casts all its rays along three parallel lines. Filter the
+// scanned rim once instead of testing every triangle on every binary-search step.
+function openingSurface(tray: Object3D, rim: Object3D, axis: "x" | "z", center: number, halfWidth: number) {
+  if (!(rim instanceof Mesh) || rim.children.length || Array.isArray(rim.material) ||
+      rim.raycast !== Mesh.prototype.raycast || rim.morphTargetInfluences) return rim;
+  const { index, attributes: { position }, drawRange } = rim.geometry;
+  if (!index || drawRange.start || drawRange.count < index.count) return rim;
+  const local = tray.matrixWorld.clone().invert().multiply(rim.matrixWorld);
+  const point = new Vector3();
+  const across = new Float64Array(position.count);
+  for (let i = 0; i < position.count; i++) {
+    across[i] = point.fromBufferAttribute(position, i).applyMatrix4(local)[axis] - center;
+  }
+  const triangles: number[] = [];
+  for (let i = 0; i < index.count; i += 3) {
+    const a = index.getX(i), b = index.getX(i + 1), c = index.getX(i + 2);
+    const lo = Math.min(across[a], across[b], across[c]) - 1e-8;
+    const hi = Math.max(across[a], across[b], across[c]) + 1e-8;
+    if ((lo <= -halfWidth && hi >= -halfWidth) || (lo <= 0 && hi >= 0) || (lo <= halfWidth && hi >= halfWidth)) {
+      triangles.push(a, b, c);
+    }
+  }
+  const geometry = new BufferGeometry().setAttribute("position", position).setIndex(triangles);
+  const surface = new Mesh(geometry, rim.material);
+  surface.layers.mask = rim.layers.mask;
+  surface.matrixWorld.copy(rim.matrixWorld);
+  return surface;
+}
+
 export function finishedBoardSlots(parent: Object3D, boardSize: Vector3, tray: Object3D): BoardPose[] {
   const supports = tray.getObjectByName(finishedSupportsName);
   const rimSurface = supports ? tray.getObjectByName("Finished_Box") ?? tray : tray;
@@ -156,8 +185,10 @@ export function finishedBoardSlots(parent: Object3D, boardSize: Vector3, tray: O
   const halfAcross = boardSize.z * parentScale.z / (2 * acrossScale);
   const halfAlong = boardSize.x * parentScale.x / (2 * alongScale);
   if (halfAcross >= span / 2 || halfAlong >= length / 2) return [];
-  const heightAt = traySurface(tray, bounds, rimSurface);
   const center = bounds.getCenter(new Vector3());
+  const axis = alongZ ? "x" : "z";
+  const surface = supports ? openingSurface(tray, rimSurface, axis, center[axis], halfAcross) : rimSurface;
+  const heightAt = traySurface(tray, bounds, surface);
   const heightAtOffset = (cross: number, along: number) =>
     heightAt(center.x + (alongZ ? cross : along), center.z + (alongZ ? along : cross));
   const heightThreshold = bounds.min.y + size.y / 2;

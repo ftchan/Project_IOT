@@ -1,20 +1,54 @@
 .camera-capture { display: grid; gap: 14px; min-width: 0; }
 .camera-feed {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   position: relative;
-  aspect-ratio: 16 / 9;
   overflow: hidden;
-  border: 1px solid var(--ef-ink);
-  border-radius: 0;
-  background: var(--ef-paper);
+  --camera-canvas: #171d28;
+  --camera-path: #f5c46b;
+  border: 1px solid var(--ef-rule);
+  border-radius: 8px;
+  background: var(--camera-canvas);
 }
+/* The feed and its SVG share row one. Keep the legend clear of the image. */
+.camera-feed::before { content: ""; grid-area: 1 / 1; width: 100%; aspect-ratio: 16 / 9; }
+.camera-feed > :is(video, img, .camera-placeholder, .preview-geometry) { grid-area: 1 / 1 / 2 / 2; }
 .camera-feed > :is(video, img) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.preview-geometry { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.preview-geometry path {
+  vector-effect: non-scaling-stroke;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.preview-geometry path.preview-keyline { stroke: var(--camera-canvas); stroke-width: 4; }
+.preview-geometry .preview-glue { color: var(--camera-path); }
+.preview-geometry .preview-glue path { stroke-width: 3; }
+.preview-geometry .preview-glue .preview-keyline { stroke-width: 5; }
+.preview-geometry rect { fill: currentColor; }
+.preview-geometry text { fill: var(--camera-canvas); font-size: 12px; font-weight: 750; }
+.preview-caption {
+  grid-area: 2 / 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  padding: 7px 12px;
+  background: var(--camera-canvas);
+  color: var(--ef-on-signal);
+  font-size: clamp(12px, 0.72rem, 16px);
+  font-weight: 650;
+}
+.preview-caption span { display: inline-flex; align-items: center; gap: 5px; }
+.preview-caption span::before { content: ""; width: 14px; height: 3px; background: var(--camera-path); }
 .camera-placeholder {
   position: absolute; inset: 0;
   display: grid; place-content: center; justify-items: center; gap: 12px;
-  padding: 16px; text-align: center; color: var(--ef-ink-2);
-  background-color: var(--ef-paper);
-  background-image: var(--ef-hatch-soft);
-  font-size: var(--monitor-caption);
+  padding: 12px; text-align: center; color: var(--ef-ink-2);
+  background: var(--ef-paper);
+  font-size: var(--ef-size-secondary);
 }
 .camera-actions {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 14px; min-width: 0;
@@ -23,9 +57,9 @@
   display: grid;
   gap: 2px;
   min-inline-size: 0;
-  font-size: var(--monitor-caption);
+  font-size: var(--ef-size-caption);
   overflow-wrap: anywhere;
 }
-.camera-feedback-ok { color: var(--ef-ink); font-weight: 700; }
+.camera-feedback-ok { color: var(--success); font-weight: 600; }
 .camera-action-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-inline-start: auto; }
-.camera-action.button { min-height: 2.5rem; padding-inline: 16px calc(16px + var(--ef-cut-btn)); }
+.camera-action.button { min-height: 2.5rem; padding-inline: 16px; }

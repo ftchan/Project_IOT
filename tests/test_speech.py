@@ -2,6 +2,7 @@ import asyncio
 import json
 import unittest
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
 import numpy as np
@@ -102,6 +103,42 @@ class SpeechTests(unittest.TestCase):
         self.frame = np.zeros(self.rate // 50, dtype=np.float32)
         self.recognition = Recognition(engines, self.rate, self.events.append)
         self.recognition.standby("started")
+
+    def test_overflow_resets_detection_but_only_warns_for_interrupted_speech(self):
+        for mode in ("standby", "barge_in", "wake", "direct"):
+            with self.subTest(mode=mode):
+                audio, stop, barge = speech_api.AudioFrames(self.rate), Event(), Event()
+                events = []
+                if mode == "barge_in":
+                    barge.set()
+
+                def emit(event):
+                    events.append(event)
+                    if event["type"] == "state":
+                        audio.push(self.frame)
+
+                class SlowRecognition(Recognition):
+                    stalled = False
+
+                    def accept(self, samples):
+                        if self.stalled:
+                            stop.set()
+                            return
+                        self.stalled = True
+                        if mode == "wake":
+                            self.start_listening("wake")
+                        for _ in range(audio.pending.maxsize + 1):
+                            audio.push(samples)
+
+                with patch.object(speech_api, "Recognition", SlowRecognition):
+                    speech_api.recognize_frames(audio, self.recognition.engines, emit, stop, Event(),
+                                                None, barge, direct=mode == "direct")
+                errors = [event for event in events if event["type"] == "error"]
+                self.assertEqual([e["code"] for e in errors], ["audio_overflow"] if mode in ("wake", "direct") else [])
+                expected = {"barge_in": "suspended", "direct": "listening"}.get(mode, "idle")
+                self.assertEqual(events[-1]["state"], expected)
+                self.assertEqual(events[-1]["reason"], "barge_in" if mode == "barge_in" else "audio_overflow")
+                self.assertFalse(audio.overflow.is_set())
 
     def wake(self):
         self.kws.ready = True
@@ -207,6 +244,10 @@ class SpeechTests(unittest.TestCase):
             "打开 HMI 监控": "show_hmi",
             "帮我切到人机界面": "show_hmi",
             "看一下网络拓扑": "show_communication",
+            "打开 AI 实验室": "show_developer",
+            "进入AI实验室": "show_developer",
+            "帮我转到 a i 实验室页面": "show_developer",
+            "打开开发者工具": "show_developer",
             "进入开发者模式": "show_developer",
             "切到深色模式": "theme_dark",
             "换成浅色主题": "theme_light",
@@ -229,6 +270,7 @@ class SpeechTests(unittest.TestCase):
         for blocked in (
             "不要查看机器人",
             "不要打开视觉质检",
+            "不要打开 AI 实验室",
             "不查看机器人",
             "能不能查看机器人",
             "查看机器人？",

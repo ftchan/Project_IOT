@@ -49,6 +49,25 @@ function meshMaterials(group) {
 }
 
 for (const folder of ["", "monitor/"]) {
+  test("finished tray slots match full mesh raycasts in " + (folder || "editor models"), async () => {
+    const { finishedBoardSlots, makeTrayVisual } = await vite.ssrLoadModule("/src/scene/workpiecePlacement.ts");
+    const size = new Board(await geometry(folder + "pcb 电路板.glb")).footprint;
+    const tray = new Group().add(makeTrayVisual(await geometry(folder + "成品区盒子.glb"), true));
+    const parent = new Group().add(tray);
+    tray.rotation.y = .7;
+    tray.position.set(-.7, .718, -.07);
+    const rim = tray.getObjectByName("Finished_Box");
+    const index = rim.geometry.index;
+    const slots = finishedBoardSlots(parent, size, tray);
+    assert.equal(slots.length, 2);
+    assert.equal(rim.geometry.index, index);
+    // Retain the GLB's declared bounds when comparing against the full non-indexed mesh.
+    const fullMesh = rim.geometry.toNonIndexed();
+    fullMesh.boundingBox = rim.geometry.boundingBox.clone();
+    rim.geometry = fullMesh;
+    assert.deepEqual(slots, finishedBoardSlots(parent, size, tray));
+  });
+
   test(`the UV lamp head clears the wrist without moving the supports in ${folder || "editor models"}`, async () => {
     const { Conveyor } = await vite.ssrLoadModule("/src/scene/devices.ts");
     const asset = catalog.DEFAULT_SCENE.assets.find(item => item.kind === "uv");

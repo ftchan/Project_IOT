@@ -1,4 +1,4 @@
-import { Copy, Pause, Play, SkipForward, Trash2 } from "lucide-react";
+import { Box, Copy, Orbit, Pause, Play, SkipForward, Trash2 } from "lucide-react";
 import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
@@ -101,9 +101,8 @@ interface Props {
   onEvidence(seq: 1 | 2, id?: string): void;
 }
 
-function TraceSectionHeading({ id, label, title }: { id?: string; label: string; title: string }) {
+function TraceSectionHeading({ id, title }: { id?: string; title: string }) {
   return <div className="trace-section-heading">
-    <span className="ef-eyebrow slash" lang="en" aria-hidden="true">{label}</span>
     <h2 id={id}>{title}</h2>
   </div>;
 }
@@ -114,7 +113,7 @@ function AxesPanel({ frame }: { frame: Frame | null }) {
   const program = frame ? rapidPosition(frame) : undefined;
   return (
     <section className="trace-axes">
-      <TraceSectionHeading label="ROBOT AXES" title="机械臂轴状态" />
+      <TraceSectionHeading title="机械臂轴状态" />
       {program?.statement && (
         <code className="trace-program" aria-label="当前命令">{program.statement}</code>
       )}
@@ -249,7 +248,7 @@ function WorkpieceEvidence({ cycle, loading, onEvidence, onRecord, onSeek }:
   return (
     <section className="trace-evidence-section">
       <header className="trace-section-toolbar">
-        <TraceSectionHeading label="WORKPIECE EVIDENCE" title="工件证据" />
+        <TraceSectionHeading title="工件证据" />
         <Button tone="plain" disabled={loading} onClick={() => onRecord(cycle.cycleId)}>刷新工件记录</Button>
       </header>
       <RoutingEvidence cycle={cycle} />
@@ -370,13 +369,13 @@ export function TraceWorkbench(props: Props) {
         >
           <header className="panel-tab-header">
             <TabsList className="panel-tabs" aria-label="轨迹点云视图">
-              <TabsTrigger value="scene">场景回放</TabsTrigger>
-              <TabsTrigger value="cloud">点云可视化</TabsTrigger>
+              <TabsTrigger value="scene"><Box aria-hidden />场景回放</TabsTrigger>
+              <TabsTrigger value="cloud"><Orbit aria-hidden />点云可视化</TabsTrigger>
             </TabsList>
           </header>
           <div className="trace-rail-body" id={railBodyId}>
             <section className="trace-controls">
-              <TraceSectionHeading id={recordListId} label="TRACE DATA" title="轨迹数据" />
+              <TraceSectionHeading id={recordListId} title="轨迹数据" />
               <div className="trace-field">
                 <Select
                   value={recordId ? "cycle/" + recordId : "latest"}
@@ -452,7 +451,7 @@ export function TraceWorkbench(props: Props) {
             </section>
             {tab === "scene" && <>
               <section className="trace-process">
-                <TraceSectionHeading label="PROCESS" title="工序与状态" />
+                <TraceSectionHeading title="工序与状态" />
                 <div className="trace-field">
                   <span id={stageSelectId} className="trace-field-label">流程选择</span>
                   <Select

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { encodePhoto, type PhotoCompression } from "./cameraPhoto";
 import { cameraApi } from "./api";
 
 const usb = /usb|uvc|industrial|工业/i;
@@ -21,12 +22,18 @@ function cameraError(error: unknown) {
   return error instanceof Error ? error.message : "无法连接 USB 相机";
 }
 
-export function useUsbCamera(enabled: boolean) {
+// An empty annotation selection follows the workstation. A specific browser
+// input remains available for collecting samples with a different camera.
+export function useUsbCamera(enabled: boolean, annotationDevice?: string) {
+  const annotation = annotationDevice !== undefined;
   const video = useRef<HTMLVideoElement>(null);
   const hosted = useRef<string | null>(null);
   const previewFailed = useRef<(url: string) => void>(() => {});
   const detectConnection = useRef(() => {});
-  const [preview, setPreview] = useState("");
+  const [preview, setPreview] = useState<{ url: string; token: string }>();
+  const [settings, setSettings] = useState<MediaTrackSettings>();
+  const [subscribers, setSubscribers] = useState(0);
+  const [label, setLabel] = useState("");
   const [online, setOnline] = useState(false);
   const [canCapture, setCanCapture] = useState(false);
   const [opening, setOpening] = useState(enabled);
@@ -34,15 +41,16 @@ export function useUsbCamera(enabled: boolean) {
   const [stream, setStream] = useState<MediaStream>();
 
   useEffect(() => {
-    if (!enabled) {
-      setPreview("");
-      setStream(undefined);
-      setOnline(false);
-      setCanCapture(false);
-      setOpening(false);
-      setProblem("");
-      return;
-    }
+    setPreview(undefined);
+    setStream(undefined);
+    setOnline(false);
+    setCanCapture(false);
+    setOpening(enabled);
+    setProblem("");
+    setSettings(undefined);
+    setSubscribers(0);
+    setLabel("");
+    if (!enabled) return;
     const controller = new AbortController();
     const element = video.current;
     const media = navigator.mediaDevices;
@@ -50,10 +58,11 @@ export function useUsbCamera(enabled: boolean) {
     let browserEvents: AbortController | undefined;
     let busy = false;
     let rescanQueued = false;
-    let browserAccessRequested = false;
+    let browserAccessRequested = annotation;
     let browserAccessDenied = false;
     let hostedAttempted = false;
     let hostedProblem = "";
+    let pageHidden = false;
     let timer: number;
     let healthFailures = 0;
     let previewUrl = "";
@@ -81,16 +90,22 @@ export function useUsbCamera(enabled: boolean) {
 
     function disconnect(message: string) {
       release();
+      setSettings(undefined);
+      setSubscribers(0);
+      setLabel("");
       setStream(undefined);
-      setPreview("");
+      setPreview(undefined);
       setOnline(false);
       setCanCapture(false);
       setProblem(message);
     }
 
     function showHostedPreview(token: string) {
-      previewUrl = cameraApi.preview(token) + (previewAttempts ? "?retry=" + previewAttempts : "");
-      setPreview(previewUrl);
+      const query = new URLSearchParams();
+      if (annotation) query.set("fps", "15");
+      if (previewAttempts) query.set("retry", String(previewAttempts));
+      previewUrl = cameraApi.preview(token) + (query.size ? "?" + query : "");
+      setPreview({ url: previewUrl, token });
     }
 
     async function checkHosted(token: string) {
@@ -99,6 +114,11 @@ export function useUsbCamera(enabled: boolean) {
         const status = await cameraApi.stats(token, signal);
         if (hosted.current !== token || controller.signal.aborted) return;
         healthFailures = 0;
+        setSubscribers(status.subscribers ?? 1);
+        if (annotation) {
+          const fps = Math.round(status.fps);
+          setSettings(prev => !prev || prev.frameRate === fps ? prev : { ...prev, frameRate: fps });
+        }
         const fresh = status.fresh !== false;
         setCanCapture(fresh);
         setProblem(fresh ? "" : status.recovering ? "正在重新连接 USB 相机" : "USB 相机暂未输出画面，正在恢复");
@@ -118,19 +138,22 @@ export function useUsbCamera(enabled: boolean) {
       hostedAttempted = true;
       try {
         const result = await cameraApi.devices(controller.signal);
-        if (controller.signal.aborted || !result.native) return false;
+        if (controller.signal.aborted || pageHidden || !result.native) return false;
         const device = result.devices[0];
         if (!device) return false;
         setOpening(true);
         setProblem("");
         const opened = await cameraApi.open(device.deviceId);
-        if (controller.signal.aborted) {
+        if (controller.signal.aborted || pageHidden) {
           void cameraApi.close(opened.token).catch(() => {});
           return false;
         }
         hosted.current = opened.token;
         showHostedPreview(opened.token);
-        setCanCapture(true);
+        setCanCapture(opened.fresh !== false);
+        setSubscribers(opened.subscribers ?? 1);
+        setLabel(opened.label);
+        setSettings({ deviceId: device.deviceId, width: opened.width, height: opened.height, frameRate: opened.fps });
         setOnline(true);
         hostedProblem = "";
         return true;
@@ -141,7 +164,7 @@ export function useUsbCamera(enabled: boolean) {
     }
 
     async function refresh() {
-      if (busy || controller.signal.aborted) return;
+      if (busy || controller.signal.aborted || pageHidden) return;
       busy = true;
       window.clearTimeout(timer);
       const requestAccess = browserAccessRequested;
@@ -154,49 +177,51 @@ export function useUsbCamera(enabled: boolean) {
         }
         if (browserStream) return;
 
+        if (!annotationDevice && !hostedAttempted && await connectHosted()) return;
+        if (controller.signal.aborted || pageHidden || browserAccessDenied) return;
         const inputs = element && typeof media?.enumerateDevices === "function"
           ? await media.enumerateDevices().catch(() => []) : [];
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || pageHidden) return;
         const hasNamedCamera = inputs.some(input => input.kind === "videoinput" && input.deviceId && input.label);
-        let device = usbInput(inputs);
-        if (!device && !hostedAttempted && await connectHosted()) return;
-        if (controller.signal.aborted || browserAccessDenied) return;
+        let device = annotationDevice ? undefined : usbInput(inputs);
         if (!element || !media?.getUserMedia) {
           throw new Error(hostedProblem || (window.isSecureContext ? "当前浏览器不支持相机访问" : "相机需要本机地址或 HTTPS 页面"));
         }
-        if (!device && !hasNamedCamera && requestAccess) {
+        if (!annotationDevice && !device && !hasNamedCamera && requestAccess && media.enumerateDevices) {
           setProblem("请在浏览器提示中允许相机访问");
           const permissionStream = await media.getUserMedia({ video: true, audio: false });
           try {
-            if (controller.signal.aborted) return;
+            if (controller.signal.aborted || pageHidden) return;
             device = usbInput(await media.enumerateDevices());
           } finally {
             permissionStream.getTracks().forEach(track => track.stop());
           }
         }
-        if (controller.signal.aborted) return;
-        if (!device) {
-          setProblem(hasNamedCamera || requestAccess ? "未检测到 USB 工业相机" : "点击检测连接并允许相机访问");
+        if (controller.signal.aborted || pageHidden) return;
+        if (!device && !annotationDevice) {
+          setProblem(annotation ? "未检测到工作站相机，请检查 USB 连接或选择其他输入设备。" :
+            hasNamedCamera || requestAccess ? "未检测到 USB 工业相机" : "点击检测连接并允许相机访问");
           return;
         }
-        const { deviceId } = device;
+        const deviceId = annotationDevice === "default" ? undefined : annotationDevice || device?.deviceId;
         setOpening(true);
         setProblem("");
         const stream = await media.getUserMedia({
-          video: { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+          video: { deviceId: deviceId ? { exact: deviceId } : undefined, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
           audio: false,
         });
-        if (controller.signal.aborted) {
+        if (controller.signal.aborted || pageHidden) {
           stream.getTracks().forEach(track => track.stop());
           return;
         }
         browserStream = stream;
         const track = stream.getVideoTracks()[0];
-        if (!track || (track.getSettings().deviceId && track.getSettings().deviceId !== deviceId)) {
+        if (!track || (deviceId && track.getSettings().deviceId && track.getSettings().deviceId !== deviceId)) {
           throw new Error("浏览器未打开所选的 USB 相机");
         }
         function reconnect() {
           if (browserStream !== stream || controller.signal.aborted) return;
+          hostedAttempted = false;
           disconnect("USB 相机画面中断，正在重新连接");
           rescan();
         }
@@ -223,17 +248,19 @@ export function useUsbCamera(enabled: boolean) {
         if (track.muted) onMute();
         await element.play();
         if (browserStream !== stream || controller.signal.aborted) return;
+        setSettings({ ...track.getSettings(), width: element.videoWidth, height: element.videoHeight });
+        setLabel(track.label || "浏览器相机");
         setStream(stream);
         setCanCapture(!track.muted);
         setOnline(true);
       } catch (error) {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && !pageHidden) {
           if (accessDenied(error)) browserAccessDenied = true;
           disconnect(cameraError(error));
         }
       } finally {
         busy = false;
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && !pageHidden) {
           if (!rescanQueued) setOpening(false);
           timer = window.setTimeout(refresh, rescanQueued ? 0 : hosted.current ? 1000 : 2000);
           rescanQueued = false;
@@ -249,7 +276,8 @@ export function useUsbCamera(enabled: boolean) {
 
     detectConnection.current = () => {
       browserAccessRequested = true;
-      if (!element || !media?.getUserMedia) hostedAttempted = false;
+      if (annotation && !busy) disconnect("");
+      if (annotation || !element || !media?.getUserMedia || !hostedProblem) hostedAttempted = false;
       setOpening(true);
       rescan();
     };
@@ -266,36 +294,56 @@ export function useUsbCamera(enabled: boolean) {
       }, delay);
     };
     void refresh();
-    media?.addEventListener("devicechange", rescan);
+    function deviceChanged() {
+      if (!hosted.current && !browserStream) hostedAttempted = false;
+      rescan();
+    }
+    function pageHide() {
+      pageHidden = true;
+      window.clearTimeout(timer);
+      hostedAttempted = false;
+      disconnect("");
+    }
+    function pageShow(event: PageTransitionEvent) {
+      if (event.persisted) {
+        pageHidden = false;
+        rescan();
+      }
+    }
+    window.addEventListener("pagehide", pageHide);
+    window.addEventListener("pageshow", pageShow);
+    media?.addEventListener("devicechange", deviceChanged);
     return () => {
       controller.abort();
       window.clearTimeout(timer);
-      media?.removeEventListener("devicechange", rescan);
+      window.removeEventListener("pagehide", pageHide);
+      window.removeEventListener("pageshow", pageShow);
+      media?.removeEventListener("devicechange", deviceChanged);
       previewFailed.current = () => {};
       detectConnection.current = () => {};
       release();
     };
-  }, [enabled]);
+  }, [enabled, annotation, annotationDevice]);
 
-  async function snapshot() {
+  const snapshot = useCallback(async (compression?: PhotoCompression) => {
     if (!canCapture) throw new Error("相机还未输出可用图像");
-    if (hosted.current) return cameraApi.frame(hosted.current);
+    if (hosted.current) {
+      const frame = await cameraApi.frame(hosted.current);
+      if (!compression) return frame;
+      const bitmap = await createImageBitmap(frame);
+      try { return await encodePhoto(bitmap, bitmap.width, bitmap.height, compression); }
+      finally { bitmap.close(); }
+    }
     const element = video.current;
-    if (!online || !element || element.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !element.videoWidth) {
+    const track = stream?.getVideoTracks()[0];
+    if (!online || !element || !track || track.muted || track.readyState === "ended" ||
+      element.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !element.videoWidth) {
       throw new Error("相机还未输出可用图像");
     }
-    const canvas = document.createElement("canvas");
-    canvas.width = element.videoWidth;
-    canvas.height = element.videoHeight;
-    const drawing = canvas.getContext("2d");
-    if (!drawing) throw new Error("无法读取相机画面");
-    drawing.drawImage(element, 0, 0);
-    return new Promise<Blob>((resolve, reject) => canvas.toBlob(blob => {
-      if (blob) resolve(blob);
-      else reject(new Error("无法编码相机图像"));
-    }, "image/jpeg", 0.94));
-  }
+    return encodePhoto(element, element.videoWidth, element.videoHeight, compression);
+  }, [canCapture, online, stream]);
 
-  return { video, stream, preview, previewFailed: (url: string) => previewFailed.current(url),
+  return { video, stream, settings, subscribers, label, preview: preview?.url ?? "", previewToken: preview?.token,
+    previewFailed: (url: string) => previewFailed.current(url),
     detectConnection: () => detectConnection.current(), online, canCapture, opening, problem, snapshot };
 }

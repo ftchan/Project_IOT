@@ -9,7 +9,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fastapi import HTTPException, Response
 
-from server.assistant_history import CreateConversation, SavedTurn, history_router
+from server.assistant_history import CreateConversation, HistoryTurn, SavedTurn, history_router
 from server.operation_archive import OperationArchive
 from server.vision_api import save_camera_capture, simulated_capture
 
@@ -24,9 +24,9 @@ class AssistantHistoryTest(TestCase):
             live_capture = save_camera_capture(simulated_capture("ng").image)
             raw = live_capture["captures"][0]
             sample_cases = [
-                ({"id": str(uuid4()), "source": "simulation", "preset": "ng"}, "ng", target),
+                ({"id": str(uuid4()), "source": "simulation", "preset": "ng", "analysisSource": "local"}, "ng", target),
                 ({"id": str(uuid4()), "source": "simulation", "preset": "ok"}, "ok", kept),
-                ({"id": live_capture["id"], "source": "live"}, raw["status"], target),
+                ({"id": live_capture["id"], "source": "live", "analysisSource": "deepseek"}, raw["status"], target),
             ]
             conversations = {target: [], kept: []}
             for index, (reference, expected, conversation) in enumerate(sample_cases):
@@ -37,7 +37,9 @@ class AssistantHistoryTest(TestCase):
                 save(turn_id, body)
                 turn = get_history(Response(), conversation)[-1]
                 self.assertEqual(turn["reply"]["text"], "质检播报")
+                self.assertEqual(HistoryTurn.model_validate(turn).model_dump(exclude_none=True)["inspectionRef"], reference)
                 inspection = turn["inspection"]
+                self.assertNotIn("inspectionRef", inspection)
                 self.assertEqual(inspection["result"], expected)
                 self.assertTrue(inspection["checks"])
                 urls = [inspection[key] for key in ("imageUrl", "annotationUrl", "detailUrl") if key in inspection]
@@ -65,6 +67,24 @@ class AssistantHistoryTest(TestCase):
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM assistant_inspection_evidence").fetchone()[0], 1)
             with closing(sqlite3.connect(os.environ["IOT_VISION_DB"])) as db:
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM captures").fetchone()[0], 1)
+
+    def test_legacy_inspection_photo_stays_available_without_guessing_an_event_id(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "operations.sqlite3"
+            archive = OperationArchive(path)
+            turn_id = uuid5(NAMESPACE_URL, "pcba-inspection/VIS-original")
+            history_router(archive).routes[1].endpoint(
+                turn_id, SavedTurn(sentAt=1000, source="inspection", text="PCB-1", reply={"text": "质检合格。"}))
+            with archive.database() as db:
+                db.execute("""
+                    INSERT INTO assistant_inspection_evidence(turn_id, metadata, original, annotated)
+                    VALUES (?, ?, ?, ?)
+                """, (str(turn_id), '{"source":"live","result":"ok"}', b"original", b"annotated"))
+            routes = history_router(OperationArchive(path)).routes
+            turn, = routes[0].endpoint(Response())
+            self.assertNotIn("inspectionRef", HistoryTurn.model_validate(turn).model_dump(exclude_none=True))
+            self.assertTrue(turn["inspection"]["imageUrl"].endswith(f"/{turn_id}/evidence/original"))
+            self.assertEqual(routes[-1].endpoint(turn_id, "original").body, b"original")
 
     def test_completed_turn_survives_reopening_database_and_late_pending_write(self):
         with TemporaryDirectory() as directory:

@@ -1,3 +1,4 @@
+import xiaozhiLogo from "./assets/xiaozhi-logo.svg";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { publishRevision, readWorkspace, saveWorkPlan } from "./scene/workspace";
@@ -12,7 +13,8 @@ import { clamp, PLC_START_SIGNAL, STEPS, type CycleSummary, type Frame, type Ope
 import { developerTools, Header, Notice, workspaceTabs, type DeveloperTool, type Mode, type Route, type Workspace } from "./ui/common";
 import { LoadBoundary, LoadingPanel, MonitorLoading, StartSceneAfterPaint } from "./ui/Loading";
 import { applyTheme, toggleTheme } from "./ui/theme";
-import { resetAssistantHistory } from "./ui/assistantHistory";
+import { resetAssistantHistory, selectConversation } from "./ui/assistantHistory";
+import { useAssistantLink, type AssistantRequest } from "./ui/assistantLink";
 import { answerTraceQuestion } from "./ui/TraceDiagnosis";
 import type { BlueprintLiveTelemetry } from "./blueprint/types";
 import type { SceneEditorProps } from "./ui/Editor";
@@ -32,6 +34,9 @@ const Communication = lazy(() => import("./ui/Communication").then(module => ({ 
 const Exchange = lazy(() => import("./ui/Exchange").then(module => ({ default: module.Exchange })));
 const DeveloperWorkbench = lazy(() => import("./vision/VisionWorkbench").then(module => ({ default: module.DeveloperWorkbench })));
 const SceneCanvas = lazy(() => import("./scene/SceneCanvas").then(module => ({ default: module.SceneCanvas })));
+const XiaozhiReporter = lazy(() => import("./ui/XiaozhiReporter"));
+const KnowledgePage = lazy(() => import("./knowledge/KnowledgePage"));
+const AnnotationStudio = lazy(() => import("./annotation/Studio"));
 
 type Draft = { present: SceneBundle; past: SceneBundle[]; future: SceneBundle[] };
 const draftAt = (present: SceneBundle): Draft => ({ present, past: [], future: [] });
@@ -49,6 +54,66 @@ function browserRoute(fragment: string): Route {
 
 export function App() {
   const [fragment, setFragment] = useState(() => location.hash.slice(1));
+  const annotationDirty = useRef(false);
+  const onAnnotationDirty = useCallback((dirty: boolean) => { annotationDirty.current = dirty; }, []);
+  useEffect(() => {
+    const listener = (event: HashChangeEvent) => {
+      if (annotationDirty.current && !window.confirm("有尚未保存的更改或照片。放弃并离开当前页面？")) {
+        history.replaceState(null, "", event.oldURL);
+        return;
+      }
+      annotationDirty.current = false;
+      setFragment(location.hash.slice(1));
+    };
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      if (annotationDirty.current) event.preventDefault();
+    };
+    window.addEventListener("hashchange", listener);
+    window.addEventListener("beforeunload", beforeUnload);
+    return () => {
+      window.removeEventListener("hashchange", listener);
+      window.removeEventListener("beforeunload", beforeUnload);
+    };
+  }, []);
+
+  const [page, params] = fragment.split("?");
+  const legacyKnowledge = page === "developer" && new URLSearchParams(params).get("tool") === "knowledge";
+  const showXiaozhiIcon = page === "xiaozhi" || page === "knowledge" || legacyKnowledge;
+  useEffect(() => {
+    if (!showXiaozhiIcon) return;
+    const favicon = document.createElement("link");
+    favicon.rel = "icon";
+    favicon.type = "image/svg+xml";
+    favicon.setAttribute("sizes", "any");
+    favicon.href = xiaozhiLogo;
+    document.head.append(favicon);
+    return () => favicon.remove();
+  }, [showXiaozhiIcon]);
+
+  useEffect(() => {
+    if (legacyKnowledge) {
+      window.history.replaceState(window.history.state, "", "#knowledge");
+      setFragment("knowledge");
+    }
+  }, [legacyKnowledge]);
+
+  if (page === "knowledge" || legacyKnowledge) {
+    return <LoadBoundary><Suspense fallback={<LoadingPanel message="正在加载「小智 AI 工艺知识库」…" />}>
+      <KnowledgePage />
+    </Suspense></LoadBoundary>;
+  }
+  if (page === "annotate") {
+    return <LoadBoundary><Suspense fallback={null}>
+      <AnnotationStudio fragment={fragment} markDirty={onAnnotationDirty} />
+    </Suspense></LoadBoundary>;
+  }
+  if (page === "xiaozhi") {
+    return <LoadBoundary><Suspense fallback={null}><XiaozhiReporter /></Suspense></LoadBoundary>;
+  }
+  return <WorkspaceApp fragment={fragment} setFragment={setFragment} />;
+}
+
+function WorkspaceApp({ fragment, setFragment }: { fragment: string; setFragment(value: string): void }) {
   const route = browserRoute(fragment);
   const query = new URLSearchParams(fragment.split("?")[1]);
   const [monitorTab, setMonitorTab] = useState<MonitorTab>("production");
@@ -58,6 +123,8 @@ export function App() {
   const [monitorProgress, setMonitorProgress] = useState({ loaded: 0, total: 0 });
   const [monitorPanelOpen, setMonitorPanelOpen] = useState(true);
   const [hasMonitorVoice, setHasMonitorVoice] = useState(false);
+  const [viewRequest, setViewRequest] = useState<AssistantRequest>();
+  const assistantLink = useAssistantLink("workspace", handleAssistantRequest);
   const monitorLoading = route === "monitor" && (monitorEntry === "waiting" || monitorEntry === "revealing");
   const [headerShown, setHeaderShown] = useState(!monitorLoading);
   const finishMonitorEntry = useCallback((ready: boolean) => {
@@ -168,13 +235,7 @@ export function App() {
     const next = destination + (query ? "?" + query.toString() : "");
     setFragment(next);
     if (location.hash.slice(1) !== next) location.hash = next;
-  }, []);
-
-  useEffect(() => {
-    const listener = () => setFragment(location.hash.slice(1));
-    window.addEventListener("hashchange", listener);
-    return () => window.removeEventListener("hashchange", listener);
-  }, []);
+  }, [setFragment]);
 
   useEffect(() => {
     if (!monitorLoading) setHeaderShown(true);
@@ -302,7 +363,7 @@ export function App() {
 
   const resume = useCallback(() => {
     followLive();
-    setInspectionSelection(selection => selection.kind === "operation" ? { kind: "latest" } : selection);
+    setInspectionSelection(selection => selection.kind === "operation" || selection.kind === "announcement" ? { kind: "latest" } : selection);
     setProblem(null);
     navigate("monitor");
   }, [followLive, navigate]);
@@ -311,6 +372,36 @@ export function App() {
     if (route !== "monitor") navigate("monitor");
     setMonitorTab(tab);
     setMonitorPanelOpen(true);
+  }
+
+  function showAnnouncement(inspectionId: string) {
+    const event = qualityAnnouncements.find(item => item.id === inspectionId);
+    if (!event?.imageUrl) throw new Error("主屏已无法取得这次质检的照片。");
+    setInspectionSelection({ kind: "announcement", event });
+    openMonitorTab("inspection");
+  }
+
+  async function handleAssistantRequest(request: AssistantRequest) {
+    switch (request.type) {
+      case "command":
+        if (request.commandId.startsWith("show_") || request.commandId === "expand_panel" || request.commandId === "focus_robot") {
+          setViewRequest(request);
+        }
+        return handleVoiceCommand(request.commandId);
+      case "trace": {
+        if (route !== "replay") return "请先在主屏打开轨迹点云，选择要查询的工序。";
+        const answer = answerTraceQuestion(request.question, sectionFrame, stageSamples, traceCycle);
+        return [answer.title, answer.text].filter(Boolean).join("\n");
+      }
+      case "evidence":
+        if (request.inspectionId) showAnnouncement(request.inspectionId);
+        else showCapture(request.shot, request.cycleId);
+        setViewRequest(request);
+        return "已在主屏打开质检证据。";
+      case "conversation":
+        await selectConversation(request.conversationId);
+        return "已切换对话。";
+    }
   }
 
   async function handleVoiceCommand(commandId: string) {
@@ -334,7 +425,7 @@ export function App() {
         return "已切换到后端通信";
       case "show_developer":
         openDeveloper("camera");
-        return "已打开开发者模式";
+        return "已打开 AI 实验室";
       case "show_dev_operation":
         openDeveloper("operation");
         return "已打开真实作业配置";
@@ -480,7 +571,7 @@ export function App() {
         if (at != null) player.seek(at);
       } else if (cycles.some(record => record.cycleId === id)) void pin(id, at ?? 0);
     }
-    if (route === "replay") navigate("monitor");
+    if (route !== "monitor") navigate("monitor");
   }
 
   function openDeveloper(tool: DeveloperTool) {
@@ -659,6 +750,9 @@ export function App() {
     </Suspense>
   </LoadBoundary> : !monitorLoading && <LoadingPanel message="正在读取场景版本…" scene />);
 
+  const monitorReadings = {
+    mode, frame, workcell, abbLive: playback ? null : abbLive, plcIO: playback ? null : telemetry?.plcIO ?? null,
+  };
   const content = inspectionPage ? <DeveloperWorkbench view={visionView} query={query} onToolChange={openDeveloper}
       feed={feed} onBlueprint={() => navigate("blueprint")}
       displaySeconds={inspectionDisplaySeconds} onSaveDisplaySeconds={saveInspectionDisplay} onHistoryCleared={onHistoryCleared} /> :
@@ -699,7 +793,7 @@ export function App() {
         onTrace={() => setTrace(value => !value)} onReset={() => runtime.current?.resetView()}
         onToggle={player.toggle} onStep={() => player.seek(player.elapsed + 0.1)} onSpeed={player.changeSpeed} onSeek={player.seek}
         onEvidence={showCapture} /> :
-      <Monitor mode={mode} frame={frame} abbLive={playback ? null : abbLive} plcIO={playback ? null : telemetry?.plcIO ?? null}
+      <Monitor {...monitorReadings}
         plcRegisters={playback ? null : telemetry?.plcRegisters ?? null} entry={monitorEntry}
         lastPlcReadings={playback ? null : feed.getLastPlcReadings()}
         panelOpen={monitorPanelOpen} setPanelOpen={setMonitorPanelOpen}
@@ -708,7 +802,6 @@ export function App() {
         simulatedInspection={simulatedInspection}
         playbackCycle={player.playback?.cycle} showCapture={showCapture}
         trace={trace}
-        workcell={workcell}
         blueprintTelemetry={blueprintTelemetry}
         onTrace={() => setTrace(s => !s)} onReset={() => runtime.current?.resetView(true)}
         onAddPcb={() => runtime.current?.addPcb() ?? false}
@@ -717,6 +810,7 @@ export function App() {
         onResume={resume} onReplay={replay}
         onOpenBlueprint={() => navigate("blueprint")} />;
 
+  const viewingAnnouncement = route === "monitor" && monitorPanelOpen && monitorTab === "inspection" && inspectionSelection.kind === "announcement";
   const page = <LoadBoundary key={route} onError={monitorLoadError}>
     <Suspense fallback={monitorLoading ? null : <LoadingPanel message="正在加载页面…" />}>
       {content}
@@ -734,13 +828,17 @@ export function App() {
         triggerId={liveCaptureId} simulationCaptureId={simulationCaptureId} onAnnouncement={announceLocal}>
       {!editing && scene}
       <div className="world-gradient" />
-      <Header workspace={workspace} connection={connection} workcell={workcell} abbLive={abbLive} inert={monitorLoading && !headerShown} />
+      <Header workspace={workspace} connection={connection} workcell={workcell} abbLive={abbLive}
+        assistantLink={assistantLink} inert={monitorLoading && !headerShown} />
       {workspace === "developer"
-        ? <section className="workspace-panel" aria-label="开发者模式">{page}</section>
+        ? <section className="workspace-panel" aria-label="AI 实验室">{page}</section>
         : <TabsContent value={workspace} className="workspace-panel">{page}</TabsContent>}
       <LoadBoundary fallback={null}>
         <Suspense fallback={null}>
           <MonitorAssistant
+            workspace={assistantLink}
+            viewRequest={viewRequest}
+            connection={connection}
             active={!monitorLoading || hasMonitorVoice}
             visible={!monitorLoading}
             frame={route === "replay" ? sectionFrame : frame}
@@ -750,12 +848,13 @@ export function App() {
             qualityAnnouncements={qualityAnnouncements}
             operationAnnouncements={announcements}
             onEvidence={showCapture}
+            onInspection={showAnnouncement}
             onCommand={handleVoiceCommand}
             answerQuestion={route === "replay" ? text => answerTraceQuestion(text, sectionFrame, stageSamples, traceCycle) : undefined}
           />
         </Suspense>
       </LoadBoundary>
-      <LiveInspectionPreview events={qualityAnnouncements} seconds={inspectionDisplaySeconds} simulation={ioDebugEnabled} />
+      {!viewingAnnouncement && <LiveInspectionPreview events={qualityAnnouncements} seconds={inspectionDisplaySeconds} simulation={ioDebugEnabled} />}
       {monitorLoading && <MonitorLoading {...monitorProgress} revealing={monitorEntry === "revealing"}
         onDismissed={dismissMonitorLoading} />}
       {(problem || player.error) && <div className="app-notice"><Notice>{problem || player.error}</Notice></div>}

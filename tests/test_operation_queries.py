@@ -289,6 +289,58 @@ class OperationQueriesTest(TestCase):
             reply = ask(OperationQuestion(question="工件 LIVE-101 的视觉质检结果"), localOnly=True)
             self.assertIn("OK（合格）", reply["answer"]["text"])
 
+    def test_inspection_follow_up_uses_the_announced_capture_even_after_a_recheck(self):
+        ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+        config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="test-model"))
+        for identifier, verdict, text in (
+            ("VIS-1", "ng", "质检不合格。\n最长缺口12像素，超过上限8像素。"),
+            ("VIS-2", "ok", "质检合格。"),
+        ):
+            self.workcell.reserve_quality_announcement(identifier)
+            self.workcell.publish_quality_announcement({
+                "id": identifier, "turnId": f"turn-{identifier}", "cycleId": "LIVE-101", "capturedAt": self.when.isoformat(),
+                "result": verdict, "text": text, "imageUrl": f"/photo/{identifier}",
+            })
+        with patch("server.operation_assistant.read_config", return_value=config), patch(
+            "server.operation_assistant.stream_completion",
+        ) as remote, patch("server.operation_assistant.read_operation") as lookup:
+            for question in ("为什么？", "刚才为什么不合格", "刚才那个工件", "刚刚质检为什么没通过？",
+                             "为什么刚才那个工件不合格？", "看看刚才的质检照片", "刚才的质检结果怎么样"):
+                with self.subTest(question=question):
+                    reply = ask(OperationQuestion(question=question, contextInspectionId="VIS-1",
+                                                  contextCycleId="LIVE-102", contextStage="cure"), stream=True)
+                    self.assertEqual(reply["inspectionId"], "VIS-1")
+                    self.assertTrue(reply["local"])
+                    self.assertIn("超过上限8像素", reply["answer"]["text"])
+                    self.assertEqual(reply["sources"], [{"label": "视觉质检", "rowCount": 1, "truncated": False}])
+            restored = ask(OperationQuestion(question="为什么", contextInspectionId="turn-VIS-1"), stream=True)
+            self.assertEqual(restored["inspectionId"], "VIS-1")
+            missing = ask(OperationQuestion(question="为什么", contextInspectionId="VIS-OLD"), stream=True)
+            self.assertNotIn("inspectionId", missing)
+            self.assertIn("已过期", missing["answer"]["text"])
+            remote.assert_not_called()
+            lookup.assert_not_called()
+
+    def test_inspection_context_does_not_override_rules_or_change_other_queries(self):
+        ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+        rule = Rule(id=uuid4(), revision=uuid4(), keyword="为什么", mode="fixed", text="规则指定内容", voice="58")
+        self.workcell.reserve_quality_announcement("VIS-3")
+        self.workcell.publish_quality_announcement({
+            "id": "VIS-3", "cycleId": "LIVE-101", "capturedAt": self.when.isoformat(),
+            "text": "作业判定不合格。\n暂无可用检测图像。", "imageUrl": "",
+        })
+        with patch("server.operation_assistant.read_config", return_value=Configuration(rules=[rule])):
+            context = {"contextInspectionId": "VIS-3"}
+            reply = ask(OperationQuestion(question="为什么", **context))
+            self.assertEqual(reply["answer"]["text"], rule.text)
+            image_missing = ask(OperationQuestion(question="刚才为什么不合格", **context))
+            self.assertIsNone(image_missing["inspectionId"])
+            self.assertIn("暂无可用检测图像", image_missing["answer"]["text"])
+            self.assertIsNone(ask(OperationQuestion(question="为什么天气热？", **context))["answer"])
+            status = ask(OperationQuestion(question="刚才那个工件的程序行号", **context))
+            self.assertNotIn("inspectionId", status)
+            self.assertIn("57", status["answer"]["text"])
+
     def test_assistant_compares_recent_quality_records_and_ranks_within_the_requested_scope(self):
         config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="test-model"))
         with patch.dict(os.environ, {"IOT_VISION_DB": str(self.archive.path.parent / "vision.sqlite3")}), patch(

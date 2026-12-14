@@ -23,7 +23,7 @@ function setupCloud(canvas: HTMLCanvasElement) {
   let samples: readonly TracePoint[] = [];
   let width = 1, height = 1, fittedRadius = 0;
   let adjusted = false;
-  let gold = "", grid = "", ink = "";
+  let traceColor = "", grid = "", ink = "";
 
   function project(position: Vector3) {
     projected.copy(position).project(camera);
@@ -69,11 +69,11 @@ function setupCloud(canvas: HTMLCanvasElement) {
         context.moveTo(point.x, point.y);
       }
     });
-    context.strokeStyle = gold;
+    context.strokeStyle = traceColor;
     context.globalAlpha = .42;
     context.stroke();
     context.globalAlpha = 1;
-    context.fillStyle = gold;
+    context.fillStyle = traceColor;
     for (const position of positions) {
       const point = project(position);
       context.fillRect(point.x - 1.65, point.y - 1.65, 3.3, 3.3);
@@ -137,7 +137,7 @@ function setupCloud(canvas: HTMLCanvasElement) {
 
   function syncTheme() {
     const style = getComputedStyle(canvas);
-    gold = style.getPropertyValue("--ef-trajectory-gold").trim();
+    traceColor = style.getPropertyValue("--ef-trace").trim();
     grid = style.getPropertyValue("--ef-rule").trim();
     ink = style.getPropertyValue("--ef-ink-2").trim();
     draw();

@@ -2,6 +2,43 @@ export type VisionSource = "samples" | "camera" | "files" | "simulation";
 export type ShotNumber = 1 | 2;
 export type ManualVerdict = "ok" | "ng";
 
+export type Pixel = [number, number];
+export type DiagnosticLayer = "over" | "under" | "glare" | "blur";
+export type CameraMetadata = { exposureMs?: number; iso?: number; focalLengthMm?: number };
+export interface ImageDiagnostics {
+  imageSizePx: Pixel;
+  analysisSizePx: Pixel;
+  boardCornersPx: Pixel[] | null;
+  score: number;
+  retake: boolean;
+  suggestions: string[];
+  exposure: string;
+  brightness: number;
+  contrast: number;
+  uniformity: number | null;
+  focus: number | null;
+  noise: number | null;
+  overPct: number;
+  underPct: number;
+  glarePct: number;
+  blurPct: number;
+  metadata: CameraMetadata;
+  layers: Partial<Record<DiagnosticLayer, string>>;
+  anchorsPx: Partial<Record<DiagnosticLayer, Pixel>>;
+}
+export interface PreviewLocation {
+  frameAgeMs: number;
+  imageSizePx: Pixel;
+  boardCornersPx: Pixel[] | null;
+  boardVisibleEdgesPx?: Pixel[][];
+  capacitors: Array<{
+    id: "blue_capacitor_front" | "green_capacitor_front";
+    centerPx: Pixel;
+    contourPx: Pixel[];
+    pathPx: Pixel[];
+  }>;
+}
+
 interface Pose {
   method?: "outline";
   boardCenterPx: [number, number];
@@ -120,6 +157,11 @@ export interface ManualInspectionStatus {
   presetImages?: Partial<Record<ManualVerdict, string>>;
 }
 
+export interface ManualPrecheck {
+  text: string;
+  overlay?: string;
+}
+
 export interface PresetPhoto extends Pick<VisionCapture, "checks" | "regions"> {
   imageUrl: string;
   overlayUrl: string;
@@ -164,6 +206,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const visionApi = {
+  diagnose: (image: Blob, signal: AbortSignal) => request<ImageDiagnostics>("/image-diagnostics", {
+    method: "POST", headers: { "Content-Type": image.type || "image/jpeg" }, body: image, signal,
+  }),
+  previewLocation: (source: Blob | string, signal: AbortSignal) => typeof source === "string"
+    ? request<PreviewLocation>("/preview-location?" + new URLSearchParams({ camera: source }), { method: "POST", signal })
+    : request<PreviewLocation>("/preview-location", {
+      method: "POST", headers: { "Content-Type": "image/jpeg" }, body: source, signal,
+    }),
   presets: (signal?: AbortSignal) => request<InspectionPresetSettings>("/inspection-presets", { signal }),
   setPresetsEnabled: (enabled: boolean) => request<InspectionPresetSettings>("/inspection-presets", {
     method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled }),
@@ -214,6 +264,10 @@ export const visionApi = {
       (binding ? "?" + new URLSearchParams({ binding }) : ""), {
       method: "POST", signal, headers: image ? { "Content-Type": image.type || "image/jpeg" } : undefined, body: image,
     }),
+  precheckManualInspection: (triggerId: string, signal: AbortSignal) =>
+    request<ManualPrecheck>("/manual-inspections/" + encodeURIComponent(triggerId) + "/precheck", {
+      method: "POST", signal,
+    }),
   decideManualInspection: (triggerId: string, verdict: ManualVerdict) =>
     request<VisionSession>("/manual-inspections/" + encodeURIComponent(triggerId) + "/verdict", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ verdict }),
@@ -221,14 +275,15 @@ export const visionApi = {
 };
 
 export interface CameraInput { deviceId: string; label: string }
+export interface CameraStats { fps: number; fresh: boolean; recovering?: boolean; subscribers: number }
 
 export const cameraApi = {
   devices: (signal: AbortSignal) => request<{ native: boolean; devices: CameraInput[] }>("/camera/devices", { signal }),
-  open: (deviceId: string) => request<{ token: string; label: string; width: number; height: number }>("/camera/open", {
+  open: (deviceId: string) => request<CameraStats & { token: string; label: string; width: number; height: number }>("/camera/open", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ deviceId }),
   }),
   preview: (token: string) => BASE + "/camera/" + token + "/preview",
-  stats: (token: string, signal: AbortSignal) => request<{ fps: number; fresh: boolean; recovering?: boolean }>(
+  stats: (token: string, signal: AbortSignal) => request<CameraStats>(
     "/camera/" + token + "/stats", { signal },
   ),
   async frame(token: string) {

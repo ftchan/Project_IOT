@@ -1,5 +1,6 @@
 """Single-photo inspections and persistent inspection evidence."""
 
+from base64 import b64encode
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -25,8 +26,13 @@ from .vision import (COATED_CAPACITOR_REFERENCE, MAX_UPLOAD, SAMPLES, CapacitorR
                      combined_overlay, evaluate, findings_for, image_from_bytes, image_quality, inspection_status,
                      jpeg, measure_glue, recipe, register_capacitor_reference)
 from .vision_lens import LensCalibration, load_lens_calibration
+from .vision_camera import current as current_camera
+from .vision_preview import locate_preview
+from .vision_diagnostics import diagnose
+from .annotation_store import SCHEMA as ANNOTATION_SCHEMA, active_model, trained_preview
+from . import annotation_sharing
 from .vision_profiles import capacitor_recipe, encoded_recipe, recipe_digest
-from .quality_announcement import announce_quality
+from .quality_announcement import announce_quality, manual_precheck_report
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DB = ROOT / "var/vision.sqlite3"
@@ -42,6 +48,7 @@ Source = Literal["camera", "files", "samples", "simulation"]
 Verdict = Literal["ok", "ng"]
 EvidenceKind = Literal["image", "overlay"]
 _schema_lock = Lock()
+_preview_lock = Lock()
 PRESET_PHOTOS_SCHEMA = """
     CREATE TABLE IF NOT EXISTS inspection_preset_photos (
         revision TEXT PRIMARY KEY,
@@ -146,6 +153,7 @@ def initialize(path: Path, *, seed_presets=False):
             );
             CREATE UNIQUE INDEX IF NOT EXISTS active_capacitor_reference ON capacitor_references(active) WHERE active = 1;
         """)
+        connection.executescript(ANNOTATION_SCHEMA)
         connection.execute("BEGIN IMMEDIATE")
         if "capture_context" not in {row["name"] for row in connection.execute("PRAGMA table_info(manual_inspection_photo)")}:
             connection.execute("ALTER TABLE manual_inspection_photo ADD COLUMN capture_context TEXT")
@@ -218,6 +226,8 @@ def database():
     with _schema_lock:
         initialize(path, seed_presets=override is None)
     with open_db(path) as connection:
+        # A workstation may open the live camera without ever opening the annotation studio.
+        annotation_sharing.refresh_if_changed(connection, path)
         yield connection
 
 
@@ -394,6 +404,52 @@ def read_capacitor_reference(connection, identifier=None):
 def current_capacitor_reference():
     with database() as connection:
         return read_capacitor_reference(connection)
+
+
+def _preview_frame(data, camera):
+    # Drop excess preview requests instead of queuing old frames or taking
+    # the lock used by full-resolution inspections.
+    if not _preview_lock.acquire(blocking=False):
+        raise HTTPException(429, "正在定位上一帧")
+    try:
+        age = 0
+        if camera is not None:
+            data, age = current_camera(camera).frame_with_age(max_age=0.4)
+        with database() as db:
+            model = active_model(db)
+            custom = read_capacitor_reference(db)
+        result = trained_preview(data, model) if model else None
+        if result is None:
+            result = locate_preview(data, custom)
+        return {**result, "frameAgeMs": round(age * 1000)}
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    finally:
+        _preview_lock.release()
+
+
+@router.post("/preview-location")
+async def preview_location(request: Request, camera: str | None = None):
+    require_local(request)
+    data = await read_upload(request) if camera is None else None
+    return await run_in_threadpool(_preview_frame, data, camera)
+
+
+def _diagnose_photo(data, local):
+    model = custom = None
+    if local:
+        with database() as db:
+            model = active_model(db)
+            custom = read_capacitor_reference(db)
+    try:
+        return diagnose(data, model=model, custom=custom)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/image-diagnostics")
+async def image_diagnostics(request: Request):
+    return await run_in_threadpool(_diagnose_photo, await read_upload(request), is_local(request))
 
 
 def save_capacitor_reference(data):
@@ -990,6 +1046,30 @@ def manual_inspection_image(request: Request, trigger_id: UUID):
     if photo is None or not photo["image"]:
         raise HTTPException(404, "尚未取得质检照片。")
     return photo_response(photo["image"])
+
+
+@router.post("/manual-inspections/{trigger_id}/precheck")
+def manual_inspection_precheck(request: Request, trigger_id: UUID):
+    """Read only the staged camera image. Never resolve a preset or publish a verdict."""
+    require_local(request)
+    trigger = str(trigger_id)
+    with database() as connection:
+        photo = pending_manual_photo(connection, trigger)
+        if not photo or not photo["image"]:
+            raise HTTPException(409, "没有待复核的现场照片。")
+        # PLC-triggered photos have no panel capture context.
+        if photo["capture_context"] is None or not json.loads(photo["capture_context"]).get("manualReview"):
+            raise HTTPException(409, "初检仅适用于机器人手动模式下的页面拍照。")
+        reference = read_capacitor_reference(connection)
+
+    inspection = analyze(photo["image"], recipe(), workstation_lens(), capacitor_reference=reference)
+    with database() as connection:
+        if not connection.execute("SELECT 1 FROM manual_inspection_photo WHERE trigger_id = ?", (trigger,)).fetchone():
+            raise HTTPException(409, "本次人工质检已结束。")
+    result = {"text": manual_precheck_report(inspection)}
+    if inspection.result.get("glue"):
+        result["overlay"] = "data:image/jpeg;base64," + b64encode(inspection.overlay).decode("ascii")
+    return result
 
 
 @router.post("/manual-inspections/{trigger_id}/verdict")

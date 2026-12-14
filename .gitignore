@@ -6,3 +6,4 @@ node_modules/
 dist/
 var/
 /shared/trace-history/
+/shared/vision-training/**/*.part

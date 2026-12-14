@@ -90,8 +90,8 @@ def features(image, mask=None):
     return detector.detectAndCompute(gray, mask)
 
 
-@lru_cache(maxsize=4)
-def reference(encoded_recipe, template=None):
+@lru_cache(maxsize=7)
+def reference(encoded_recipe, template=None, *, preview=False):
     config = json.loads(encoded_recipe)
     width, height = config["boardSizePx"]
     mask = np.zeros((height, width), np.uint8)
@@ -121,7 +121,16 @@ def reference(encoded_recipe, template=None):
         mask[15:-15, 15:-15] = 255
         x, y, w, h = cv2.boundingRect(outline)
         cv2.rectangle(mask, (x - 34, y - 34), (x + w + 34, y + h + 34), 0, -1)
+    if preview:
+        # Match the 1920 px recipe to the 960 px preview at comparable detail.
+        # Return keypoints in the original recipe space, including pixel centers.
+        view = cv2.resize(view, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+        mask = cv2.resize(mask, view.shape[1::-1], interpolation=cv2.INTER_NEAREST)
     keypoints, descriptors = features(view, mask)
+    if preview:
+        for key in keypoints:
+            x, y = key.pt
+            key.pt = (2 * x + 0.5, 2 * y + 0.5)
     return corners, outline, keypoints, descriptors
 
 
@@ -134,8 +143,8 @@ def locate(work, original_size, config, *, template=None):
     return location
 
 
-def match_reference(work, original_size, config, keys, descriptors, template=None):
-    corners, outline, template_keys, template_desc = reference(json.dumps(config, sort_keys=True), template)
+def match_reference(work, original_size, config, keys, descriptors, template=None, *, preview=False):
+    corners, outline, template_keys, template_desc = reference(json.dumps(config, sort_keys=True), template, preview=preview)
     if descriptors is None or len(descriptors) < 20 or template_desc is None:
         return None
     pairs = cv2.BFMatcher(cv2.NORM_L2).knnMatch(template_desc, descriptors, k=2)
@@ -151,7 +160,7 @@ def match_reference(work, original_size, config, keys, descriptors, template=Non
         return None
     start = np.float32([template_keys[m.queryIdx].pt for m in good])
     end = np.float32([keys[m.trainIdx].pt for m in good])
-    matrix, inliers = cv2.findHomography(start, end, cv2.RANSAC, 3.0)
+    matrix, inliers = cv2.findHomography(start, end, cv2.USAC_MAGSAC if preview else cv2.RANSAC, 3.0)
     if matrix is None or inliers is None or not np.isfinite(matrix).all():
         return None
     matched = inliers.ravel().astype(bool)

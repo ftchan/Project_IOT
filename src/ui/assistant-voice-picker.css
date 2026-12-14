@@ -24,9 +24,9 @@
   gap: 0;
   padding: 0;
   overflow: hidden;
-  border: 1px solid var(--ef-ink);
-  border-top: 5px solid var(--ef-ink);
-  border-radius: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-overlay);
   background: var(--ef-panel);
   color: var(--ef-ink);
 }
@@ -44,9 +44,9 @@
 }
 
 .voice-picker-heading h2 {
-  font-size: 1.0625rem;
+  font-size: var(--ef-size-heading);
   line-height: 1.4;
-  font-weight: 800;
+  font-weight: 650;
 }
 
 .voice-picker-heading .voice-picker-close {
@@ -78,7 +78,7 @@
   margin-inline-start: 3px;
   color: currentColor;
   opacity: 0.72;
-  font-size: 0.75rem;
+  font-size: var(--ef-size-caption);
   font-variant-numeric: tabular-nums;
 }
 
@@ -102,18 +102,18 @@
   justify-content: space-between;
   gap: 8px;
   min-height: 44px;
-  padding: 9px calc(10px + var(--ef-cut)) 9px 12px;
+  padding: 9px 10px 9px 12px;
   border: 1px solid var(--ef-rule);
-  border-radius: 0;
+  border-radius: var(--radius-md);
   color: var(--ef-ink);
   background: var(--ef-panel);
   cursor: pointer;
-  font-size: 0.875rem;
+  font-size: var(--ef-size-secondary);
   font-weight: 600;
 }
 
 .voice-picker-option:hover {
-  border-color: var(--ef-ink);
+  border-color: var(--ring);
   background: var(--ef-paper);
 }
 
@@ -131,14 +131,10 @@
 }
 
 .voice-picker-option:has(input:checked) {
-  border-color: var(--ef-ink);
-  background: linear-gradient(
-    -45deg,
-    transparent var(--ef-cut),
-    var(--ef-signal) calc(var(--ef-cut) + 0.5px)
-  );
-  color: var(--ef-on-signal);
-  font-weight: 800;
+  border-color: var(--ring);
+  background: var(--accent);
+  color: var(--accent-foreground);
+  font-weight: 650;
 }
 
 .voice-picker-check {
@@ -147,7 +143,7 @@
 
 .voice-picker-option:has(input:checked) .voice-picker-check {
   visibility: visible;
-  color: var(--ef-on-signal);
+  color: var(--accent-foreground);
 }
 
 .voice-picker-footer {
@@ -177,19 +173,20 @@
 .voice-picker-chosen small,
 .voice-picker-preview,
 .voice-picker-error {
-  font-size: 0.8125rem;
+  font-size: var(--ef-size-caption);
   color: var(--ef-ink-2);
 }
 
 .voice-picker-chosen strong {
-  font-size: 0.875rem;
+  font-size: var(--ef-size-secondary);
   font-weight: 700;
 }
 
 .voice-picker-error {
   padding: 4px 8px;
-  background: var(--ef-signal);
-  color: var(--ef-on-signal);
+  background: var(--destructive-bg);
+  color: var(--destructive);
+  border-radius: var(--radius-sm);
   font-weight: 700;
 }
 

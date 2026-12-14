@@ -16,7 +16,6 @@ function traceContext(frame: Frame) {
 export function TraceDiagnosisSummary({ frame }: { frame: Frame | null }) {
   return <section className="trace-diagnosis">
     <div className="trace-section-heading">
-      <span className="ef-eyebrow slash" lang="en" aria-hidden="true">DIAGNOSIS</span>
       <h2>作业诊断</h2>
     </div>
     <p className="trace-muted">{frame ? traceContext(frame) : "等待所选工序的数据"}</p>

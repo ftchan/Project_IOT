@@ -1,0 +1,5 @@
+shared/vision-training/**/*.json text eol=lf
+shared/vision-training/**/*.npz binary
+shared/vision-training/**/*.jpg binary
+shared/vision-training/**/*.png binary
+shared/vision-training/defects/models/*.xml binary

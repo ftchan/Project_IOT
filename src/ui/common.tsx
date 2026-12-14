@@ -1,48 +1,70 @@
+import xiaozhiLogo from "../assets/xiaozhi-logo.svg";
 import {
+  Aperture,
+  ArrowUpRight,
+  Bot,
   Box,
-  CodeXml,
+  ChevronDown,
   LayoutGrid,
-  Moon,
+  Monitor,
   Network,
+  Orbit,
+  Workflow,
+  FlaskConical,
+  Moon,
   RotateCcw,
   Sun,
-  Waypoints,
-  Workflow,
   Zap,
 } from "lucide-react";
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ComponentProps, MouseEvent, ReactNode } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button as LibraryButton } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem,
+  DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { TabsList, TabsTrigger } from "@/components/ui/tabs";
-import robotArmIcon from "../assets/robot-arm.png";
 import { PLC_START_SIGNAL, PLC_STOP_SIGNAL } from "../sim/types";
 import { ROBOT_STATE_SIGNAL } from "../sim/workcellIo";
-import type { AbbLiveData, Capture, DeviceStatus, WorkcellStatus, WorkpieceEnd } from "../sim/types";
+import type { AbbLiveData, Capture, DeviceStatus, Frame, PlcBits, WorkcellStatus, WorkpieceEnd } from "../sim/types";
 import type { Connection } from "../sim/useTelemetry";
+import { AssistantPairing } from "./AssistantPairing";
+import { assistantWorkspaceId, companionName, type AssistantLink } from "./assistantLink";
 import { getEffectiveTheme, subscribeTheme, toggleTheme } from "./theme";
 
 export const workspaceTabs = [
-  { id: "monitor", label: "全景监控", icon: LayoutGrid },
-  { id: "replay", label: "轨迹点云", icon: Waypoints },
-  { id: "editor", label: "场景编辑", icon: Box },
-  { id: "blueprint", label: "作业蓝图", icon: Workflow },
-  { id: "communication", label: "后端通信", icon: Network },
+  { id: "monitor", label: "全景监控" },
+  { id: "replay", label: "轨迹点云" },
+  { id: "editor", label: "场景编辑" },
+  { id: "blueprint", label: "作业蓝图" },
+  { id: "communication", label: "后端通信" },
 ] as const;
+const workspaceIcons = {
+  monitor: Monitor,
+  replay: Orbit,
+  editor: Box,
+  blueprint: Workflow,
+  communication: Network,
+} as const;
+
 export type Workspace = (typeof workspaceTabs)[number]["id"] | "developer";
 export type Route = Workspace | "vision" | "exchange";
 export type Mode = "following" | "paused" | "replay";
 
 export const developerTools = [
-  { id: "operation", label: "真实作业" },
-  { id: "camera", label: "USB 相机" },
-  { id: "presets", label: "质检结果预设" },
-  { id: "photo", label: "照片质检" },
-  { id: "comparison", label: "同图调参" },
-  { id: "history", label: "质检历史" },
-  { id: "speech", label: "语音回复" },
+  { id: "operation", label: "真实作业", description: "连接 PLC 与机器人，配置点位和 I/O 仿真。" },
+  { id: "camera", label: "USB 相机", description: "预览相机画面，拍照并保存质检记录。" },
+  { id: "presets", label: "质检结果预设", description: "管理 OK、NG 照片的取图顺序和 PCB 基准图。" },
+  { id: "photo", label: "照片质检", description: "上传 PCB 照片或使用内置样本，检测涂胶质量。" },
+  { id: "profiles", label: "检测配方", description: "按板型保存实验版本、回滚和验证。实验参数不会改写在线质检或 PLC 判定。" },
+  { id: "review", label: "工件对比", description: "按工件编号核对质检、喷胶时长和工序耗时。此页只读，工艺建议来自本机知识库。" },
+  { id: "comparison", label: "同图调参", description: "对比同一张原图调参前后的检测结果，不影响现场配方和工件判定。" },
+  { id: "history", label: "质检历史", description: "按工件号查找质检记录，查看标注图和测量数据。" },
+  { id: "speech", label: "语音回复", description: "文字和语音输入优先匹配整句，再匹配最长的关键词。" },
+  { id: "avatar", label: "小智形象", description: "拖动旋转视角，点击小智打招呼。聆听和播报仅演示动作。" },
 ] as const;
 export type DeveloperTool = (typeof developerTools)[number]["id"];
 
@@ -172,11 +194,14 @@ export function formatBeijingDateTime(date: Date, precision: "minute" | "second"
   return precision === "minute" ? localMinute : `${localMinute}:${second}`;
 }
 
-function ThemeToggle() {
+function ThemeMenuItem() {
   const theme = useSyncExternalStore(subscribeTheme, getEffectiveTheme);
   const isDark = theme === "dark";
 
-  function handleClick(event: MouseEvent<HTMLButtonElement>) {
+  const label = isDark ? "切换到浅色模式" : "切换到深色模式";
+  const icon = isDark ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />;
+
+  function handleClick(event: MouseEvent<HTMLElement>) {
     const rect = event.currentTarget.getBoundingClientRect();
     const x = event.clientX || rect.left + rect.width / 2;
     const y = event.clientY || rect.top + rect.height / 2;
@@ -184,17 +209,73 @@ function ThemeToggle() {
   }
 
   return (
-    <button
-      type="button"
-      className="topbar-icon-btn"
-      aria-pressed={isDark}
-      aria-label={isDark ? "切换浅色主题" : "切换深色主题"}
-      title={isDark ? "切换浅色主题" : "切换深色主题"}
-      onClick={handleClick}
-    >
-      {isDark ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
-    </button>
+    <DropdownMenuItem onClick={handleClick}>
+      {icon}
+      {label}
+    </DropdownMenuItem>
   );
+}
+
+function HeaderTools({ inLab, link }: { inLab: boolean; link?: AssistantLink }) {
+  const [pairing, setPairing] = useState(false);
+  const assistantConnected = link?.connected;
+  return <>
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger className="topbar-tools" data-active={inLab || undefined}>
+        <LayoutGrid size={17} aria-hidden="true" />
+        工具
+        <ChevronDown size={15} aria-hidden="true" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent className="topbar-menu" align="end" sideOffset={8} collisionPadding={10}>
+        <DropdownMenuGroup aria-labelledby="topbar-smart-tools">
+          <DropdownMenuLabel id="topbar-smart-tools">智能工具</DropdownMenuLabel>
+          <DropdownMenuItem asChild>
+            <a
+              href={link?.lan ? "#xiaozhi?lan" : `#xiaozhi?workspace=${encodeURIComponent(assistantWorkspaceId())}`}
+              target="_blank"
+              rel="noopener"
+              title={assistantConnected ? `${companionName}已连接，主屏由小智播报产线` : `在新标签页打开${companionName}，连接后可在副屏对话`}
+            >
+              <Bot aria-hidden="true" />
+              {companionName}
+              {assistantConnected && <span className="topbar-status-dot" aria-label="已连接" role="img" />}
+              <ArrowUpRight aria-hidden="true" />
+            </a>
+          </DropdownMenuItem>
+          <DropdownMenuItem asChild>
+            <a href="#annotate" target="_blank" rel="noopener" title="在新标签页打开小智 AI 视觉标注">
+              <Aperture aria-hidden="true" />
+              小智 AI 视觉标注
+              <ArrowUpRight aria-hidden="true" />
+            </a>
+          </DropdownMenuItem>
+          <DropdownMenuItem asChild>
+            <a href="#knowledge" target="_blank" rel="noopener" title="在新标签页打开「小智 AI 工艺知识库」">
+              <img src={xiaozhiLogo} width={18} height={18} alt="" />
+              小智 AI 工艺知识库
+              <ArrowUpRight aria-hidden="true" />
+            </a>
+          </DropdownMenuItem>
+          {link && <DropdownMenuItem onSelect={() => setPairing(true)}>
+            <Network aria-hidden="true" />局域网双屏
+            {link.lan && <span>{assistantConnected ? "已连接" : "待连接"}</span>}
+          </DropdownMenuItem>}
+          <DropdownMenuItem asChild>
+            <a href="#developer" aria-current={inLab ? "page" : undefined}>
+              <FlaskConical aria-hidden="true" />
+              AI 实验室
+            </a>
+          </DropdownMenuItem>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup aria-labelledby="topbar-appearance">
+          <DropdownMenuLabel id="topbar-appearance">外观设置</DropdownMenuLabel>
+          <ThemeMenuItem />
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+    {pairing && link && <AssistantPairing link={link} close={() => setPairing(false)} />}
+  </>;
 }
 
 const connectionLabels: Record<Connection, string> = {
@@ -302,17 +383,32 @@ export function liveOperationLabel(status: WorkcellStatus | null, abbLive?: AbbL
   return "等待 PLC I/O 和机器人数据";
 }
 
+export function isGripperTracking(mode: Mode, frame: Frame | null, workcell: WorkcellStatus | null) {
+  return mode === "following" && !frame && workcell?.liveMode === "manual" &&
+    !workcell.ioDebugEnabled && !workcell.liveRunning && !workcell.liveEnd;
+}
+
+export interface MonitorReadings {
+  mode: Mode;
+  frame: Frame | null;
+  workcell: WorkcellStatus | null;
+  abbLive: AbbLiveData | null;
+  plcIO: PlcBits | null;
+}
+
 export function Header({
   workspace,
   connection,
   workcell,
   abbLive,
+  assistantLink,
   inert,
 }: {
   workspace: Workspace;
   connection: Connection;
   workcell: WorkcellStatus | null;
   abbLive?: AbbLiveData | null;
+  assistantLink?: AssistantLink;
   inert?: boolean;
 }) {
   const headerRef = useRef<HTMLElement>(null);
@@ -370,32 +466,27 @@ export function Header({
 
   return (
     <header ref={headerRef} className="topbar" inert={inert}>
-      <div className="ef-tri topbar-tri" aria-hidden="true">
-        <i />
-        <i />
-        <i />
-      </div>
       <div className="topbar-bar">
         <div className="brand">
-          <span className="brand-seal" aria-hidden="true">
-            <img className="brand-mark" src={robotArmIcon} alt="" />
-          </span>
-          <div className="brand-copy">
-            <strong>
-              <span className="brand-product">
-                <span className="brand-code">PCBA</span> 数字孪生系统
-              </span>
-            </strong>
-          </div>
+          <strong>慧眼涂芯 · PCBA 数字孪生系统</strong>
         </div>
         <nav ref={navigation} aria-label="主导航">
           <TabsList className="workspace-tabs" aria-label="工作台页面">
-            {workspaceTabs.map(({ id, label, icon: Icon }) => (
-              <TabsTrigger key={id} value={id}>
-                <Icon aria-hidden="true" />
-                <span>{label}</span>
-              </TabsTrigger>
-            ))}
+            {workspaceTabs.map(({ id, label }) => {
+              const Icon = workspaceIcons[id];
+              return (
+                <TabsTrigger
+                  key={id}
+                  value={id}
+                  onPointerDown={event => { event.currentTarget.dataset.pointerFocus = ""; }}
+                  onKeyDown={event => { delete event.currentTarget.dataset.pointerFocus; }}
+                  onBlur={event => { delete event.currentTarget.dataset.pointerFocus; }}
+                >
+                  <Icon aria-hidden="true" />
+                  {label}
+                </TabsTrigger>
+              );
+            })}
           </TabsList>
         </nav>
         <div className="topbar-details">
@@ -408,16 +499,7 @@ export function Header({
             <span className="topbar-status-dot" aria-hidden="true" />
             {status}
           </span>
-          <ThemeToggle />
-          <a
-            href="#developer"
-            className="topbar-developer topbar-icon-btn"
-            aria-label="开发者模式"
-            title="开发者模式"
-            aria-current={workspace === "developer" ? "page" : undefined}
-          >
-            <CodeXml aria-hidden="true" />
-          </a>
+          <HeaderTools inLab={workspace === "developer"} link={assistantLink} />
         </div>
       </div>
     </header>

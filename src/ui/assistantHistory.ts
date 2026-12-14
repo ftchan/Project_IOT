@@ -41,12 +41,24 @@ export type AssistantConversation = {
 type AssistantHistoryState = {
   conversations: AssistantConversation[];
   activeConversationId: string | null;
+  resetId?: string;
+  savedInspectionTurnId?: string;
   turns: AssistantTurn[];
   loadingConversations: boolean;
   loadingTurns: boolean;
   loadError: string;
   saveError: string;
 };
+
+// randomUUID is unavailable on an HTTP intranet origin. Keep RFC 4122 IDs for the history API.
+function conversationIdV4() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
 
 const historyApi = LINE_API + "/assistant/history";
 const conversationsApi = historyApi + "/conversations";
@@ -55,7 +67,7 @@ const listeners = new Set<() => void>();
 const pendingWrites = new Map<string, AssistantTurn>();
 const turnsByConversation = new Map<string, AssistantTurn[]>();
 const deletedConversations = new Set<string>();
-let restoring: Promise<void> | undefined;
+let restoring: { seq: number; promise: Promise<void> } | undefined;
 let conversationRequestSeq = 0;
 let historyResetVersion = 0;
 
@@ -193,29 +205,32 @@ export async function refreshAssistantConversations() {
   }
 }
 
-export function resetAssistantHistory() {
+export function resetAssistantHistory(resetId: string = conversationIdV4(), conversationId = resetId) {
   historyResetVersion++;
   conversationRequestSeq++;
   for (const { id } of history.conversations) deletedConversations.add(id);
   for (const id of turnsByConversation.keys()) deletedConversations.add(id);
   if (history.activeConversationId) deletedConversations.add(history.activeConversationId);
+  deletedConversations.delete(conversationId);
   turnsByConversation.clear();
   pendingWrites.clear();
-  updateHistory({ conversations: [], activeConversationId: null, turns: [], loadingConversations: false,
+  updateHistory({ conversations: [], activeConversationId: conversationId, resetId, savedInspectionTurnId: undefined,
+    turns: [], loadingConversations: false,
     loadingTurns: false, loadError: "", saveError: "" });
 }
 
 export function restoreAssistantHistory() {
-  if (restoring) return restoring;
+  if (restoring?.seq === conversationRequestSeq) return restoring.promise;
   for (const turn of pendingWrites.values()) void persistTurn(turn);
   const seq = ++conversationRequestSeq;
   updateHistory({ loadingConversations: true, loadingTurns: true });
-  restoring = (async () => {
+  const promise = (async () => {
     try {
       const conversations = await fetchConversationList();
+      if (seq !== conversationRequestSeq) return;
       let targetId = history.activeConversationId;
       if (!targetId) {
-        targetId = conversations[0]?.id ?? crypto.randomUUID();
+        targetId = conversations[0]?.id ?? conversationIdV4();
       }
       const persistedInDb = conversations.some(item => item.id === targetId);
       const turns = persistedInDb
@@ -238,10 +253,11 @@ export function restoreAssistantHistory() {
         loadError: error instanceof Error ? error.message : "无法读取产线助手聊天记录。",
       });
     } finally {
-      restoring = undefined;
+      if (restoring?.seq === seq) restoring = undefined;
     }
   })();
-  return restoring;
+  restoring = { seq, promise };
+  return promise;
 }
 
 export function startNewConversation() {
@@ -252,7 +268,7 @@ export function startNewConversation() {
     updateHistory({ turns: [], loadingTurns: false, loadError: "" });
     return currentId;
   }
-  const nextId = crypto.randomUUID();
+  const nextId = conversationIdV4();
   turnsByConversation.set(nextId, []);
   updateHistory({
     activeConversationId: nextId,
@@ -303,7 +319,7 @@ export async function deleteConversation(conversationId: string) {
     await selectConversation(conversations[0].id);
   } else {
     conversationRequestSeq++;
-    updateHistory({ conversations, activeConversationId: crypto.randomUUID(), turns: [], loadingTurns: false, saveError });
+    updateHistory({ conversations, activeConversationId: conversationIdV4(), turns: [], loadingTurns: false, saveError });
   }
 }
 
@@ -341,7 +357,12 @@ async function persistTurn(turn: AssistantTurn) {
       return;
     }
     if (!response.ok) throw await replyError(response, "无法保存产线助手聊天记录。");
-    if (pendingWrites.get(turn.id) === turn) pendingWrites.delete(turn.id);
+    if (pendingWrites.get(turn.id) === turn) {
+      pendingWrites.delete(turn.id);
+      if (turn.source === "inspection" && turn.conversationId === history.activeConversationId) {
+        updateHistory({ savedInspectionTurnId: turn.id });
+      }
+    }
     if (!pendingWrites.size && history.saveError) updateHistory({ saveError: "" });
   } catch {
     if (pendingWrites.get(turn.id) === turn) updateHistory({ saveError: "聊天记录暂未保存，重新打开助手时会重试。" });
@@ -355,7 +376,7 @@ function saveTurn(turn: AssistantTurn) {
 
 function ensureActiveConversationId() {
   if (history.activeConversationId) return history.activeConversationId;
-  const created = crypto.randomUUID();
+  const created = conversationIdV4();
   turnsByConversation.set(created, []);
   updateHistory({ activeConversationId: created, turns: [] });
   return created;
@@ -371,7 +392,7 @@ function findTurn(id: string): AssistantTurn | undefined {
 
 export function addAssistantTurn(text: string, source: AssistantTurn["source"]) {
   const conversationId = ensureActiveConversationId();
-  const turn: AssistantTurn = { id: crypto.randomUUID(), conversationId, sentAt: Date.now(), text, source };
+  const turn: AssistantTurn = { id: conversationIdV4(), conversationId, sentAt: Date.now(), text, source };
   saveTurn(turn);
   setTurn(turn);
   return turn.id;

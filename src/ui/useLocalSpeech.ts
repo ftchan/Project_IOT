@@ -8,7 +8,7 @@ type SpeechEvent =
   | { type: "state"; state: CaptureState; reason: string; wakeWord?: string; wakeReply?: string }
   | { type: "wake"; keyword: string; reply?: string; interrupted?: boolean }
   | ({ type: "transcript"; id: string; isFinal: boolean } & SpeechUtterance)
-  | { type: "error"; message: string; recoverable: boolean };
+  | { type: "error"; code: string; message: string; recoverable: boolean };
 
 const initial = {
   status: "stopped" as Status,
@@ -21,7 +21,7 @@ const initial = {
 };
 
 function isWorkstation() {
-  return ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
+  return window.isSecureContext || ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
 }
 
 export type SpeechCommandHandler = (commandId: string) => string | Promise<string>;
@@ -33,7 +33,9 @@ export function useLocalSpeech(
   options?: { autoStart?: boolean; onWake?: (keyword: string, reply: string, interrupted: boolean) => void },
 ) {
   const [input, setInput] = useState(initial);
-  const socket = useRef<WebSocket | null>(null);
+  const transport = useRef<Worker | null>(null);
+  const connected = useRef(false);
+  const warningTimer = useRef<number | undefined>(undefined);
   const microphone = useRef<AbortController | null>(null);
   const suspended = useRef(false);
   const suspendMode = useRef<"none" | "full" | "barge_in">("none");
@@ -49,10 +51,11 @@ export function useLocalSpeech(
     const capture = microphone.current;
     microphone.current = null;
     capture?.abort();
-    const current = socket.current;
-    socket.current = null;
+    window.clearTimeout(warningTimer.current);
+    transport.current?.terminate();
+    transport.current = null;
+    connected.current = false;
     pauseAck.current?.finish(false);
-    current?.close();
   }, []);
 
   const stop = useCallback(() => {
@@ -63,7 +66,7 @@ export function useLocalSpeech(
   const start = useCallback(async () => {
     if (microphone.current) return;
     if (!isWorkstation()) {
-      setInput(current => ({ ...current, status: "error", message: "请通过工作站本机地址打开页面后使用麦克风。" }));
+      setInput(current => ({ ...current, status: "error", message: "副屏麦克风需要本机入口或 HTTPS，当前可打字和收听播报。" }));
       return;
     }
     const capture = new AbortController();
@@ -76,41 +79,32 @@ export function useLocalSpeech(
       release();
       setInput(current => ({ ...current, status: "error", message, partial: "" }));
     };
-    let client: WebSocket;
-    let audioReady = false;
+    let client: Worker;
     try {
-      const rate = await startBrowserMicrophone(capture.signal, frame => {
-        if (!audioReady || client.readyState !== WebSocket.OPEN || suspendMode.current === "full") return;
-        if (client.bufferedAmount > 256 * 1024) {
-          fail("本机语音连接过慢，请重新开启监听。");
-          return;
-        }
-        client.send(frame);
-      }, fail);
+      const { rate, port } = await startBrowserMicrophone(capture.signal, fail);
       if (capture.signal.aborted) return;
       const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-      client = new WebSocket(`${protocol}//${window.location.host}/ws/v1/speech?source=browser&rate=${rate}`);
-      socket.current = client;
+      const url = `${protocol}//${window.location.host}/ws/v1/speech?source=browser&rate=${rate}`;
+      client = new Worker(new URL("./speechTransport.worker.ts", import.meta.url), { type: "module" });
+      transport.current = client;
+      client.onerror = () => fail("浏览器音频传输已中断，请重新开启监听。");
+      client.postMessage({ url, port }, [port]);
     } catch (error) {
       fail(error instanceof Error ? error.message : "无法启动浏览器麦克风，请重试。");
       return;
     }
 
     const seenFinals = new Set<string>();
-    let stopReason: string | undefined;
-    client.onmessage = ({ data }) => {
-      if (socket.current !== client) return;
-      const event: SpeechEvent = JSON.parse(data);
-      if (event.type === "state") {
+    client.onmessage = ({ data: event }: MessageEvent<SpeechEvent | { type: "connected" }>) => {
+      if (transport.current !== client) return;
+      if (event.type === "connected") {
+        connected.current = true;
+      } else if (event.type === "state") {
         if (event.state === "stopped") {
-          audioReady = false;
-          stopReason = event.reason;
-          suspended.current = true;
-          suspendMode.current = "full";
-          pauseAck.current?.finish(true);
+          release();
+          setInput(current => ({ ...initial, wakeWord: current.wakeWord, reason: event.reason }));
           return;
         }
-        audioReady = true;
         suspended.current = event.state === "suspended";
         if (suspended.current) {
           suspendMode.current = event.reason === "barge_in" ? "barge_in" : "full";
@@ -128,6 +122,7 @@ export function useLocalSpeech(
           message: event.reason === "started" ? "" : current.message,
         }));
       } else if (event.type === "wake") {
+        window.clearTimeout(warningTimer.current);
         const wakeReply = event.reply || initial.wakeReply;
         suspended.current = false;
         suspendMode.current = "none";
@@ -158,21 +153,18 @@ export function useLocalSpeech(
           fail(event.message);
           return;
         }
+        window.clearTimeout(warningTimer.current);
+        if (event.code === "audio_overflow") {
+          warningTimer.current = window.setTimeout(() => {
+            setInput(current => current.message === event.message ? { ...current, message: "" } : current);
+          }, 4000);
+        }
         setInput(current => ({
           ...current,
           message: event.message,
           partial: "",
         }));
       }
-    };
-    client.onclose = () => {
-      if (socket.current !== client) return;
-      if (stopReason !== undefined) {
-        release();
-        setInput(current => ({ ...initial, wakeWord: current.wakeWord, reason: stopReason ?? "" }));
-        return;
-      }
-      fail("本地语音连接已断开，请重新开启监听。");
     };
   }, [release]);
 
@@ -195,9 +187,9 @@ export function useLocalSpeech(
   }, [autoStart, start]);
 
   const suspend = useCallback((options?: { allowBargeIn?: boolean }) => {
-    const client = socket.current;
+    const client = transport.current;
     if (!client) return Promise.resolve(true);
-    if (client.readyState !== WebSocket.OPEN) return Promise.resolve(false);
+    if (!connected.current) return Promise.resolve(false);
     const targetMode: "full" | "barge_in" = options?.allowBargeIn ? "barge_in" : "full";
     if (suspended.current && suspendMode.current === targetMode) return Promise.resolve(true);
     if (pauseAck.current) {
@@ -214,7 +206,7 @@ export function useLocalSpeech(
         resolve(ok);
       },
     };
-    client.send(targetMode === "barge_in" ? "monitor_wake" : "suspend");
+    client.postMessage(targetMode === "barge_in" ? "monitor_wake" : "suspend");
     return promise;
   }, []);
 
@@ -222,16 +214,16 @@ export function useLocalSpeech(
     pauseAck.current?.finish(false);
     suspended.current = false;
     suspendMode.current = "none";
-    const client = socket.current;
-    if (client?.readyState === WebSocket.OPEN) client.send("resume");
+    const client = transport.current;
+    if (connected.current) client?.postMessage("resume");
   }, []);
 
   const resumeListening = useCallback(() => {
     pauseAck.current?.finish(false);
     suspended.current = false;
     suspendMode.current = "none";
-    const client = socket.current;
-    if (client?.readyState === WebSocket.OPEN) client.send("resume_listening");
+    const client = transport.current;
+    if (connected.current) client?.postMessage("resume_listening");
   }, []);
 
   return { input, start, stop, suspend, resume, resumeListening };

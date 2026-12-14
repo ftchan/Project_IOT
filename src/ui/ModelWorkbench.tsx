@@ -1,4 +1,8 @@
-import { Box, Copy, Eye, EyeOff, Focus, Lock, Magnet, Move, Play, Plus, RotateCcw, Scale, Trash2, Unlock } from "lucide-react";
+import {
+  Box, Camera, CircuitBoard, Container, Copy, Eye, EyeOff, Focus, Frame,
+  Grip, Hand, Lamp, Lock, Magnet, Move, Play, Plus, RotateCcw, Scale,
+  Syringe, Table2, RobotArm, Trash2, Unlock, type LucideIcon,
+} from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
 import { Euler, MathUtils, Quaternion, Vector3 } from "three";
 import { Input } from "@/components/ui/input";
@@ -223,6 +227,16 @@ const tools = [
   { mode: "scale", label: "缩放", Icon: Scale },
 ] as const;
 
+const assetIcons: Record<AssetKind, LucideIcon> = {
+  table: Table2, robot: RobotArm, camera: Camera, glue: Syringe, uv: Lamp,
+  belt: Grip, gantry: Frame, pcb: CircuitBoard, tray: Container, gripper: Hand,
+};
+
+function AssetIcon({ kind }: { kind?: AssetKind }) {
+  const Icon = kind ? assetIcons[kind] : Box;
+  return <Icon size={15} aria-hidden />;
+}
+
 const libraryGroups: { label: string; kinds: readonly AssetKind[] }[] = [
   { label: "工位与输送", kinds: ["table", "belt", "uv", "gantry", "tray"] },
   { label: "工艺设备", kinds: ["robot", "camera", "glue"] },
@@ -248,7 +262,9 @@ export function ModelWorkbench({ props }: { props: SceneEditorProps }) {
         <div className={"object-row" + (active ? " object-active" : "")} style={{ paddingInlineStart: Math.min(depth, 4) * 6 + 6 }}>
           <input className="object-check" type="checkbox" checked={active} aria-label={"选择 " + instance.label}
             onChange={() => props.select(instance.id, true)} />
-          <Button className="object-name" tone="plain" onClick={event => props.select(instance.id, event.shiftKey || event.ctrlKey || event.metaKey)}>
+          <Button className="object-name" tone="plain"
+            icon={<AssetIcon kind={choices.find(asset => asset.id === instance.assetId)?.kind} />}
+            onClick={event => props.select(instance.id, event.shiftKey || event.ctrlKey || event.metaKey)}>
             {instance.label}
           </Button>
           <Button className="object-eye" tone="plain" title={(instance.visible ? "隐藏 " : "显示 ") + instance.label}
@@ -299,7 +315,7 @@ export function ModelWorkbench({ props }: { props: SceneEditorProps }) {
             <h3>{label}</h3>
             <div className="asset-list">{choices.filter(asset => kinds.includes(asset.kind)).map(asset =>
               <Button tone="plain" draggable key={asset.id} title={"添加 " + asset.label}
-                icon={<Box size={15} aria-hidden="true" />}
+                icon={<AssetIcon kind={asset.kind} />}
                 onDragStart={event => { event.dataTransfer.effectAllowed = "copy"; event.dataTransfer.setData("application/x-workcell-asset", asset.id); }}
                 onClick={() => props.add(asset.id)}>{asset.label}<Plus className="asset-add-icon" size={14} aria-hidden="true" /></Button>)}</div>
           </section>)}

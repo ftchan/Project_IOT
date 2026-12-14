@@ -4,3 +4,6 @@ watchfiles>=1,<2
 websockets>=15,<18
 opencv-python-headless>=4.10,<5
 pypinyin==0.55.0
+Pillow>=11.3,<14
+cv2-enumerate-cameras>=1.4,<2; sys_platform == "win32"
+pypdf>=6.21.4,<7

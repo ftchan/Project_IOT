@@ -11,12 +11,12 @@ import numpy as np
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
-from .local_access import require_local
+from .assistant_link import require_assistant
 from .speech_audio import condition_wav, pcm_wav
 from .speech_models import KOKORO_FILES, KOKORO_FULL, KOKORO_WEIGHTS, model_directory
 from .speech_reply_config import read_playback_settings
 
-router = APIRouter(prefix="/api/v1/speech", dependencies=[Depends(require_local)])
+router = APIRouter(prefix="/api/v1/speech", dependencies=[Depends(require_assistant)])
 generation = Lock()
 SYNTHESIS_REVISION = 3
 ARTICULATION_SPEED = 1.25

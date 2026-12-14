@@ -7,7 +7,8 @@ import { useUsbCamera } from "./useUsbCamera";
 
 const CameraContext = createContext<(ReturnType<typeof useUsbCamera> & {
   captureForInspection(): Promise<Blob>;
-  captureForReview(id: string): Promise<Blob>;
+  captureForReview(id: string, robotManual?: boolean): Promise<Blob>;
+  announceDiagnostics(text: string): void;
   openTriggerReview(): void;
 }) | null>(null);
 
@@ -138,7 +139,9 @@ export function CameraSystem({ enabled, triggerId, simulationCaptureId, onAnnoun
   }
 
   return <CameraContext.Provider value={{ ...camera, captureForInspection: () => captureFrame(),
-    captureForReview: id => captureFrame(id, true), openTriggerReview: () => setAttempt(value => value + 1) }}>
+    announceDiagnostics: text => onAnnouncement({ id: crypto.randomUUID(), text, observedAtMs: Date.now(), kind: "diagnostic" }),
+    captureForReview: (id, robotManual) => robotManual ? camera.snapshot() : captureFrame(id, true),
+    openTriggerReview: () => setAttempt(value => value + 1) }}>
     <video ref={camera.video} muted playsInline hidden aria-hidden="true" />
     {children}
     {notice && <div className="app-notice"><Notice>{notice}</Notice></div>}

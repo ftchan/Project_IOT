@@ -54,12 +54,18 @@ const floorMaterial = (isDark: boolean) => new ShaderMaterial({
       float elevation = topoHeight(p);
       float cMinor = elevation * 9.0;
       float cMajor = elevation * 3.0;
-      float dMinor = abs(fract(cMinor - 0.5) - 0.5) / max(fwidth(cMinor), 0.001);
-      float dMajor = abs(fract(cMajor - 0.5) - 0.5) / max(fwidth(cMajor), 0.001);
-      float minorContour = 1.0 - smoothstep(0.45, 1.42, dMinor);
-      float majorContour = 1.0 - smoothstep(0.42, 1.38, dMajor);
-      float contourHalo = 1.0 - smoothstep(0.3, 6.2, dMajor);
-      float minorHalo = 1.0 - smoothstep(0.4, 3.4, dMinor);
+      // Fade lines as their projected spacing approaches the pixel size.
+      // At grazing camera angles this keeps adjacent ridges from merging.
+      float minorWidth = max(fwidth(cMinor), 0.001);
+      float majorWidth = max(fwidth(cMajor), 0.001);
+      float dMinor = abs(fract(cMinor - 0.5) - 0.5) / minorWidth;
+      float dMajor = abs(fract(cMajor - 0.5) - 0.5) / majorWidth;
+      float minorFade = 1.0 - smoothstep(0.10, 0.42, minorWidth);
+      float majorFade = 1.0 - smoothstep(0.10, 0.42, majorWidth);
+      float minorContour = (1.0 - smoothstep(0.35, 1.20, dMinor)) * minorFade;
+      float majorContour = (1.0 - smoothstep(0.42, 1.38, dMajor)) * majorFade;
+      float contourHalo = (1.0 - smoothstep(0.3, 6.2, dMajor)) * majorFade;
+      float minorHalo = (1.0 - smoothstep(0.4, 3.4, dMinor)) * minorFade;
 
       // Flowing wave pulses along topographic contours.
       float cos2 = (p.x * p.x - p.y * p.y) / max(r2, 0.16);
@@ -75,30 +81,17 @@ const floorMaterial = (isDark: boolean) => new ShaderMaterial({
       scanRing = scanRing * scanRing;
       float flowPulse = clamp(0.74 * radialWave + 0.68 * streamWave + 0.50 * counterWave, 0.0, 1.0);
 
-      // Endfield palette:
-      // Light theme: crisp obsidian ink lines (#161616) + graphite minor lines + restrained acid-yellow (#FFFA00) ridge wash.
-      // Dark theme: technical graphite lines igniting into crisp acid-yellow (#FFFA00) along active flow crests.
-      vec3 lightMinor = vec3(0.34, 0.34, 0.32);
-      vec3 lightMajor = vec3(0.086, 0.086, 0.082);
-      vec3 lightAcid = vec3(0.96, 0.94, 0.02);
+      // Invert contour contrast on the dark stage. Colours are linear here.
+      vec3 minorInk = mix(vec3(0.25, 0.32, 0.57), vec3(0.08, 0.11, 0.22), uDark);
+      vec3 majorInk = mix(vec3(0.13, 0.17, 0.46), vec3(0.15, 0.19, 0.44), uDark);
+      vec3 crest = mix(vec3(0.10, 0.08, 0.81), vec3(0.36, 0.32, 1.0), uDark);
+      vec3 lineColor = mix(mix(minorInk, majorInk, majorContour), crest, flowPulse);
+      vec3 haloColor = vec3(0.36, 0.40, 0.96);
+      vec3 washColor = mix(vec3(0.46, 0.57, 1.0), vec3(0.06, 0.08, 0.26), uDark);
 
-      vec3 darkMinor = vec3(0.30, 0.30, 0.29);
-      vec3 darkMajor = vec3(0.52, 0.52, 0.49);
-      vec3 darkAcid = vec3(1.0, 0.98, 0.0);
-
-      vec3 baseLineLight = mix(lightMinor, lightMajor, majorContour);
-      vec3 baseLineDark = mix(darkMinor, darkMajor, majorContour);
-
-      vec3 pulseLineLight = mix(baseLineLight, lightMajor, clamp(flowPulse * 1.15, 0.0, 1.0));
-      vec3 pulseLineDark = mix(baseLineDark, darkAcid, clamp(flowPulse * 1.25, 0.0, 1.0));
-
-      vec3 lineColor = mix(pulseLineLight, pulseLineDark, uDark);
-      vec3 haloColor = mix(lightAcid, darkAcid, uDark);
-      vec3 washColor = mix(vec3(0.98, 0.96, 0.14), vec3(0.95, 0.92, 0.02), uDark);
-
-      float baseLineAlpha = mix(0.155, 0.19, uDark) * minorContour + mix(0.34, 0.38, uDark) * majorContour;
-      float flowLineAlpha = (mix(0.20, 0.32, uDark) * minorContour + mix(0.42, 0.68, uDark) * majorContour) * flowPulse;
-      float haloAlpha = (0.045 * minorHalo + mix(0.24, 0.22, uDark) * contourHalo) * (0.14 + 0.95 * flowPulse);
+      float baseLineAlpha = 0.21 * minorContour + 0.25 * majorContour;
+      float flowLineAlpha = (0.12 * minorContour + 0.23 * majorContour) * flowPulse;
+      float haloAlpha = (0.035 * minorHalo + 0.15 * contourHalo) * (0.14 + 0.95 * flowPulse);
 
       float keyPool = 1.0 - smoothstep(0.0, 4.4, length((p - vec2(-0.55, 0.35)) * vec2(0.76, 1.0)));
       float sweepBand = smoothstep(0.65, 3.4, dist) * (1.0 - smoothstep(3.4, 8.2, dist));
@@ -125,7 +118,7 @@ const contactMaterial = (isDark: boolean) => new ShaderMaterial({
   uniforms: {
     uHalfSize: { value: new Vector2() },
     uPadding: { value: contactPadding },
-    uColor: { value: new Color(isDark ? "#000000" : "#161616") },
+    uColor: { value: new Color(isDark ? "#1d243d" : "#293451") },
   },
   vertexShader: `
     varying vec2 vUv;
@@ -168,8 +161,8 @@ export class MonitorEffects {
     this.stageHalo = new Mesh(new PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new ShaderMaterial({
       transparent: true, depthWrite: false,
       uniforms: {
-        uFillColor: { value: new Color("#fffa00") },
-        uCornerColor: { value: new Color(isDark ? "#fff85a" : "#aa8206") },
+        uFillColor: { value: new Color("#756aff") },
+        uCornerColor: { value: new Color(isDark ? "#7368f2" : "#5045ee") },
         uOpacity: { value: haloOpacity },
       },
       vertexShader: `
@@ -211,13 +204,13 @@ export class MonitorEffects {
 
   setTheme(isDark: boolean) {
     this.floor.material.uniforms.uDark.value = isDark ? 1.0 : 0.0;
-    this.contactShadow.material.uniforms.uColor.value.set(isDark ? "#000000" : "#161616");
-    this.stageHalo.material.uniforms.uCornerColor.value.set(isDark ? "#fff85a" : "#aa8206");
+    this.contactShadow.material.uniforms.uColor.value.set(isDark ? "#1d243d" : "#293451");
+    this.stageHalo.material.uniforms.uCornerColor.value.set(isDark ? "#7368f2" : "#5045ee");
   }
 
-  setLayout(table: Object3D | null, hasDevices: boolean) {
+  setLayout(table: Object3D | null, showFloor: boolean) {
     const origin = table?.getWorldPosition(new Vector3()) ?? new Vector3();
-    this.floor.visible = hasDevices;
+    this.floor.visible = showFloor;
     this.positionFloor(origin);
     this.contactShadow.visible = false;
     if (table) this.positionTableEffects(table);

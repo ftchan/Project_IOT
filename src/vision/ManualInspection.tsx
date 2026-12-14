@@ -1,12 +1,13 @@
 import { Check, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button, Notice } from "../ui/common";
-import type { ManualVerdict } from "./api";
+import { visionApi, type ManualPrecheck, type ManualVerdict } from "./api";
 import "./manual-inspection.css";
 
 export function ManualInspection({ cycleId, imageUrl, presetImages, acquisitionError, cameraProblem, cameraReady, detectCamera,
-  retryCapture, onDecide, onCancel }: {
+  retryCapture, onDecide, onCancel, precheckId }: {
+  precheckId?: string;
   cycleId?: string;
   imageUrl?: string;
   presetImages?: Partial<Record<ManualVerdict, string>>;
@@ -24,14 +25,30 @@ export function ManualInspection({ cycleId, imageUrl, presetImages, acquisitionE
   const [submissionError, setSubmissionError] = useState("");
   const [imageState, setImageState] = useState<"loading" | "ready" | "error">("loading");
   const [imageAttempt, setImageAttempt] = useState(0);
+  const [precheck, setPrecheck] = useState<ManualPrecheck>();
+  const [showMarks, setShowMarks] = useState(false);
+  const pending = useRef<AbortController | null>(null);
   const realPhotoReady = Boolean(imageUrl && imageState === "ready");
   const showPresets = !realPhotoReady && Boolean(presetImages?.ok || presetImages?.ng);
   const acquiring = cameraReady && !imageUrl && !acquisitionError;
   const hasEvidence = (verdict: ManualVerdict) => Boolean(realPhotoReady || (!acquiring && presetImages?.[verdict]));
 
+  useEffect(() => {
+    if (!precheckId || !imageUrl) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    const { signal } = controller;
+    // The preview stays in this dialog. Only the submitted verdict generates a spoken report.
+    void visionApi.precheckManualInspection(precheckId, AbortSignal.any([signal, AbortSignal.timeout(5000)]))
+      .catch(() => ({ text: "实拍初检暂不可用，请质量人员复核。" }))
+      .then(result => { if (!signal.aborted) setPrecheck(result); });
+    return () => controller.abort();
+  }, [precheckId, imageUrl]);
+
   async function choose(verdict: ManualVerdict) {
     if (submitting.current || !hasEvidence(verdict)) return;
     submitting.current = true;
+    pending.current?.abort();
     setSaving(true);
     setSubmissionError("");
     try {
@@ -67,6 +84,9 @@ export function ManualInspection({ cycleId, imageUrl, presetImages, acquisitionE
       <div className="manual-inspection-photo">
         {imageUrl && <img key={imageAttempt} src={imageUrl + "?attempt=" + imageAttempt} alt="当前工件的现场质检原图"
           onLoad={() => setImageState("ready")} onError={() => setImageState("error")} />}
+        {realPhotoReady && showMarks && precheck?.overlay &&
+          <img className="manual-inspection-marks" src={precheck.overlay} alt="实拍初检胶路标注"
+            onError={() => setShowMarks(false)} />}
         {showPresets ? <div className="manual-inspection-presets">
           {(["ok", "ng"] as const).map(verdict => presetImages?.[verdict] && <figure key={verdict}>
             <img src={presetImages[verdict]} alt={`${verdict.toUpperCase()} 预设照片`} />
@@ -84,7 +104,13 @@ export function ManualInspection({ cycleId, imageUrl, presetImages, acquisitionE
         </div>}
       </div>
       <footer className="manual-inspection-actions">
-        <div aria-live="polite">{submissionError ? <Notice>{submissionError}</Notice> : saving ? "正在提交判定…" : null}</div>
+        <div aria-live="polite">{submissionError ? <Notice>{submissionError}</Notice> : saving ? "正在提交判定…" :
+          precheckId && imageUrl && realPhotoReady ? <div className="manual-inspection-precheck">
+            <span>{precheck ? `实拍初检 · ${precheck.text.replace(/^实拍初检/, "")}` : "正在分析现场照片，可直接人工判定。"}</span>
+            {precheck?.overlay && <Button tone="plain" aria-pressed={showMarks} onClick={() => setShowMarks(value => !value)}>
+              {showMarks ? "查看原图" : "查看标注"}
+            </Button>}
+          </div> : null}</div>
         {onCancel && <Button className="manual-inspection-cancel" tone="plain" disabled={saving} onClick={onCancel}>取消</Button>}
         <Button className="manual-inspection-ng" icon={<X size={19} aria-hidden="true" />}
           disabled={!canDecide("ng")} onClick={() => void choose("ng")}>NG 不合格</Button>

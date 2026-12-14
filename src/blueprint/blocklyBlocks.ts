@@ -66,68 +66,73 @@ const GANTRY_Y_POSES: [string, string][] = [
   ["放料低位", "drop"],
 ];
 
-const INDUSTRIAL_BLOCKS = {
-  event_blocks: { colourPrimary: "#b38f00", colourSecondary: "#8a6e00", colourTertiary: "#5e4b00" },
-  process_blocks: { colourPrimary: "#2b2b29", colourSecondary: "#1c1c1a", colourTertiary: "#10100f" },
-  conveyor_blocks: { colourPrimary: "#3f4f46", colourSecondary: "#2e3b34", colourTertiary: "#202924" },
-  robot_blocks: { colourPrimary: "#4d465c", colourSecondary: "#3a3446", colourTertiary: "#272330" },
-  gantry_blocks: { colourPrimary: "#6b5539", colourSecondary: "#52402b", colourTertiary: "#3b2e1e" },
-  plc_blocks: { colourPrimary: "#4a4d50", colourSecondary: "#383a3d", colourTertiary: "#26282a" },
-  robot_io_blocks: { colourPrimary: "#354b57", colourSecondary: "#273842", colourTertiary: "#1b272e" },
+// Blockly renders SVG fields and flyouts from concrete colour values.
+const LENS_BLOCKS = {
+  event_blocks: { colourPrimary: "#5045ee", colourSecondary: "#463cd3", colourTertiary: "#3930ba" },
+  process_blocks: { colourPrimary: "#596ba6", colourSecondary: "#48598c", colourTertiary: "#3e4e81" },
+  conveyor_blocks: { colourPrimary: "#2868bf", colourSecondary: "#1e58a6", colourTertiary: "#194986" },
+  robot_blocks: { colourPrimary: "#7650bf", colourSecondary: "#613eab", colourTertiary: "#50328f" },
+  gantry_blocks: { colourPrimary: "#a65d1e", colourSecondary: "#904d13", colourTertiary: "#763d0f" },
+  plc_blocks: { colourPrimary: "#0b806d", colourSecondary: "#086755", colourTertiary: "#035449" },
+  robot_io_blocks: { colourPrimary: "#17738f", colourSecondary: "#11627d", colourTertiary: "#0e5067" },
 };
 
-const INDUSTRIAL_CATEGORIES = {
-  event_category: { colour: "#b38f00" },
-  process_category: { colour: "#2b2b29" },
-  conveyor_category: { colour: "#3f4f46" },
-  robot_category: { colour: "#4d465c" },
-  gantry_category: { colour: "#6b5539" },
-  plc_category: { colour: "#4a4d50" },
-  robot_io_category: { colour: "#354b57" },
+const LENS_CATEGORIES = {
+  event_category: { colour: LENS_BLOCKS.event_blocks.colourPrimary },
+  process_category: { colour: LENS_BLOCKS.process_blocks.colourPrimary },
+  conveyor_category: { colour: LENS_BLOCKS.conveyor_blocks.colourPrimary },
+  robot_category: { colour: LENS_BLOCKS.robot_blocks.colourPrimary },
+  gantry_category: { colour: LENS_BLOCKS.gantry_blocks.colourPrimary },
+  plc_category: { colour: LENS_BLOCKS.plc_blocks.colourPrimary },
+  robot_io_category: { colour: LENS_BLOCKS.robot_io_blocks.colourPrimary },
 };
 
 const WORKCELL_BLOCK_FONT = {
-  family: "'Saira', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif",
-  weight: "600",
-  size: 16,
+  family: "Inter, 'PingFang SC', 'HarmonyOS Sans SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif",
+  weight: "500",
+  size: 13,
 };
 
-export const WORKCELL_THEME = Blockly.Theme.defineTheme("workcell-endfield-light", {
-  name: "workcell-endfield-light",
+export const WORKCELL_THEME = Blockly.Theme.defineTheme("workcell-lens-light", {
+  name: "workcell-lens-light",
   base: Blockly.Themes.Zelos,
-  blockStyles: INDUSTRIAL_BLOCKS,
-  categoryStyles: INDUSTRIAL_CATEGORIES,
+  blockStyles: LENS_BLOCKS,
+  categoryStyles: LENS_CATEGORIES,
   componentStyles: {
-    workspaceBackgroundColour: "#f4f4f2",
+    workspaceBackgroundColour: "#f8f9fd",
     toolboxBackgroundColour: "#ffffff",
-    toolboxForegroundColour: "#161616",
-    flyoutBackgroundColour: "#ecece8",
-    flyoutForegroundColour: "#161616",
+    toolboxForegroundColour: "#181922",
+    flyoutBackgroundColour: "#f1f3f8",
+    flyoutForegroundColour: "#181922",
     flyoutOpacity: 0.98,
-    scrollbarColour: "#a3a39e",
+    scrollbarColour: "#a9b1c8",
     scrollbarOpacity: 0.7,
-    insertionMarkerColour: "#161616",
+    insertionMarkerColour: "#5045ee",
+    selectedGlowColour: "#5045ee",
+    selectedGlowOpacity: 0.6,
     insertionMarkerOpacity: 0.35,
   },
   fontStyle: WORKCELL_BLOCK_FONT,
   startHats: true,
 });
 
-export const WORKCELL_DARK_THEME = Blockly.Theme.defineTheme("workcell-endfield-dark", {
-  name: "workcell-endfield-dark",
+export const WORKCELL_DARK_THEME = Blockly.Theme.defineTheme("workcell-lens-dark", {
+  name: "workcell-lens-dark",
   base: Blockly.Themes.Zelos,
-  blockStyles: INDUSTRIAL_BLOCKS,
-  categoryStyles: INDUSTRIAL_CATEGORIES,
+  blockStyles: LENS_BLOCKS,
+  categoryStyles: LENS_CATEGORIES,
   componentStyles: {
-    workspaceBackgroundColour: "#191919",
-    toolboxBackgroundColour: "#222222",
-    toolboxForegroundColour: "#ededed",
-    flyoutBackgroundColour: "#2a2a28",
-    flyoutForegroundColour: "#ededed",
+    workspaceBackgroundColour: "#181b28",
+    toolboxBackgroundColour: "#1e2131",
+    toolboxForegroundColour: "#f0f1fa",
+    flyoutBackgroundColour: "#2a2e42",
+    flyoutForegroundColour: "#f0f1fa",
     flyoutOpacity: 0.98,
-    scrollbarColour: "#555550",
+    scrollbarColour: "#515970",
     scrollbarOpacity: 0.7,
-    insertionMarkerColour: "#fffa00",
+    insertionMarkerColour: "#b3abff",
+    selectedGlowColour: "#b3abff",
+    selectedGlowOpacity: 0.7,
     insertionMarkerOpacity: 0.55,
   },
   fontStyle: WORKCELL_BLOCK_FONT,

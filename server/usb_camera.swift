@@ -3,6 +3,7 @@ import CoreImage
 import Darwin
 import Foundation
 import IOKit.audio
+import ImageIO
 
 struct Mode {
     let format: AVCaptureDevice.Format
@@ -100,7 +101,18 @@ final class JPEGOutput: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pixels = sampleBuffer.imageBuffer else { return }
         let options = [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.88]
-        guard let jpeg = context.jpegRepresentation(of: CIImage(cvPixelBuffer: pixels), colorSpace: colorSpace, options: options) else { return }
+        var image = CIImage(cvPixelBuffer: pixels)
+        // Keep only acquisition values actually supplied with this frame.
+        if let exif = CMGetAttachment(sampleBuffer, key: kCGImagePropertyExifDictionary,
+                                      attachmentModeOut: nil) as? [String: Any] {
+            let keys = [kCGImagePropertyExifExposureTime, kCGImagePropertyExifISOSpeedRatings,
+                        kCGImagePropertyExifFocalLength] as [String]
+            let acquisition = exif.filter { keys.contains($0.key) }
+            if !acquisition.isEmpty {
+                image = image.settingProperties([kCGImagePropertyExifDictionary as String: acquisition])
+            }
+        }
+        guard let jpeg = context.jpegRepresentation(of: image, colorSpace: colorSpace, options: options) else { return }
         // A big-endian length precedes each JPEG on stdout.
         var length = UInt32(jpeg.count).bigEndian
         do {

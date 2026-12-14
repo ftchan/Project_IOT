@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 import numpy as np
 
 from .local_access import is_local
+from .assistant_link import speech_display
 from .speech import Engines, FRAME_MS, Recognition, SAMPLE_RATE
 from .speech_replies import resolve_rule, rule_match
 
@@ -122,8 +123,10 @@ def recognize_frames(audio, recognition_engines, emit, stop, pause, resume_liste
         if audio.overflow.is_set():
             audio.overflow.clear()
             audio.drain()
-            message = "麦克风音频已恢复，请重新说一遍。" if direct else "麦克风音频中断，已恢复，请重新唤醒。"
-            emit(error_event("audio_overflow", message, True))
+            # A gap in wake-word detection invalidates its history, but no utterance was lost.
+            if direct or recognition.asr_stream is not None:
+                message = "麦克风音频已恢复，请重新说一遍。" if direct else "麦克风音频中断，已恢复，请重新唤醒。"
+                emit(error_event("audio_overflow", message, True))
             if monitoring_wake:
                 recognition.monitor_wake()
             else:
@@ -198,7 +201,9 @@ def run_capture(emit, stop, pause, resume_listening=None, barge_in=None, *, dire
 @router.websocket("/ws/v1/speech")
 async def speech_events(socket: WebSocket):
     global _active_stop
-    if not is_local(socket):
+    local = is_local(socket)
+    display = None if local else speech_display(socket)
+    if not local and display is None:
         await socket.close(code=1008)
         return
     direct = socket.query_params.get("mode") == "direct"
@@ -306,8 +311,14 @@ async def speech_events(socket: WebSocket):
                 barge_in.clear()
                 pause.clear()
 
+    async def watch_display():
+        while speech_display(socket) is display:
+            await asyncio.sleep(0.25)
+
     capture_task = asyncio.create_task(asyncio.to_thread(worker))
     tasks = {asyncio.create_task(send()), asyncio.create_task(receive())}
+    if display is not None:
+        tasks.add(asyncio.create_task(watch_display()))
     try:
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:

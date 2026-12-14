@@ -1,4 +1,4 @@
-import { Camera, Clock3 } from "lucide-react";
+import { Camera, CirclePlay, FileSearch } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Select,
@@ -33,6 +33,7 @@ import { LiveRoutingEvidence, RoutingEvidence } from "./RoutingEvidence";
 
 export type InspectionSelection =
   | { kind: "latest" }
+  | { kind: "announcement"; event: QualityAnnouncement }
   | { kind: "saved"; record: VisionSessionSummary }
   | { kind: "history"; cycleId: string }
   | { kind: "operation"; cycleId?: string; shot?: ShotNumber };
@@ -217,15 +218,15 @@ function ArchivedOperationInspection({ cycleId, onReplay }: {
     <div className="inspection-actions">
       {shot?.sessionId && <VisionRecordDialog
         record={record}
-        trigger={<Button className="camera-action" icon={<Clock3 size={16} />}>查看质检记录</Button>}
+        trigger={<Button className="camera-action" icon={<FileSearch size={16} aria-hidden="true" />}>查看质检记录</Button>}
         onOpenChange={open => setRecord(open && shot.sessionId ? { id: shot.sessionId, sequence: shot.captureSeq } : null)}
       />}
-      <Button icon={<Clock3 size={16} />} onClick={() => onReplay(cycleId)}>查看工件回放</Button>
+      <Button className="inspection-replay" icon={<CirclePlay size={16} aria-hidden="true" />} onClick={() => onReplay(cycleId)}>查看工件回放</Button>
     </div>
   </>;
 }
 
-function SimulatedInspection({ event }: { event: QualityAnnouncement }) {
+function AnnouncedInspection({ event }: { event: QualityAnnouncement }) {
   const [open, setOpen] = useState(false);
   const report = event.text ?? event.reason;
   return <>
@@ -237,7 +238,7 @@ function SimulatedInspection({ event }: { event: QualityAnnouncement }) {
       </>} />
     {event.imageUrl && <div className="inspection-actions">
       <VisionRecordDialog record={open ? { id: event.id } : null} onOpenChange={setOpen}
-        trigger={<Button className="camera-action" icon={<Clock3 size={16} />}>查看质检记录</Button>} />
+        trigger={<Button className="camera-action" icon={<FileSearch size={16} aria-hidden="true" />}>查看质检记录</Button>} />
     </div>}
   </>;
 }
@@ -378,8 +379,9 @@ export function InspectionPanel({
           onSelect(value);
         }} />
       {historicalCycleId && <ArchivedOperationInspection key={historicalCycleId} cycleId={historicalCycleId} onReplay={onReplay} />}
+      {selection.kind === "announcement" && <AnnouncedInspection key={selection.event.id} event={selection.event} />}
       {selection.kind === "latest" && simulation && !manualInSimulation && (
-        simulatedInspection ? <SimulatedInspection key={simulatedInspection.id} event={simulatedInspection} />
+        simulatedInspection ? <AnnouncedInspection key={simulatedInspection.id} event={simulatedInspection} />
           : <p className="inspection-connection" role="status">等待质检结果</p>
       )}
       {showLiveLatest && latestError && (
@@ -464,7 +466,7 @@ export function InspectionPanel({
               trigger={
                 <Button
                   className="camera-action inspection-record-trigger"
-                  icon={<Clock3 size={16} />}
+                  icon={<FileSearch size={16} aria-hidden="true" />}
                 >
                   查看质检记录
                 </Button>
@@ -502,11 +504,12 @@ export function InspectionPanel({
       />}
       {!showLatestCard && (saved || (operation && operationLabel)) && <div className="inspection-actions">
         <VisionRecordDialog record={openRecord ? { id: openRecord.id, session: openRecord } : null}
-          trigger={saved ? <Button className="camera-action" icon={<Clock3 size={16} />}>查看质检记录</Button> : undefined}
+          trigger={saved ? <Button className="camera-action" icon={<FileSearch size={16} aria-hidden="true" />}>查看质检记录</Button> : undefined}
           onOpenChange={open => setOpenRecord(open ? (saved ?? null) : null)} />
         {operation && operationLabel && (
           <Button
-            icon={<Clock3 size={16} />}
+            className="inspection-replay"
+            icon={<CirclePlay size={16} aria-hidden="true" />}
             onClick={() => onReplay(operationLabel)}
           >
             查看工件回放

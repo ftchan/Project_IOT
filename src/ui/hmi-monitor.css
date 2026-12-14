@@ -14,15 +14,22 @@
   gap: 8px;
 }
 
-.hmi-heading, .hmi-expanded-heading { margin-bottom: 10px; flex-wrap: wrap; }
+.hmi-heading, .hmi-expanded-heading { margin-bottom: 16px; flex-wrap: wrap; gap: 12px; }
+.hmi-tools { flex-wrap: wrap; }
+.hmi-heading .hmi-tools .button[aria-expanded="true"] {
+  color: var(--ef-trace);
+  background: var(--ef-mark);
+}
 .hmi-statusbar { justify-content: flex-start; gap: 5px; flex-wrap: wrap; }
 
 .hmi-source, .hmi-chip {
-  padding: 3px 8px;
-  border: 1px solid var(--ef-rule);
-  border-radius: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--ef-chip);
+  color: var(--ef-ink-2);
+  font-weight: 550;
   white-space: nowrap;
-  font-size: .72rem;
+  font-size: var(--ef-size-caption);
 }
 
 .hmi-source { display: inline-flex; align-items: center; gap: 6px; font-weight: 650; }
@@ -33,9 +40,9 @@
   border-radius: 50%;
   background: currentColor;
 }
-.hmi-source[data-state="online"] { background: var(--ef-signal); color: var(--ef-on-signal); }
-.hmi-source[data-state="offline"] { border-style: dashed; }
-.hmi-chip { opacity: .82; }
+.hmi-source[data-state="online"] { background: var(--success-bg); color: var(--success); }
+.hmi-source[data-state="simulation"] { background: var(--ef-mark); color: var(--ef-trace); }
+.hmi-source[data-state="offline"] { background: var(--warning-bg); color: var(--warning); }
 
 .hmi-native-viewport {
   position: relative;
@@ -129,40 +136,64 @@ img.hmi-native-control { max-width: none; }
 
 .hmi-expanded-heading { justify-content: flex-start; padding-right: 36px; }
 
-.hmi-points { margin-top: 10px; }
-
-.hmi-monitor code, .hmi-value {
-  font-family: var(--ef-font-mono);
+.hmi-points {
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid var(--ef-rule);
+}
+.hmi-filter { margin-bottom: 8px; gap: 14px; }
+.hmi-filter input { flex: 1; min-width: 0; }
+.hmi-filter span, .hmi-signals code {
+  white-space: nowrap;
+  color: var(--ef-ink-2);
   font-variant-numeric: tabular-nums;
-  font-size: .72rem;
+  font-size: var(--ef-size-secondary);
 }
-
-.hmi-bit {
-  display: inline-flex;
+.hmi-signals {
+  margin: 0;
+  font-size: var(--ef-size-body);
+}
+.hmi-signals > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 4px;
-  font-weight: 650;
+  gap: 10px;
+  border-bottom: 1px solid var(--ef-rule);
+  padding: 10px 0;
 }
-
-.hmi-bit::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-  opacity: .45;
+.hmi-signals dt {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  min-width: 0;
 }
-
-.hmi-bit[data-state="on"]::before { background: var(--ef-signal); opacity: 1; outline: 1px solid var(--ef-rule); }
-.hmi-bit[data-state="unknown"]::before { background: transparent; outline: 1px solid currentColor; }
-
-.hmi-signals { margin: 0; }
-.hmi-signals > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; border-bottom: 1px solid var(--ef-rule); padding: 6px 0; }
-.hmi-signals dt { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; min-width: 0; font-size: .8rem; }
 .hmi-signals dd { margin: 0; }
-.hmi-signals code { opacity: .72; }
+.hmi-value { font-variant-numeric: tabular-nums; font-weight: 600; }
+.hmi-bit {
+  display: inline-grid;
+  place-items: center;
+  min-width: 48px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: var(--ef-chip);
+  color: var(--ef-ink-2);
+  font-size: var(--ef-size-caption);
+  line-height: 1.25;
+}
+.hmi-bit[data-state="on"] { background: var(--success-bg); color: var(--success); }
+.hmi-bit[data-state="unknown"] { background: transparent; }
 
-.hmi-write-bar { margin-top: 10px; flex-wrap: wrap; }
-.hmi-write-bar p, .hmi-write-result { font-size: .8rem; margin: 0; }
-.hmi-write-result { margin-top: 6px; }
-.hmi-filter span { white-space: nowrap; font-variant-numeric: tabular-nums; font-size: .75rem; }
+.hmi-write-bar {
+  margin-top: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--ef-paper);
+}
+.hmi-write-bar p, .hmi-write-result {
+  font-size: var(--ef-size-secondary);
+  margin: 0;
+  line-height: 1.6;
+}
+.hmi-write-result { margin-top: 8px; color: var(--success); }

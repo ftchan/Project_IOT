@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { Input } from "@/components/ui/input";
 import { Button, Notice, Panel, ResultBadge } from "../ui/common";
+import { LabPage } from "../ui/LabPage";
+import { labRequest } from "./labRequest";
 import { visionApi, type PhotoComparison, type SegmentationParameter, type VisionSessionSummary } from "./api";
 import { LensCorrectionOption, useLensCorrection } from "./LensCorrection";
 import "./vision.css";
@@ -22,6 +24,22 @@ function correspondence(bits: string, pixels: Uint8ClampedArray) {
 }
 
 function Results({ result }: { result: PhotoComparison }) {
+  const [saved, setSaved] = useState<number>();
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState("");
+  async function saveTrial() {
+    const original = result.recipe;
+    const keys = ["minSaturation", "minRedDifference", "minCoveragePct", "maxGapPx", "minWidthPx",
+      "maxWidthPx", "maxWidthSpreadPx", "maxOutsidePixels", "imageQuality"];
+    const settings = Object.fromEntries(Object.entries(original).filter(([k]) => keys.includes(k)));
+    settings[result.parameter] = result.trials[1].value;
+    setSaving(true); setProblem("");
+    try {
+      const record = await labRequest<{version:number}>("lab/profiles","POST",{
+        board:"targets" in original ? "capacitors" : "u6", name:(original.name.slice(0,52)+" · "+names[result.parameter]+" "+result.trials[1].value), settings });
+      setSaved(record.version);
+    } catch(e) { setProblem((e as Error).message); } finally { setSaving(false); }
+  }
   const canvas = useRef<HTMLCanvasElement>(null);
   const last = useRef<[number, number] | null>(null);
   const [brush, setBrush] = useState(8);
@@ -92,7 +110,12 @@ function Results({ result }: { result: PhotoComparison }) {
           </dl>
         </figure>)}
       </div>
-      <Button onClick={exportReport}>导出本次对照</Button>
+      <div className="comparison-controls">
+        <Button onClick={exportReport}>导出本次对照</Button>
+        {saved ? <a href={"#developer?tool=profiles&version="+saved}>查看实验配方 V{saved}</a>
+          : <Button tone="accent" disabled={saving} onClick={() => void saveTrial()}>保存调整后的实验配方</Button>}
+      </div>
+      {problem && <Notice>{problem}</Notice>}
     </Panel>
     <Panel className="comparison-panel">
       <h2>人工标注</h2>
@@ -144,8 +167,7 @@ export default function VisionComparison() {
       setError(err instanceof Error ? err.message : "检测失败");
     } finally { setBusy(false); }
   }
-  return <section className="vision-workbench" aria-label="同图调参">
-    <header className="vision-title"><div><h1>同图调参</h1><p>在同一张涂胶后原图上比较一个分割参数。实验结果独立于现场配方和工件判定。</p></div></header>
+  return <LabPage tool="comparison">
     <Panel className="comparison-panel"><form className="comparison-controls" onSubmit={e => { e.preventDefault(); void compare(); }}>
       <fieldset disabled={busy} className="comparison-controls">
         <label>原图来源<select value={source} onChange={e => { setSource(e.target.value); setResult(undefined); setError(""); }}>
@@ -161,6 +183,6 @@ export default function VisionComparison() {
       </fieldset>
     </form></Panel>
     {error && <Notice>{error}</Notice>}
-    {result && <Results key={result.imageSha256 + result.crop.join("/")} result={result} />}
-  </section>;
+    {result && <Results key={result.imageSha256 + result.crop.join("/") + result.parameter + result.trials[1].value} result={result} />}
+  </LabPage>;
 }

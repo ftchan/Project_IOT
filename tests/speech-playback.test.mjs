@@ -215,7 +215,123 @@ test("parallel playback instances serialize announcements, skip duplicates, and 
   }
 });
 
-test("assistant width can be dragged past half the viewport and saved at the new limit", async t => {
+test("the digital human uses the inspection heard at wake, sends commands to the workspace and shows real turns", async t => {
+  const vite = await createServer({
+    configFile: false, appType: "custom", optimizeDeps: { noDiscovery: true, include: [] },
+    resolve: { alias: { "@": fileURLToPath(new URL("../src", import.meta.url)) } },
+    server: { middlewareMode: true, ws: false, hmr: false, watch: null },
+    plugins: [{
+      name: "digital-human-fixture",
+      load(id) {
+        if (id.endsWith("/useLocalSpeech.ts")) return `
+          import {useState} from "react";
+          const stop = () => {};
+          export function useLocalSpeech(receive, options) {
+            const [status, setStatus] = useState("idle");
+            window.speech = {
+              wake() { setStatus("listening"); options.onWake("你好小智", "我在"); },
+              say(text, commandId) { setStatus("idle"); receive({ text, commandId }); },
+              autoStart: options.autoStart,
+            };
+            return { input: { status, partial: "" }, suspend: async () => true, resume: stop, stop };
+          }
+        `;
+      },
+    }],
+  });
+  t.after(() => vite.close());
+  const dom = new JSDOM("<div></div>", { url: "http://localhost/#xiaozhi", pretendToBeVisual: true });
+  dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  dom.window.speechSynthesis = {
+    getVoices: () => [{ lang: "zh-CN", localService: true }],
+    speak(utterance) { utterance.onstart(); queueMicrotask(() => utterance.onend()); },
+    cancel() {},
+  };
+  const questions = [];
+  const writes = [];
+  let readTurns = () => [];
+  const restore = installPlaybackDom(dom, async (url, options) => {
+    if (url.endsWith("/playback")) return Response.json({ engine: "system", speed: 1, autoPlay: false });
+    if (url.endsWith("/voices")) return Response.json({ voices: [] });
+    if (url.endsWith("/history/conversations")) return Response.json([{ id: "original", title: "工作台对话", updatedAt: 1 }]);
+    if (url.includes("/history?conversationId=original")) return Response.json(await readTurns());
+    if (url.includes("/operations/ask?")) {
+      const body = JSON.parse(options.body);
+      questions.push(body);
+      return Response.json({ local: true, answer: { text: "断点长度超过上限。" }, inspectionId: body.contextInspectionId });
+    }
+    if (options?.method === "PUT") writes.push(JSON.parse(options.body));
+    return Response.json([]);
+  });
+  const calls = [];
+  const busy = [];
+  const gestures = [];
+  const link = { connected: true, setBusy: value => busy.push(value),
+    request: async request => { calls.push(request); return "已打开视觉质检"; } };
+  const root = createRoot(document.querySelector("div"));
+  try {
+    const { MonitorAssistant } = await vite.ssrLoadModule("/src/ui/MonitorAssistant.tsx");
+    const render = (inspectionId, context = {}) => act(async () => root.render(createElement(MonitorAssistant, {
+      active: true, visible: false, onAvatar: gesture => gestures.push(gesture),
+      companion: { ...link, context: { inspectionId, conversationId: "original", cycleId: "A", ...context } },
+    })));
+    await render("VIS-1");
+    assert.ok(window.speech.autoStart);
+    assert.ok(document.querySelector(".digital-chat input"));
+    await act(async () => window.speech.wake());
+    assert.equal(busy.at(-1), true);
+    await render("VIS-2");
+    await act(async () => window.speech.say("刚才为什么不合格？"));
+    assert.equal(questions[0].contextInspectionId, "VIS-1");
+    assert.equal(questions[0].contextCycleId, "A");
+    assert.deepEqual(calls[0], { type: "evidence", shot: 2, inspectionId: "VIS-1" });
+    assert.match(document.querySelector(".assistant-log").textContent, /断点长度超过上限/);
+    assert.equal(writes.at(-1).conversationId, "original");
+    assert.equal(busy.at(-1), false);
+    await act(async () => window.speech.say("打开视觉质检", "show_inspection"));
+    assert.deepEqual(calls[1], { type: "command", commandId: "show_inspection" });
+    assert.match(document.querySelector(".assistant-log").textContent, /已打开视觉质检/);
+    await act(async () => window.speech.say("向评委介绍一下这个项目"));
+    assert.equal(gestures.at(-1), "wave");
+    assert.match(document.querySelector(".assistant-log").textContent, /慧眼涂芯数字孪生工作站/);
+    assert.equal(questions.length, 1);
+    assert.equal(busy.at(-1), false);
+
+    // A second save can arrive while the previous history response is still in flight.
+    const inspection = (id, sentAt) => ({
+      id: `turn-${id}`, sentAt, conversationId: "original", text: `板号 ${id}`, source: "inspection",
+      inspectionRef: { id, source: "live" }, reply: { title: "拍照质检", text: `${id} 不合格。` },
+    });
+    const earlier = inspection("VIS-0", 1);
+    const later = inspection("VIS-2", 2);
+    let finishRead;
+    readTurns = () => new Promise(resolve => { finishRead = resolve; });
+    await render("VIS-2", { savedInspectionTurnId: earlier.id });
+    readTurns = () => [earlier, later];
+    await render("VIS-2", { savedInspectionTurnId: later.id });
+    await act(async () => finishRead([earlier]));
+    const messages = document.querySelector(".assistant-log");
+    assert.match(messages.textContent, /VIS-2 不合格/);
+    const previous = [...messages.querySelectorAll(".assistant-turn")].find(turn => turn.textContent.includes("VIS-0"));
+    await act(async () => previous.querySelector("button").click());
+    await act(async () => window.speech.say("为什么"));
+    assert.equal(questions.at(-1).contextInspectionId, "VIS-0");
+    assert.deepEqual(calls.at(-1), { type: "evidence", shot: 2, inspectionId: "VIS-0" });
+
+    await render(undefined, { resetId: "cleared", conversationId: "fresh" });
+    assert.equal(messages.querySelectorAll(".assistant-turn").length, 0);
+    await act(async () => window.speech.say("今天的良率怎么样"));
+    assert.equal(questions.at(-1).contextInspectionId, undefined);
+    assert.deepEqual(questions.at(-1).history, []);
+    assert.equal(writes.at(-1).conversationId, "fresh");
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+    restore();
+  }
+});
+
+async function withMonitorAssistant(t, check) {
   const vite = await createServer({
     configFile: false, appType: "custom", optimizeDeps: { noDiscovery: true, include: [] },
     resolve: { alias: { "@": fileURLToPath(new URL("../src", import.meta.url)) } },
@@ -229,11 +345,69 @@ test("assistant width can be dragged past half the viewport and saved at the new
   const root = createRoot(document.getElementById("root"));
   try {
     const { MonitorAssistant } = await vite.ssrLoadModule("/src/ui/MonitorAssistant.tsx");
-    await act(async () => root.render(createElement(MonitorAssistant, {
-      active: true, frame: null, onEvidence() {}, onCommand() {},
+    const render = key => act(async () => root.render(createElement(MonitorAssistant, {
+      key, active: true, frame: null, onEvidence() {}, onCommand() {},
     })));
-    await act(async () => document.querySelector('button[aria-label^="产线助手（"]').click());
-    const handle = document.querySelector('.assistant-resize');
+    await render("initial");
+    await check(render);
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+    restore();
+  }
+}
+
+test("dragging Xiaozhi persists its position without opening chat and Home resets it", async t => {
+  await withMonitorAssistant(t, async render => {
+    const avatar = () => document.querySelector(".scene-assistant");
+    const position = () => [avatar().style.left, avatar().style.top];
+    const trigger = () => avatar().querySelector(".voice-trigger");
+    assert.equal(avatar().querySelectorAll("button").length, 1);
+    assert.equal(trigger().querySelector(".xiaozhi-name").textContent, "小智 AI");
+    assert.match(trigger().getAttribute("aria-label"), /^小智 AI/);
+    const pointer = (type, clientX, clientY) => {
+      trigger().setPointerCapture = () => {};
+      const event = new window.MouseEvent(type, { clientX, clientY, detail: 1, bubbles: true, cancelable: true });
+      Object.defineProperties(event, { pointerId: { value: 1 }, isPrimary: { value: true } });
+      return act(async () => trigger().dispatchEvent(event));
+    };
+    await pointer("pointerdown", 10, 10);
+    await pointer("pointermove", 410, 210);
+    await pointer("pointerup", 410, 210);
+    await pointer("click", 410, 210);
+    assert.equal(document.querySelector(".assistant-drawer"), null);
+    const saved = position();
+    assert.deepEqual(saved, ["400px", "200px"]);
+    await render("revisit");
+    assert.deepEqual(position(), saved);
+
+    await pointer("pointerdown", 410, 210);
+    await pointer("pointermove", -50, -50);
+    assert.deepEqual(position(), ["8px", "8px"]);
+    await pointer("pointercancel", -50, -50);
+    assert.deepEqual(position(), saved);
+    await act(async () => trigger().dispatchEvent(new window.KeyboardEvent("keydown", { key: "Home", bubbles: true })));
+    await render("reset");
+    assert.deepEqual(position(), ["", ""]);
+
+    await pointer("pointerdown", 10, 10);
+    await pointer("pointermove", 12, 11);
+    await pointer("pointerup", 12, 11);
+    await pointer("click", 12, 11);
+    assert.equal(document.querySelector(".assistant-drawer h2").textContent, "小智 AI");
+    assert.equal(document.querySelector(".assistant-header-subtitle span").textContent, "新对话");
+    assert.equal(document.querySelector(".assistant-voice-bubble"), null);
+  });
+});
+
+test("assistant drawer tracks each pointer move without a width transition and saves on release", async t => {
+  await withMonitorAssistant(t, async () => {
+    const style = document.createElement("style");
+    style.textContent = await readFile(new URL("../src/ui/assistant-drawer.css", import.meta.url), "utf8");
+    document.head.appendChild(style);
+    await act(async () => document.querySelector(".scene-assistant .voice-trigger").click());
+    const drawer = document.querySelector(".assistant-drawer");
+    const handle = drawer.querySelector(".assistant-resize");
     assert.equal(handle.getAttribute("aria-valuemax"), "1080");
     assert.equal(handle.getAttribute("aria-valuenow"), "460");
     handle.setPointerCapture = () => {};
@@ -244,18 +418,18 @@ test("assistant width can be dragged past half the viewport and saved at the new
     };
     await drag("pointerdown", 460);
     await drag("pointermove", 850);
+    assert.equal(getComputedStyle(drawer).transitionProperty, "none");
+    assert.equal(drawer.style.getPropertyValue("--assistant-width"), "850px");
     assert.equal(handle.getAttribute("aria-valuenow"), "850");
     await drag("pointermove", 1190);
+    assert.equal(drawer.style.getPropertyValue("--assistant-width"), "1080px");
+    assert.equal(localStorage.getItem("iot.monitor.assistant-width"), null);
     await drag("lostpointercapture", 1190);
     assert.equal(handle.getAttribute("aria-valuenow"), "1080");
     assert.equal(localStorage.getItem("iot.monitor.assistant-width"), "1080");
     await act(async () => handle.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true })));
     assert.equal(handle.getAttribute("aria-valuenow"), "460");
-  } finally {
-    await act(async () => root.unmount());
-    dom.window.close();
-    restore();
-  }
+  });
 });
 
 test("the monitor speaks the current stage and discards backlogged operation speech", async t => {
@@ -339,6 +513,9 @@ test("the monitor speaks the current stage and discards backlogged operation spe
     const speaking = [...next, stage("next-pick", "机器人拾取物料中。", time + 1)];
     await render({ workcell: { ...workcell, robotWorkState: 2 }, operationAnnouncements: speaking });
     assert.equal(spoken.at(-1), "机器人拾取物料中。");
+    const avatar = document.querySelector(".scene-assistant");
+    assert.equal(avatar.dataset.talking, "true");
+    assert.equal(avatar.dataset.gesture, "speak");
 
     const queued = [...speaking, { id: "queued", text: "上一阶段反馈。", observedAtMs: time + 2 }];
     await render({ workcell: { ...workcell, robotWorkState: 2 }, operationAnnouncements: queued });
@@ -353,6 +530,8 @@ test("the monitor speaks the current stage and discards backlogged operation spe
     await act(async () => finishSpeech());
     await render({ operationAnnouncements: [...caughtUp] });
     assert.equal(spoken.length, 4);
+    assert.equal(avatar.dataset.talking, "false");
+    assert.equal(avatar.dataset.gesture, "idle");
 
     autoFinish = true;
     const userActivation = { hasBeenActive: false };
@@ -400,6 +579,46 @@ test("the monitor speaks the current stage and discards backlogged operation spe
     await render({ key: "new-page", workcell: { ...workcell, liveMode: "manual", robotWorkState: null, liveStage: "gantry" },
       operationAnnouncements: [...old, stage("manual-gantry", "龙门正在取料。", time + 11)] });
     assert.equal(spoken.at(-1), "龙门正在取料。");
+
+    let context;
+    const paired = { connected: true, busy: false, setContext: value => { context = value; } };
+    const dual = { key: "new-page", workspace: paired, workcell: { ...workcell, plc: "online", abb: "online" } };
+    await render(dual);
+    const count = spoken.length;
+    autoFinish = false;
+    const announced = { ...firstReport, id: "VIS-1", turnId: "VIS-1-turn" };
+    await render({ ...dual, qualityAnnouncements: [announced] });
+    assert.equal(context.inspectionId, "VIS-1");
+    assert.equal(activeUtterance.text, announced.text);
+    const interrupted = { ...dual, workspace: { ...paired, busy: true } };
+    await render(interrupted);
+    assert.equal(activeUtterance, undefined);
+    assert.equal(cancellations, 1);
+    const deferred = [...old, stage("skip", "已经过去的工序。", time + 12)];
+    await render({ ...interrupted, operationAnnouncements: deferred });
+    const current = [...deferred, stage("current", "正在运行的工序。", time + 13)];
+    const newQuality = { ...announced, id: "VIS-2", turnId: "VIS-2-turn", text: "新工件质检完成。" };
+    await render({ ...interrupted, operationAnnouncements: current, qualityAnnouncements: [newQuality] });
+    assert.equal(spoken.length, count + 1);
+    assert.equal(context.inspectionId, "VIS-1");
+    autoFinish = true;
+    await render({ ...dual, operationAnnouncements: current, qualityAnnouncements: [newQuality] });
+    assert.deepEqual(spoken.slice(count + 1), ["正在运行的工序。", "新工件质检完成。"]);
+    assert.equal(context.inspectionId, "VIS-2");
+    await act(async () => document.querySelector(".voice-trigger").click());
+    assert.ok(document.querySelector(".assistant-reports"));
+    assert.equal(document.querySelector(".assistant-composer"), null);
+    assert.match(document.querySelector(".assistant-reports li").textContent, /新工件质检完成/);
+    await render({ ...dual, qualityAnnouncements: [announced, newQuality], viewRequest: { type: "evidence", shot: 2, inspectionId: "VIS-1" } });
+    assert.equal(document.querySelector(".assistant-reports"), null);
+    assert.equal(document.querySelector(".quality-result-bubble .assistant-float-eyebrow").textContent, "最新质检");
+    assert.match(document.querySelector(".quality-result-bubble").textContent, /新工件质检完成/);
+    await act(async () => document.querySelector(".voice-trigger").click());
+    await render({ ...dual, workspace: undefined });
+    assert.ok(document.querySelector(".assistant-composer"));
+    const diagnosis = { id: "diag-1", kind: "diagnostic", text: "采集图像欠曝，建议重新采集。", observedAtMs: Date.now() };
+    await render({ ...dual, workspace: undefined, workcell: null, connection: "offline", operationAnnouncements: [diagnosis] });
+    assert.equal(spoken.at(-1), diagnosis.text);
   } finally {
     await act(async () => root.unmount());
   }

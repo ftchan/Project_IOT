@@ -4,9 +4,9 @@
 .vision-photo-action {
   position: absolute; inset-block-end: 10px; inset-inline-end: 10px;
   display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px;
-  border: 1px solid var(--ef-ink); border-radius: 0;
+  border: 1px solid var(--ef-rule); border-radius: 7px; box-shadow: var(--shadow-float);
   background: var(--ef-panel); color: var(--ef-ink);
-  font-size: var(--monitor-caption); font-weight: 700;
+  font-size: var(--ef-size-caption); font-weight: 600;
 }
 .vision-photo-trigger:is(:hover, :focus-visible) .vision-photo-action {
   background: var(--ef-signal); color: var(--ef-on-signal);
@@ -28,14 +28,16 @@
 .vision-photo-tools {
   justify-self: center; display: flex; align-items: center; gap: 6px;
   padding: 4px 8px;
-  border: 1px solid var(--ef-ink);
+  border: 1px solid var(--ef-rule);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-float);
   background: var(--ef-panel);
 }
 .vision-photo-zoom-controls {
   display: flex; align-items: center; gap: 2px;
 }
 .vision-photo-tools button {
-  background: transparent; border: 0; border-radius: 0; box-shadow: none; color: var(--ef-ink);
+  background: transparent; border: 0; border-radius: 6px; box-shadow: none; color: var(--ef-ink);
 }
 .vision-photo-tools button svg { width: 18px; height: 18px; }
 .vision-photo-tools button:is(:hover, :focus-visible):not(:disabled) {
@@ -46,8 +48,8 @@
   min-width: 3.75em; text-align: center;
   font-family: var(--ef-font-ui);
   font-stretch: var(--ef-wide);
-  font-size: var(--monitor-caption);
-  font-weight: 700; color: var(--ef-ink);
+  font-size: var(--ef-size-caption);
+  font-weight: 600; color: var(--ef-ink);
 }
 .vision-photo-viewport {
   position: relative; container-type: size; min-height: 0; min-width: 0;
@@ -57,10 +59,11 @@
 .vision-photo-viewport[data-ready] { cursor: grab; }
 .vision-photo-viewport[data-ready]:active { cursor: grabbing; }
 .vision-photo-stage { position: absolute; inset: 0; display: grid; place-items: center; }
-.vision-photo-stage img {
-  display: block; height: auto; max-width: none;
+.vision-photo-plane {
+  position: relative;
   width: min(84cqw, calc(80cqh * var(--photo-ratio)), 60rem);
 }
+.vision-photo-plane > img { display: block; width: 100%; height: auto; max-width: none; }
 .vision-photo-stage img[data-loading] { visibility: hidden; }
 .vision-photo-load-status {
   position: absolute; inset: 0; display: grid; place-items: center; color: var(--ef-ink-2);
@@ -74,6 +77,7 @@
   translate: none;
   padding: 0;
   border: 0;
+  border-radius: 0;
   animation: none;
 }
 .vision-photo-dialog-overlay[data-slot="dialog-overlay"] { z-index: 70; }

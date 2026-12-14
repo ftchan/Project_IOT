@@ -9,6 +9,7 @@
     "dev:preview": "node scripts/serve.mjs --preview",
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && vite build",
+    "start:lan": "node scripts/serve.mjs --production --lan",
     "start": "node scripts/serve.mjs --production"
   },
   "engines": {

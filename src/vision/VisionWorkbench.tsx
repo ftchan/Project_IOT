@@ -1,4 +1,5 @@
-import { AudioLines, Camera, Cpu, FlaskConical, History, ImagePlus, Images, Trash2 } from "lucide-react";
+import xiaozhiLogo from "../assets/xiaozhi-logo.svg";
+import { ListChecks, Aperture, ArrowUpRight, AudioLines, Bot, Camera, ChevronDown, CircuitBoard, FlaskConical, History, ImagePlus, Images, ScanLine, Search, SlidersHorizontal, Trash2 } from "lucide-react";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Button as DialogButton } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -8,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import type { TelemetryFeed } from "../sim/useTelemetry";
 import { clearWorkstationHistory } from "../sim/usePlayer";
 import { Button, Notice, Panel, ResultBadge, developerTools, type DeveloperTool } from "../ui/common";
+import { LabPage } from "../ui/LabPage";
 import { LoadingPanel } from "../ui/Loading";
 import { OperationWorkbench } from "../ui/OperationWorkbench";
 import { visionApi, type VisionSession, type VisionSessionSummary } from "./api";
@@ -20,25 +22,22 @@ import { sources, VisionResults, type VisionRecordSelection } from "./VisionResu
 import { VisionRecordDialog } from "./VisionRecordDialog";
 import "./vision.css";
 
+const XiaozhiWorkbench = lazy(() => import("../ui/XiaozhiWorkbench"));
 const SpeechReplyWorkbench = lazy(() => import("../ui/SpeechReplyWorkbench"));
+const ProcessLab = lazy(() => import("./ProcessLab"));
 const VisionComparison = lazy(() => import("./VisionComparison"));
-const toolIcons: Record<DeveloperTool, typeof Camera> = {
-  operation: Cpu,
-  camera: Camera,
-  presets: Images,
-  photo: ImagePlus,
-  comparison: FlaskConical,
-  history: History,
-  speech: AudioLines,
-};
-const toolDescriptions: Record<DeveloperTool, string> = {
-  operation: "管理现场 PLC / 机器人接入状态、点位绑定与 I/O 模拟调试。",
-  camera: "连接本地 USB 工业相机，实时预览并手动采集质检照片。",
-  presets: "",
-  photo: "运行内置样本或上传一张 PCB 照片，定位工件并检测涂胶质量。",
-  comparison: "",
-  history: "检索并查看往期采集与质检记录的完整标注图像和测量数据。",
-  speech: "配置关键词语音回复规则、语音合成引擎与 AI 问答接口。",
+const toolGroups = ["现场配置", "视觉检测", "产线助手"] as const;
+const toolMenu: Record<DeveloperTool, { group: typeof toolGroups[number]; icon: typeof Camera }> = {
+  operation: { group: "现场配置", icon: CircuitBoard },
+  camera: { group: "现场配置", icon: Camera },
+  presets: { group: "现场配置", icon: Images },
+  photo: { group: "视觉检测", icon: ScanLine },
+  profiles: { group: "视觉检测", icon: ListChecks },
+  review: { group: "产线助手", icon: Search },
+  comparison: { group: "视觉检测", icon: SlidersHorizontal },
+  history: { group: "视觉检测", icon: History },
+  speech: { group: "产线助手", icon: AudioLines },
+  avatar: { group: "产线助手", icon: Bot },
 };
 
 interface InspectionDisplaySettings {
@@ -52,23 +51,57 @@ export function DeveloperWorkbench({ view, query, onToolChange, feed, onBlueprin
   feed: TelemetryFeed; onBlueprint(): void; onHistoryCleared(): void;
 }) {
   const [historyRevision, setHistoryRevision] = useState(0);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuToggle = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    setMenuOpen(false);
+    window.scrollTo(0, 0);
+  }, [view]);
+
   return <div className="developer-tools">
-    <nav className="developer-tool-menu" aria-label="开发者工具">
-      <span className="developer-menu-caption">开发者工具</span>
-      {developerTools.map(tool => {
-        const Icon = toolIcons[tool.id];
-        return <a key={tool.id} href={"#developer?tool=" + tool.id}
-          aria-current={view === tool.id ? "page" : undefined}>
-          <Icon size={17} aria-hidden="true" />
-          <span>{tool.label}</span>
-        </a>;
-      })}
-      <HistoryReset onCleared={() => {
-        setHistoryRevision(revision => revision + 1);
-        onHistoryCleared();
-      }} />
+    <nav className="developer-tool-menu" aria-label="AI 实验室" onKeyDown={event => {
+      if (event.key === "Escape" && menuOpen && !event.defaultPrevented) {
+        setMenuOpen(false);
+        menuToggle.current?.focus();
+      }
+    }}>
+      <div className="developer-menu-caption">
+        <span><FlaskConical size={20} aria-hidden="true" />AI 实验室</span>
+        <Button ref={menuToggle} tone="plain" aria-expanded={menuOpen} aria-controls="lab-tools"
+          onClick={() => setMenuOpen(open => !open)}>
+          {menuOpen ? "收起工具" : "切换工具"}<ChevronDown size={16} aria-hidden="true" />
+        </Button>
+      </div>
+      <div className="lab-tools" id="lab-tools" data-open={menuOpen}>
+        {toolGroups.map(group => <div className="lab-tool-group" key={group}>
+          <h2>{group}</h2>
+          {developerTools.filter(tool => toolMenu[tool.id].group === group).map(tool => {
+            const Icon = toolMenu[tool.id].icon;
+            return <a key={tool.id} href={"#developer?tool=" + tool.id} onClick={() => setMenuOpen(false)}
+              aria-current={view === tool.id ? "page" : undefined}>
+              <Icon size={18} aria-hidden="true" />
+              <span>{tool.label}</span>
+            </a>;
+          })}
+          {group === "产线助手" && <a href="#knowledge" target="_blank" rel="noopener" title="在新标签页打开「小智 AI 工艺知识库」" onClick={() => setMenuOpen(false)}>
+            <img src={xiaozhiLogo} width={18} height={18} alt="" /><span>小智 AI 工艺知识库</span><ArrowUpRight size={15} aria-hidden="true" />
+          </a>}
+          {group === "视觉检测" && <a href="#annotate" target="_blank" rel="noopener" title="在新标签页打开小智 AI 视觉标注" onClick={() => setMenuOpen(false)}>
+            <Aperture size={18} aria-hidden="true" /><span>小智 AI 视觉标注</span><ArrowUpRight size={15} aria-hidden="true" />
+          </a>}
+        </div>)}
+        <HistoryReset onCleared={() => {
+          setHistoryRevision(revision => revision + 1);
+          onHistoryCleared();
+        }} />
+      </div>
     </nav>
-    {view === "presets" ? <InspectionPresets /> : view === "operation" ? <OperationWorkbench feed={feed} onBlueprint={onBlueprint}
+    {view === "profiles" || view === "review" ? <Suspense fallback={<LoadingPanel message="正在加载实验工具…" />}>
+      <ProcessLab view={view} />
+    </Suspense> : view === "avatar" ? <Suspense fallback={<LoadingPanel message="正在加载小智形象…" />}>
+      <XiaozhiWorkbench />
+    </Suspense> : view === "presets" ? <InspectionPresets /> : view === "operation" ? <OperationWorkbench feed={feed} onBlueprint={onBlueprint}
       focusIo={query.get("section") === "io"} /> :
       view === "comparison" ? <Suspense fallback={<LoadingPanel message="正在加载同图调参…" />}>
       <VisionComparison key={historyRevision} />
@@ -118,7 +151,7 @@ function HistoryReset({ onCleared }: { onCleared(): void }) {
       setOpen(next);
     }}>
       <DialogTrigger asChild>
-        <DialogButton variant="ghost" className="w-full justify-start text-destructive">
+        <DialogButton variant="ghost" className="lab-reset-button">
           <Trash2 aria-hidden="true" />{historyResetConfirmation}
         </DialogButton>
       </DialogTrigger>
@@ -152,25 +185,21 @@ function HistoryReset({ onCleared }: { onCleared(): void }) {
 function DisplaySettings({ displaySeconds, onSaveDisplaySeconds }: InspectionDisplaySettings) {
   const [draft, setDraft] = useState<string>();
   const [feedback, setFeedback] = useState("");
-  return <Panel className="vision-input-panel">
-    <form className="vision-display-settings" onSubmit={event => {
-      event.preventDefault();
-      const duration = Number(draft ?? displaySeconds);
-      if (!Number.isInteger(duration) || duration < 1 || duration > maxInspectionDisplaySeconds) return;
-      const stored = onSaveDisplaySeconds(duration);
-      setDraft(undefined);
-      setFeedback(stored ? "已保存" : "已应用到当前页面");
-    }}>
-      <div className="vision-field">
-        <Label htmlFor="vision-display-seconds">现场质检照片展示时长（秒）</Label>
-        <Input id="vision-display-seconds" type="number" min={1} max={maxInspectionDisplaySeconds} step={1}
-          required value={draft ?? String(displaySeconds)}
-          onChange={event => { setDraft(event.target.value); setFeedback(""); }} />
-      </div>
-      <Button type="submit">保存</Button>
-      {feedback && <span role="status">{feedback}</span>}
-    </form>
-  </Panel>;
+  return <form className="vision-display-settings" onSubmit={event => {
+    event.preventDefault();
+    const duration = Number(draft ?? displaySeconds);
+    if (!Number.isInteger(duration) || duration < 1 || duration > maxInspectionDisplaySeconds) return;
+    const stored = onSaveDisplaySeconds(duration);
+    setDraft(undefined);
+    setFeedback(stored ? "已保存" : "已应用到当前页面");
+  }}>
+    <Label htmlFor="vision-display-seconds">现场质检照片展示时长（秒）</Label>
+    <Input id="vision-display-seconds" type="number" min={1} max={maxInspectionDisplaySeconds} step={1}
+      required value={draft ?? String(displaySeconds)}
+      onChange={event => { setDraft(event.target.value); setFeedback(""); }} />
+    <Button type="submit">保存</Button>
+    {feedback && <span role="status">{feedback}</span>}
+  </form>;
 }
 
 function VisionWorkbench({ view, query, onCamera, displaySeconds, onSaveDisplaySeconds }: InspectionDisplaySettings & {
@@ -237,36 +266,31 @@ function VisionWorkbench({ view, query, onCamera, displaySeconds, onSaveDisplayS
     });
   }
 
-  return <section className={"vision-workbench " + (cameraView ? "camera-workbench" : "")} aria-label="质检开发工具">
-    <header className="vision-title">
-      <div className="vision-title-copy">
-        <h1>{developerTools.find(tool => tool.id === view)?.label}</h1>
-        <p className="developer-page-desc">{toolDescriptions[view]}</p>
-      </div>
-      {cameraView && archive && <Button ref={cameraButton} onClick={onCamera} icon={<Camera size={16} />}>返回相机</Button>}
-    </header>
+  return <LabPage tool={view} className={cameraView ? "camera-workbench" : ""}
+    actions={cameraView && archive && <Button ref={cameraButton} onClick={onCamera} icon={<Camera size={16} />}>返回相机</Button>}>
     {cameraView && !archive && <Panel className="vision-input-panel">
-      <CameraCapture onCaptured={setSession} extraActions={session && (
-        <Button ref={cameraButton} onClick={() => setOpenRecord({ id: session.id, session })}>查看质检记录</Button>
-      )} />
+      <CameraCapture onCaptured={setSession}
+        settings={<DisplaySettings displaySeconds={displaySeconds} onSaveDisplaySeconds={onSaveDisplaySeconds} />}
+        extraActions={session && (
+          <Button ref={cameraButton} onClick={() => setOpenRecord({ id: session.id, session })}>查看质检记录</Button>
+        )} />
     </Panel>}
-    {cameraView && !archive && <DisplaySettings displaySeconds={displaySeconds} onSaveDisplaySeconds={onSaveDisplaySeconds} />}
     {view === "history" && <Panel className="vision-input-panel vision-history-panel">
       <div className="vision-history-toolbar">
         <form className="vision-field" onSubmit={event => { event.preventDefault(); setFilter(search.trim()); }}>
           <Label htmlFor="vision-history-workpiece">按工件号查找</Label>
           <div className="flex items-center gap-2"><Input id="vision-history-workpiece" value={search}
             placeholder="输入完整工件号" maxLength={80} onChange={event => setSearch(event.target.value)} />
-            <Button type="submit">查询</Button>
+            <Button type="submit" tone="accent" icon={<Search size={16} />}>查询</Button>
             {filter && <Button onClick={() => { setSearch(""); setFilter(""); }}>清除</Button>}
           </div>
         </form>
-        <div className="vision-field">
+        {recent.length > 0 && <div className="vision-field">
           <Label htmlFor="vision-history-select">质检记录</Label>
-          <Select disabled={!recent.length} value={historySelection?.id ?? ""}
+          <Select value={historySelection?.id ?? ""}
             onValueChange={id => setOpenRecord({ id })}>
             <SelectTrigger id="vision-history-select" ref={historySelect} className="vision-history-select" aria-label="质检记录">
-              <SelectValue placeholder={recent.length ? "选择质检记录" : "暂无质检记录"} />
+              <SelectValue placeholder="选择质检记录" />
             </SelectTrigger>
             <SelectContent onCloseAutoFocus={event => { if (openRecord) event.preventDefault(); }}>
               {recent.map(item => <SelectItem key={item.id} value={item.id}>
@@ -274,8 +298,8 @@ function VisionWorkbench({ view, query, onCamera, displaySeconds, onSaveDisplayS
               </SelectItem>)}
             </SelectContent>
           </Select>
-        </div>
-        <span className="vision-history-count">{recent.length ? `共 ${recent.length} 条记录` : "暂无历史记录"}</span>
+        </div>}
+        {recent.length > 0 && <span className="vision-history-count">共 {recent.length} 条记录</span>}
       </div>
       {recent.length > 0 ? (
         <ul className="vision-history-list" aria-label="最近质检记录">
@@ -323,5 +347,5 @@ function VisionWorkbench({ view, query, onCamera, displaySeconds, onSaveDisplayS
       restoreFocus={() => (cameraView ? cameraButton.current : historySelect.current)?.focus()} />
     {view === "photo" && session && <VisionResults session={session}
       annotated={annotated} onToggleAnnotation={() => setAnnotated(show => !show)} />}
-  </section>;
+  </LabPage>;
 }

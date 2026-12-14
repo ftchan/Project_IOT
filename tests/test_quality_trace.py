@@ -31,7 +31,7 @@ from server.vision_api import (
     ManualVerdict, PresetOrder, PresetSettings, analyze, announce_simulated_capture, append_preset_photo, camera_capture,
     database, decide_manual_inspection, delete_preset_photo, evidence, list_sessions, manual_inspection_image, order_preset_photos,
     plc_handoff, preset_photo_evidence, read_manual_inspection, read_presets, read_session, report_preset_without_camera,
-    reset_preset_cycle,
+    manual_inspection_precheck, reset_preset_cycle,
     set_presets, simulation_evidence, stage_manual_inspection,
     submit_simulation_photo, upload_preset_photo,
 )
@@ -221,6 +221,46 @@ class QualityTraceTests(unittest.TestCase):
         self.assertTrue(manual["annotationUrl"].endswith("/2/overlay?combined=true"))
         self.assertEqual(manual["analysisSource"], "deepseek")
 
+    def test_manual_precheck_only_reads_pending_photo_and_never_selects_a_preset(self):
+        self.cell.observe("abb", AbbObservation(running=False, joints=[0] * 6, tcpM=[0, 1, 0], opMode="MANR", goShuchu=0))
+        request = self.camera_request()
+        asyncio.run(upload_preset_photo(self.camera_request(self.good), "ok"))
+        set_presets(request, PresetSettings(enabled=True))
+        raw = (SAMPLES[2].parent / "inspection-gallery" / "NG-02-绿电容缺胶.png").read_bytes()
+        trigger = uuid4()
+        pending = asyncio.run(stage_manual_inspection(self.camera_request(raw), trigger, "standalone"))
+        report = manual_inspection_precheck(request, trigger)
+        self.assertIn("绿色电容右侧疑似断胶", report["text"])
+        self.assertIn("请质量人员复核", report["text"])
+        self.assertNotIn("不合格", report["text"])
+        self.assertTrue(b64decode(report["overlay"].split(",")[1]).startswith(b"\xff\xd8"))
+        self.assertEqual(read_manual_inspection(request, trigger), pending)
+        self.assertEqual(self.cell.snapshot()["qualityAnnouncements"], [])
+        with database() as db:
+            for table in ("sessions", "captures", "camera_requests", "inspection_preset_photo_cursor"):
+                self.assertEqual(db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0, table)
+        saved = decide_manual_inspection(request, BackgroundTasks(), trigger, ManualVerdict(verdict="ok"))
+        shot, = saved["captures"]
+        self.assertEqual((shot["status"], shot["evidenceSource"], shot["judgmentSource"]), ("ok", "preset", "operator"))
+        self.assertEqual(evidence(saved["id"], 2, "original").body, raw)
+        self.assertEqual(evidence(saved["id"], 2, "image").body, self.good)
+        with self.assertRaises(HTTPException) as closed:
+            manual_inspection_precheck(request, trigger)
+        self.assertEqual(closed.exception.status_code, 409)
+
+    def test_manual_precheck_requires_actual_manual_camera_frame(self):
+        request = self.camera_request()
+        asyncio.run(upload_preset_photo(self.camera_request(self.good), "ok"))
+        set_presets(request, PresetSettings(enabled=True))
+        for manual, image in [(False, self.good), (True, None)]:
+            trigger = uuid4()
+            context = {**self.cell.capture_context(), "manualReview": manual}
+            with patch.object(self.cell, "capture_context", return_value=context):
+                asyncio.run(stage_manual_inspection(self.camera_request(image), trigger, "standalone"))
+                with self.assertRaises(HTTPException) as rejected:
+                    manual_inspection_precheck(request, trigger)
+                self.assertEqual(rejected.exception.status_code, 409)
+
     def test_manual_panel_capture_archives_both_photos_and_sends_the_selected_preset(self):
         self.cell.observe("abb", AbbObservation(running=False, joints=[0] * 6, tcpM=[0, 1, 0], opMode="MANR", goShuchu=0))
         context = self.cell.capture_context()
@@ -277,6 +317,7 @@ class QualityTraceTests(unittest.TestCase):
         request = self.camera_request(self.good)
         inspection = uuid4()
         asyncio.run(stage_manual_inspection(request, inspection, context["token"]))
+        self.assertIn("未见明显胶路异常", manual_inspection_precheck(request, inspection)["text"])
         saved = decide_manual_inspection(request, BackgroundTasks(), inspection, ManualVerdict(verdict="ng"))
         shot, = saved["captures"]
         self.assertEqual((shot["status"], shot["liveAnalysis"]["status"]), ("ng", "ok"))
@@ -326,6 +367,10 @@ class QualityTraceTests(unittest.TestCase):
         with patch.object(self.cell, "capture_context", return_value={**plc, "manualReview": True, "triggerId": str(trigger)}):
             photo = asyncio.run(stage_manual_inspection(self.camera_request(self.good), trigger))
             self.assertTrue(photo["presetImages"]["ng"].endswith(ng_a))
+            with self.assertRaises(HTTPException) as plc_precheck:
+                manual_inspection_precheck(request, trigger)
+            self.assertEqual(plc_precheck.exception.status_code, 409)
+            self.assertEqual(read_manual_inspection(request, trigger), photo)
             picked = decide_manual_inspection(request, BackgroundTasks(), trigger, ManualVerdict(verdict="ng"))
         self.assertEqual(picked["captures"][0]["presetPhotoId"], ng_a)
         self.assertEqual(evidence(picked["id"], 2, "original").body, self.good)

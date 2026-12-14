@@ -5,6 +5,7 @@ from collections import deque
 from hashlib import sha256
 import json
 import logging
+import multiprocessing
 import os
 from pathlib import Path
 import plistlib
@@ -16,18 +17,19 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 import time
-from urllib.parse import urlparse
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from .local_access import is_local, require_local
+
 router = APIRouter(prefix="/api/v1/vision/camera", tags=["vision"])
-LOCAL = {"127.0.0.1", "::1", "localhost"}
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "server" / "usb_camera.swift"
-NATIVE = sys.platform == "darwin"
+WINDOWS = sys.platform == "win32"
+NATIVE = WINDOWS or sys.platform == "darwin"
 APP_NAME = "PCBA USB 相机"
 EXECUTABLE = Path("Contents/MacOS/usb-camera")
 CAMERA_INFO = plistlib.dumps({
@@ -58,17 +60,9 @@ class OpenRequest(BaseModel):
     deviceId: str
 
 
-def is_local(request: Request):
-    origin = request.headers.get("origin")
-    return request.client and request.client.host in LOCAL and (not origin or urlparse(origin).hostname in LOCAL)
-
-
-def require_local(request: Request):
-    if not is_local(request):
-        raise HTTPException(403, "本机采集仅对回环地址开放")
-
-
 def helper():
+    if WINDOWS:
+        return None
     if not NATIVE or not shutil.which("swiftc"):
         raise HTTPException(503, "本机 USB 采集需要 macOS 和 Xcode Command Line Tools")
     cache = ROOT / "var" / "camera"
@@ -106,6 +100,12 @@ def helper():
 
 
 def discover(app):
+    if WINDOWS:
+        from . import windows_camera
+        try:
+            return windows_camera.discover()
+        except (ImportError, OSError, RuntimeError) as error:
+            raise HTTPException(503, "无法枚举 Windows 相机，请检查驱动并更新 requirements.txt 依赖") from error
     try:
         result = subprocess.run([app / EXECUTABLE, "--list"], capture_output=True, check=True, timeout=4)
         return json.loads(result.stdout)
@@ -116,17 +116,67 @@ def discover(app):
 class Camera:
     def __init__(self, app, device):
         self.app = app
+        self.device = device.copy()
         self.device_id = device["uid"]
         self.token = uuid4().hex
         self.ready = Event()
         self.stop = Event()
         self.guard = Lock()
-        self.last_access = time.monotonic()
+        self.clients = {self.token: time.monotonic()}
         self.latest = None
         self.frame_times = deque(maxlen=61)
         self.sequence = 0
         self.error = ""
         self.thread = Thread(target=self.read, name="vision-usb-camera", daemon=True)
+
+    def subscribe(self):
+        with self.guard:
+            if self.stop.is_set():
+                raise HTTPException(503, "相机正在重新连接")
+            token = uuid4().hex
+            self.clients[token] = time.monotonic()
+            return token
+
+    def touch(self, token):
+        with self.guard:
+            if token not in self.clients or self.stop.is_set():
+                return False
+            self.clients[token] = time.monotonic()
+            return True
+
+    def unsubscribe(self, token):
+        with self.guard:
+            if self.clients.pop(token, None) is None or self.clients:
+                return False
+            self.stop.set()
+            return True
+
+    def idle(self, now):
+        # Called under guard. A disconnected tab must not keep its lease alive
+        # merely because another subscriber is receiving frames.
+        if self.sequence:
+            for token, seen in list(self.clients.items()):
+                if now - seen > IDLE_SECONDS:
+                    del self.clients[token]
+        if self.clients:
+            return False
+        self.stop.set()
+        return True
+
+    def publish(self, jpeg):
+        with self.guard:
+            observed = time.monotonic()
+            recovered = self.sequence > 0 and not self.frame_times
+            if not self.sequence:
+                for token in self.clients:
+                    self.clients[token] = observed
+            self.latest = jpeg
+            self.frame_times.append(observed)
+            self.sequence += 1
+            self.error = ""
+        self.ready.set()
+        if recovered:
+            logger.info("本机 USB 相机采集已恢复")
 
     def read(self):
         recovery_deadline = None
@@ -135,7 +185,7 @@ class Camera:
             while not self.stop.is_set():
                 now = time.monotonic()
                 with self.guard:
-                    if now - self.last_access > IDLE_SECONDS:
+                    if self.idle(now):
                         return
                     previous_sequence = self.sequence
                 if recovery_deadline is not None and now >= recovery_deadline:
@@ -163,7 +213,43 @@ class Camera:
             self.stop.set()
             self.ready.set()
 
+    def windows_capture(self, recovery_deadline):
+        from .windows_camera import capture
+        context = multiprocessing.get_context("spawn")
+        reader, writer = context.Pipe(duplex=False)
+        worker = context.Process(target=capture, args=(self.device_id, writer), daemon=True)
+        try:
+            worker.start()
+            writer.close()
+            deadline = min(recovery_deadline or float("inf"), time.monotonic() + FIRST_FRAME_SECONDS)
+            while not self.stop.is_set():
+                now = time.monotonic()
+                with self.guard:
+                    if self.idle(now):
+                        return
+                if now >= deadline:
+                    return "Windows 相机持续未输出新帧"
+                if not reader.poll(.2):
+                    continue
+                data = reader.recv_bytes(MAX_JPEG_SIZE)
+                if data.startswith(b"size") and len(data) == 12:
+                    self.device.update(width=int.from_bytes(data[4:8]), height=int.from_bytes(data[8:]))
+                elif data.startswith(b"\xff\xd8"):
+                    self.publish(data)
+                    deadline = time.monotonic() + FRAME_STALL_SECONDS
+        except (OSError, EOFError, RuntimeError):
+            return "Windows 相机采集中断，请检查 USB 连接、权限和设备占用"
+        finally:
+            reader.close()
+            writer.close()
+            if worker.is_alive():
+                worker.terminate()
+            if worker.pid:
+                worker.join(timeout=1)
+
     def capture_once(self, recovery_deadline):
+        if WINDOWS:
+            return self.windows_capture(recovery_deadline)
         try:
             with TemporaryDirectory(prefix="iot-camera-", dir="/tmp") as directory, socket.socket(socket.AF_UNIX) as listener:
                 channel = Path(directory) / "capture"
@@ -205,8 +291,7 @@ class Camera:
             while not self.stop.is_set():
                 now = time.monotonic()
                 with self.guard:
-                    if self.sequence and now - self.last_access > IDLE_SECONDS:
-                        self.stop.set()
+                    if self.idle(now):
                         return
                     if self.frame_times and now - self.frame_times[-1] > FRAME_STALL_SECONDS:
                         return "USB 相机持续未输出新帧"
@@ -224,61 +309,65 @@ class Camera:
                         return "本机 USB 相机帧数据无效"
                     if len(buffer) < 4 + length:
                         break
-                    jpeg = bytes(buffer[4:4 + length])
+                    jpeg = bytes(memoryview(buffer)[4:4 + length])
                     del buffer[:4 + length]
-                    with self.guard:
-                        observed = time.monotonic()
-                        recovered = self.sequence > 0 and not self.frame_times
-                        if not self.sequence:
-                            self.last_access = observed
-                        self.latest = jpeg
-                        self.frame_times.append(observed)
-                        self.sequence += 1
-                        self.error = ""
-                    self.ready.set()
-                    if recovered:
-                        logger.info("本机 USB 相机采集已恢复")
+                    self.publish(jpeg)
 
-    def frame(self):
+    def frame_with_age(self, max_age):
         with self.guard:
             now = time.monotonic()
-            if self.stop.is_set() or not self.frame_times or now - self.frame_times[-1] > FRESH_FRAME_SECONDS:
+            age = now - self.frame_times[-1] if self.frame_times else float("inf")
+            if self.stop.is_set() or age > max_age:
                 raise HTTPException(503, self.error or "本机相机尚无可用画面")
-            self.last_access = now
-            return self.latest
+            return self.latest, age
+
+    def frame(self):
+        return self.frame_with_age(FRESH_FRAME_SECONDS)[0]
 
     def stats(self):
         with self.guard:
             if self.stop.is_set():
                 raise HTTPException(503, self.error or "本机 USB 相机已断开")
             now = time.monotonic()
-            self.last_access = now
             fresh = bool(self.frame_times and now - self.frame_times[-1] <= FRESH_FRAME_SECONDS)
             fps = 0
             if fresh and len(self.frame_times) >= 2:
                 span = self.frame_times[-1] - self.frame_times[0]
                 if span > 0:
                     fps = round((len(self.frame_times) - 1) / span, 1)
-            return {"fps": fps, "fresh": fresh, "recovering": self.latest is not None and not self.frame_times}
+            return {"fps": fps, "fresh": fresh, "subscribers": len(self.clients), "recovering": self.latest is not None and not self.frame_times}
 
-    async def preview(self):
+    async def preview(self, token, fps):
+        # Only one slot per physical device. Slow clients resume at the newest
+        # frame, without a backlog, a second encoder or a JPEG copy per viewer.
         sent = 0
+        interval = 1 / fps
         while not self.stop.is_set():
+            started = time.monotonic()
             with self.guard:
-                sequence, jpeg = self.sequence, self.latest
-                self.last_access = time.monotonic()
+                if token not in self.clients:
+                    return
+                self.clients[token] = started
+                sequence = self.sequence
+                jpeg = self.latest if self.frame_times and started - self.frame_times[-1] <= FRESH_FRAME_SECONDS else None
             if jpeg is not None and sequence != sent:
                 sent = sequence
-                yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                       + str(len(jpeg)).encode("ascii") + b"\r\n\r\n" + jpeg + b"\r\n")
-            await asyncio.sleep(0.008)
+                yield b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(jpeg)).encode("ascii") + b"\r\n\r\n"
+                yield jpeg
+                yield b"\r\n"
+            await asyncio.sleep(max(0, interval - (time.monotonic() - started)))
 
 
 @router.get("/devices")
 def devices(request: Request):
     native = NATIVE and bool(is_local(request))
-    available = discover(helper()) if native else []
-    return {"native": native, "devices": [
+    if not native:
+        return {"native": False, "devices": []}
+    with _manager:
+        active = _active if _active and not _active.stop.is_set() else None
+    # Both pages follow the same camera, even if OS device ordering changes.
+    available = [active.device] if active else discover(helper())
+    return {"native": True, "devices": [
         {"deviceId": "host-" + item["uid"], "label": item["label"]} for item in available
     ]}
 
@@ -287,36 +376,43 @@ def devices(request: Request):
 def open_camera(body: OpenRequest, request: Request):
     require_local(request)
     global _active
-    app = helper()
-    device = next((item for item in discover(app) if "host-" + item["uid"] == body.deviceId), None)
-    if not device:
-        raise HTTPException(404, "所选 USB 相机已断开，请重新选择")
     with _manager:
         if _active and _active.thread.is_alive():
-            raise HTTPException(409, "本机相机正在使用，请关闭其他质检预览后重试")
-        camera = Camera(app, device)
-        _active = camera
-        camera.thread.start()
-    if not camera.ready.wait(FIRST_FRAME_SECONDS + LAUNCH_SECONDS) or camera.latest is None or camera.stop.is_set():
-        camera.stop.set()
+            if "host-" + _active.device_id != body.deviceId:
+                raise HTTPException(409, "工作站正在使用另一台相机，请重新检测")
+            camera = _active
+            token = camera.subscribe()
+        else:
+            app = helper()
+            device = next((item for item in discover(app) if "host-" + item["uid"] == body.deviceId), None)
+            if not device:
+                raise HTTPException(404, "所选 USB 相机已断开，请重新选择")
+            camera = Camera(app, device)
+            _active = camera
+            token = camera.token
+            camera.thread.start()
+    if not camera.ready.wait(FIRST_FRAME_SECONDS + LAUNCH_SECONDS) or not camera.touch(token):
+        camera.unsubscribe(token)
         raise HTTPException(503, camera.error or "本机 USB 相机未及时输出图像，请检查系统相机权限")
-    return {"token": camera.token, "label": device["label"], "width": device["width"], "height": device["height"]}
+    device = camera.device
+    return {"token": token, "label": device["label"], "width": device["width"], "height": device["height"],
+            **camera.stats()}
 
 
 def current(token):
     with _manager:
         camera = _active
-        if camera is None or camera.token != token:
+        if camera is None or not camera.touch(token):
             raise HTTPException(404, "相机预览已结束，请重新连接")
         return camera
 
 
 @router.get("/{token}/preview")
-def preview(token: str, request: Request):
+def preview(token: str, request: Request, fps: int = 30):
     require_local(request)
     camera = current(token)
-    camera.stats()
-    return StreamingResponse(camera.preview(), media_type="multipart/x-mixed-replace; boundary=frame", headers=NO_CACHE)
+    return StreamingResponse(camera.preview(token, max(1, min(fps, 30))),
+                             media_type="multipart/x-mixed-replace; boundary=frame", headers=NO_CACHE)
 
 
 @router.get("/{token}/frame")
@@ -336,8 +432,6 @@ def close_camera(token: str, request: Request):
     require_local(request)
     with _manager:
         camera = _active
-        if camera is None or camera.token != token:
-            return Response(status_code=204)
-        camera.stop.set()
-    camera.thread.join(timeout=1.2)
+        if camera and camera.unsubscribe(token):
+            camera.thread.join(timeout=1.2)
     return Response(status_code=204)

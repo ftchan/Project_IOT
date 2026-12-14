@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import { JSDOM } from "jsdom";
-import { Group, OrthographicCamera, Scene, Vector3 } from "three";
+import { BoxGeometry, Color, Group, Mesh, OrthographicCamera, Scene, Vector3 } from "three";
 import { createServer } from "vite";
 
 let vite, Runtime, MonitorEffects, STEPS, WORKCELL_POINTS;
@@ -61,6 +62,58 @@ function monitor(t) {
   }
   return { runtime, effects, devices, visibleLabels };
 }
+
+test("switching themes changes the workcell surface, grid and trajectory and restores the light palette", async t => {
+  const css = await Promise.all(["endfield", "styles"].map(name =>
+    readFile(new URL(`../src/${name}.css`, import.meta.url), "utf8")));
+  const { window } = new JSDOM(`<style>${css.join("\n")}</style><div class="world"></div>`);
+  t.after(() => window.close());
+  const world = window.document.querySelector(".world");
+  function palette(dark) {
+    window.document.documentElement.classList.toggle("dark", dark);
+    const style = window.getComputedStyle(world);
+    return ["background", "floor", "grid", "trajectory"].map(key => {
+      // JSDOM leaves var() references in computed custom properties.
+      const value = style.getPropertyValue("--iot-scene-" + key).trim();
+      const color = value.replace(/^var\((--[\w-]+)\)$/, (_, name) => style.getPropertyValue(name));
+      return new Color(color);
+    });
+  }
+  const light = palette(false);
+  const dark = palette(true);
+  assert.ok(dark[0].getHSL({}).l < light[0].getHSL({}).l);
+  assert.ok(dark[1].getHSL({}).l < light[1].getHSL({}).l);
+  assert.ok(dark.every((color, index) => !color.equals(light[index])));
+  assert.deepEqual(palette(false), light);
+});
+
+test("monitor and replay render the same Three.js contours at the table origin", t => {
+  const { runtime, effects } = monitor(t);
+  const table = new Group();
+  table.position.set(1.2, .3, -.9);
+  const device = new Mesh(new BoxGeometry());
+  t.after(() => { device.geometry.dispose(); device.material.dispose(); });
+  Object.assign(runtime, {
+    position: new Vector3(),
+    sceneObjects: new Map([
+      ["table", { asset: { kind: "table" }, group: table, visual: table }],
+      ["belt", { asset: { kind: "belt" }, group: device, visual: device }],
+    ]),
+    updateCameraProjection() {},
+  });
+  for (const framing of ["monitor", "trace"]) {
+    runtime.framing = framing;
+    runtime.updateMonitorLayout();
+    assert.equal(effects.floor.visible, true);
+    assert.equal(effects.floor.material.isShaderMaterial, true);
+    assert.equal(effects.floor.position.x, table.position.x);
+    assert.equal(effects.floor.position.z, table.position.z);
+    assert.ok(effects.floor.material.uniforms.uShift.value.equals(table.position));
+  }
+  device.visible = false;
+  runtime.updateMonitorLayout();
+  assert.equal(effects.floor.visible, false);
+});
 
 test("a live job shows one current label and a hover changes only the halo", t => {
   const { runtime, effects, devices, visibleLabels } = monitor(t);

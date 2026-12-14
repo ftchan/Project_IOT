@@ -23,8 +23,9 @@
   max-height: 88dvh;
   padding: clamp(8px, 1.4vw, 18px);
   background: var(--ef-panel);
-  border: 1px solid var(--ef-ink);
-  border-top-width: 4px;
+  border: 1px solid var(--ef-rule);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-overlay);
 }
 
 .live-inspection-result header,
@@ -40,7 +41,7 @@
 }
 
 .live-inspection-caption strong {
-  font-size: clamp(1rem, 0.7rem + 1.4vw, 1.6rem);
+  font-size: var(--ef-size-display);
   white-space: nowrap;
 }
 
@@ -55,6 +56,8 @@
   place-items: center;
   min-height: min(16rem, 50dvh);
   border: 1px solid var(--ef-rule);
+  border-radius: 8px;
+  overflow: hidden;
   background: var(--ef-paper);
 }
 
@@ -76,24 +79,35 @@
 .live-inspection-photo p {
   grid-area: 1 / 1;
   padding: 8px 14px;
+  border-radius: 7px;
   background: var(--ef-panel);
 }
 
-@media (min-width: 900px) {
+@media (min-width: 761px) {
+  .app:has(.live-inspection-preview) {
+    --inspection-side: clamp(286px, 24vw, 24rem);
+  }
+
   .live-inspection-preview {
-    padding-inline-start: clamp(7rem, 20vw, 23rem);
+    padding-inline: calc(var(--inspection-side) + 2 * var(--edge)) var(--edge);
   }
 
   .live-inspection-result {
-    width: min(74vw, 88rem);
+    width: min(100%, 88rem);
+    min-width: 0;
+  }
+
+  .app:has(.live-inspection-preview) .scene-assistant:has(.quality-result-bubble) {
+    --xz-size: min(var(--inspection-side), 38dvh);
+    --xz-left: var(--edge);
   }
 
   .app:has(.live-inspection-preview) .quality-result-bubble {
-    width: clamp(13rem, 24vw, 24rem);
+    max-width: var(--inspection-side);
   }
 }
 
-@media (max-width: 780px) {
+@media (max-width: 760px) {
   .live-inspection-result {
     width: 90vw;
   }

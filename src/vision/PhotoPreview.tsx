@@ -1,5 +1,5 @@
 import { Maximize2, Minus, Plus, Scan, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import "./photo-preview.css";
@@ -33,7 +33,8 @@ function scaleView(view: PhotoView, zoom: number, from = center, to = from): Pho
   return { x: to.x + (view.x - from.x) * ratio, y: to.y + (view.y - from.y) * ratio, zoom: boundedZoom };
 }
 
-export function PhotoViewer({ src, alt, closing = false, onClose, onClosed }: InspectionPhoto & {
+export function PhotoViewer({ src, alt, closing = false, onClose, onClosed, overlay }: InspectionPhoto & {
+  overlay?: ReactNode;
   closing?: boolean; onClose(): void; onClosed?(): void;
 }) {
   const [view, setView] = useState(initialView);
@@ -157,7 +158,8 @@ export function PhotoViewer({ src, alt, closing = false, onClose, onClosed }: In
       if (closing && event.target === event.currentTarget && event.animationName === "vision-photo-fade-out") onClosed?.();
     }}
     onKeyDown={event => {
-      if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
+      // Embedded viewers share the parent dialog's tab loop with its controls.
+      if (overlay !== undefined || event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
       const first = viewport.current;
       const last = closeButton.current;
       if (event.target !== (event.shiftKey ? first : last)) return;
@@ -176,10 +178,13 @@ export function PhotoViewer({ src, alt, closing = false, onClose, onClosed }: In
         {failed ? "照片加载失败" : "正在加载照片…"}
       </p>}
       {!failed && <div className="vision-photo-stage" style={{ "--photo-ratio": aspectRatio ?? 1 } as CSSProperties}>
-        <img ref={image} src={src} alt={alt} draggable={false} data-loading={aspectRatio === null || undefined}
-          style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})` }}
-          onLoad={event => setAspectRatio(event.currentTarget.naturalWidth / event.currentTarget.naturalHeight)}
-          onError={() => { setAspectRatio(null); setFailed(true); }} />
+        <div className="vision-photo-plane" data-zoomed={view.zoom > 1.1 || undefined}
+          style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})` }}>
+          <img ref={image} src={src} alt={alt} draggable={false} data-loading={aspectRatio === null || undefined}
+            onLoad={event => setAspectRatio(event.currentTarget.naturalWidth / event.currentTarget.naturalHeight)}
+            onError={() => { setAspectRatio(null); setFailed(true); }} />
+          {aspectRatio && overlay}
+        </div>
       </div>}
     </div>
     <div className="vision-photo-tools" role="group" aria-label="照片预览操作">

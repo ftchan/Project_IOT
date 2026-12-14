@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Button, Notice, Panel } from "./common";
+import { LabPage } from "./LabPage";
 import { defaultPlayback, loadRuleAnswer, replyApi, replyError, ruleUrl, type AISettings, type PlaybackSettings, type ReplyConfig,
   type ReplyRule, type RuleDraft, type SpeechEngine } from "./speechReplies";
 import { useSpeechPlayback, type KokoroVoice } from "./useSpeechPlayback";
@@ -362,13 +363,7 @@ export default function SpeechReplyWorkbench() {
     setProblem("");
   }
 
-  return <section className="speech-workbench vision-workbench" aria-labelledby="speech-workbench-heading">
-    <header className="vision-title">
-      <div className="vision-title-copy">
-        <h1 id="speech-workbench-heading">语音回复</h1>
-        <p className="developer-page-desc">为手动输入和语音转写设置回复。整句匹配优先，其次匹配最长的关键词。</p>
-      </div>
-    </header>
+  return <LabPage tool="speech" className="speech-workbench">
     {problem && !editOpen && !pendingDelete && <Notice>{problem}</Notice>}
     {notice && <p className="speech-feedback-banner" role="status">{notice}</p>}
     {!config && (problem
@@ -483,5 +478,5 @@ export default function SpeechReplyWorkbench() {
         </DialogFooter>
       </DialogContent>
     </Dialog>
-  </section>;
+  </LabPage>;
 }

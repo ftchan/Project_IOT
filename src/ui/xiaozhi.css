@@ -1,0 +1,63 @@
+.xiaozhi { container-type: inline-size; }
+.xiaozhi-controls { display: flex; flex-wrap: wrap; gap: 8px; }
+.xiaozhi-view { border: 1px solid var(--ef-rule); background: var(--ef-panel); border-radius: var(--radius); overflow: hidden; }
+.xiaozhi-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: clamp(400px, calc(100dvh - var(--body-top) - 3.2rem - 165px), 780px);
+  background-color: var(--ef-paper);
+  background-image: radial-gradient(var(--ef-rule) .85px, transparent 1px);
+  background-size: 20px 20px;
+  background-position: center;
+}
+.xiaozhi-stage canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: grab;
+  outline-offset: -3px;
+}
+.xiaozhi-stage canvas:active { cursor: grabbing; }
+.xiaozhi-caption {
+  position: absolute;
+  top: 1rem;
+  left: 1rem;
+  display: grid;
+  gap: 4px;
+  pointer-events: none;
+}
+.xiaozhi-caption span {
+  color: var(--ef-ink-2);
+  font-size: var(--ef-size-secondary);
+  font-weight: 550;
+}
+.xiaozhi-caption strong { display: flex; align-items: center; gap: 8px; }
+.xiaozhi-caption strong::before { content: ""; width: .5rem; height: .5rem; border-radius: 50%; background: var(--ef-signal); }
+.xiaozhi-zoom { position: absolute; right: 14px; bottom: 14px; display: grid; gap: 4px; }
+.xiaozhi-zoom .button { background: var(--ef-panel); box-shadow: var(--shadow-panel); width: 44px; min-height: 44px; padding: 0; }
+.xiaozhi-actions {
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 8px;
+  border-top: 1px solid var(--ef-rule);
+  padding: 14px;
+}
+.xiaozhi-actions .button { padding: 6px 4px; min-height: 48px; }
+.xiaozhi .button svg { width: 16px; height: 16px; }
+@container (width < 49rem) {
+  .xiaozhi-actions { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .xiaozhi-stage { height: clamp(360px, 100cqw, 55dvh); }
+}
+@container (width < 30rem) {
+  .xiaozhi-actions { padding: 8px; gap: 6px; }
+  .xiaozhi-actions .button { flex-direction: column; gap: 2px; }
+  .xiaozhi-caption { inset: 10px auto auto 10px; gap: 0; }
+  .xiaozhi-zoom { right: 8px; bottom: 8px; }
+}
+@media (max-width: 720px) {
+  .xiaozhi { padding-bottom: 64px; }
+  .xiaozhi-stage canvas { touch-action: pan-y; }
+}

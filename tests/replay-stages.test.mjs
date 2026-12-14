@@ -4,7 +4,8 @@ import { createServer } from "vite";
 
 test("replay chapters use recorded boundaries and preserve gaps and repeat visits", async t => {
   const vite = await createServer({
-    configFile: false, appType: "custom",
+    configFile: false, cacheDir: "node_modules/.vite-replay-stages-test", appType: "custom",
+    optimizeDeps: { noDiscovery: true, include: [] },
     server: { middlewareMode: true, ws: false, hmr: false, watch: null },
   });
   t.after(() => vite.close());

@@ -1,4 +1,4 @@
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, History } from "lucide-react";
 import { Popover } from "radix-ui";
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -95,7 +95,8 @@ export function InspectionRecordPicker({ selection, onSelect, records, recordsEr
   const captured = records ?? [];
   const captureOptions = selectedRecord && !captured.some(record => record.id === selectedRecord.id)
     ? [selectedRecord, ...captured] : captured;
-  const label = selectedId ?? (selectedRecord ? captureLabel(selectedRecord) : operation ? operationLabel : "最新采集");
+  const label = selection.kind === "announcement" ? `${selection.event.cycleId} · 播报回看`
+    : selectedId ?? (selectedRecord ? captureLabel(selectedRecord) : operation ? operationLabel : "最新采集");
 
   function select(value: InspectionSelection) {
     onSelect(value);
@@ -109,6 +110,7 @@ export function InspectionRecordPicker({ selection, onSelect, records, recordsEr
     <Popover.Trigger asChild>
       <Button variant="outline" className="inspection-picker-trigger inspection-record-select" aria-label="作业记录"
         aria-describedby={labelId}>
+        <History size={16} aria-hidden="true" />
         <span id={labelId} title={label}>{label}</span><ChevronDown aria-hidden="true" />
       </Button>
     </Popover.Trigger>
@@ -123,8 +125,8 @@ export function InspectionRecordPicker({ selection, onSelect, records, recordsEr
         {!search && <div className="inspection-picker-current">
           <button type="button" className="inspection-picker-option" aria-current={selection.kind === "latest" || undefined}
             onClick={() => select({ kind: "latest" })}>最新采集</button>
-          {operation && <button type="button" className="inspection-picker-option" aria-current onClick={() => setOpen(false)}>
-            {operationLabel}
+          {(operation || selection.kind === "announcement") && <button type="button" className="inspection-picker-option" aria-current onClick={() => setOpen(false)}>
+            {label}
           </button>}
         </div>}
         <p className="inspection-picker-heading">往期作业</p>

@@ -6,30 +6,39 @@
 @custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
 
 @theme inline {
-  --color-background: var(--ef-paper);
-  --color-foreground: var(--ef-ink);
-  --color-card: var(--ef-panel);
-  --color-card-foreground: var(--ef-ink);
-  --color-popover: var(--ef-panel);
-  --color-popover-foreground: var(--ef-ink);
-  --color-muted: var(--ef-chip);
-  --color-muted-foreground: var(--ef-ink-2);
-  --color-primary: var(--ef-ink);
-  --color-primary-foreground: var(--ef-panel);
-  --color-secondary: var(--ef-chip);
-  --color-secondary-foreground: var(--ef-ink);
-  --color-accent: var(--ef-signal);
-  --color-accent-foreground: var(--ef-on-signal);
-  --color-destructive: var(--ef-danger);
-  --color-border: var(--ef-rule);
-  --color-input: var(--ef-rule);
-  --color-ring: var(--ef-trace);
+  --font-sans: var(--ef-font-ui);
+  --font-mono: var(--ef-font-mono);
+  --text-xs: var(--ef-size-caption);
+  --text-sm: var(--ef-size-secondary);
+  --text-base: var(--ef-size-body);
+  --text-lg: var(--ef-size-heading);
+  --text-xl: var(--ef-size-title);
+  --text-2xl: var(--ef-size-display);
 
-  --radius-xs: 0px;
-  --radius-sm: 0px;
-  --radius-md: 0px;
-  --radius-lg: 0px;
-  --radius-xl: 0px;
-  --radius-2xl: 0px;
-  --radius-3xl: 0px;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --radius-xs: calc(var(--radius) - 6px);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 2px);
+  --radius-2xl: calc(var(--radius) + 6px);
+  --radius-3xl: calc(var(--radius) + 10px);
 }

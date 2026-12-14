@@ -1,4 +1,4 @@
-export async function startBrowserMicrophone(signal: AbortSignal, onAudio: (frame: ArrayBuffer) => void,
+export async function startBrowserMicrophone(signal: AbortSignal,
   onInterrupted: (message: string) => void) {
   if (!navigator.mediaDevices?.getUserMedia || typeof AudioContext !== "function" || typeof AudioWorkletNode !== "function") {
     throw new Error("当前浏览器无法使用麦克风，请用支持麦克风的浏览器打开本机页面。");
@@ -52,7 +52,6 @@ export async function startBrowserMicrophone(signal: AbortSignal, onAudio: (fram
     signal.throwIfAborted();
     source = context.createMediaStreamSource(device);
     processor = new AudioWorkletNode(context, "speech-input", { channelCount: 1, channelCountMode: "explicit" });
-    processor.port.onmessage = ({ data }: MessageEvent<ArrayBuffer>) => onAudio(data);
     processor.onprocessorerror = () => onInterrupted("浏览器音频处理已中断，请重新开启监听。");
     for (const track of device.getAudioTracks()) {
       if (track.readyState === "ended") throw new Error("麦克风已断开，请重新连接后开启监听。");
@@ -61,7 +60,7 @@ export async function startBrowserMicrophone(signal: AbortSignal, onAudio: (fram
     // Keep the processor scheduled with its silent output.
     source.connect(processor);
     processor.connect(context.destination);
-    return Math.round(context.sampleRate);
+    return { rate: Math.round(context.sampleRate), port: processor.port };
   } catch (error) {
     close();
     if (error instanceof DOMException) {

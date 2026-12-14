@@ -3,48 +3,45 @@ import { replyError, ruleUrl, type RuleMatch } from "./speechReplies";
 
 export type KokoroVoice = { id: string; name: string; group: "female" | "male" };
 type ResumeMode = "standby" | "listening";
-type Playback = {
-  controller: AbortController;
-  pauseRequested?: boolean;
-  resumeDelayMs?: number;
+type SpeechOptions = {
   afterMode?: ResumeMode;
   silentOnError?: boolean;
   inspection?: boolean;
   operation?: boolean;
+  onStarted?: () => void;
   onFinished?: SpeechFinished;
+  shouldPlay?: () => boolean;
+  cancellation?: AbortSignal;
+};
+type Playback = SpeechOptions & {
+  controller: AbortController;
+  pauseRequested?: boolean;
+  resumeDelayMs?: number;
   stop?: () => void;
 };
 type SystemRequest = {
   phrases: ReadableStream<string>;
   rate: number;
   signal: AbortSignal;
-  afterMode?: ResumeMode;
-  silentOnError?: boolean;
   cancel(): void;
 };
 type AudioRequest = (
   | {
     url: string;
     body: object;
-    afterMode?: ResumeMode;
     cacheKey?: string;
     fallbackText?: string;
     fallbackRate?: number;
-    silentOnError?: boolean;
   }
   | {
     wavBytes: ArrayBuffer;
-    afterMode?: ResumeMode;
     fallbackText?: string;
     fallbackRate?: number;
-    silentOnError?: boolean;
   }
-  | { audio: string; afterMode?: ResumeMode; silentOnError?: boolean }
+  | { audio: string }
   | SystemRequest
-) & { inspection?: boolean; operation?: boolean; onFinished?: SpeechFinished; shouldPlay?: () => boolean };
+) & SpeechOptions;
 type SpeechFinished = (played: boolean, problem?: string) => void;
-const storageKey = "iot.speech.voice";
-const volumeStorageKey = "iot.speech.volume";
 const defaultVolume = 1.8;
 const minVolume = 0;
 const maxVolume = 3;
@@ -52,8 +49,8 @@ const speechApi = "/api/v1/speech";
 const sentenceBreak = /[。！？!?；;\n]+/gu;
 const initialism = /(?<![A-Za-z0-9])(?:ABB|PLC|TCP|UV|PCB|I\/O)(?![A-Za-z0-9])/gi;
 
-function storedVoice() {
-  try { return localStorage.getItem(storageKey) ?? ""; }
+function storedVoice(key: string) {
+  try { return localStorage.getItem(key) ?? ""; }
   catch { return ""; }
 }
 
@@ -61,9 +58,9 @@ function clampVolume(value: number) {
   return Number.isFinite(value) ? Math.min(maxVolume, Math.max(minVolume, Math.round(value * 100) / 100)) : defaultVolume;
 }
 
-function storedVolume() {
+function storedVolume(key: string) {
   try {
-    const raw = localStorage.getItem(volumeStorageKey);
+    const raw = localStorage.getItem(key);
     if (raw === null) return defaultVolume;
     return clampVolume(Number(raw));
   } catch {
@@ -118,11 +115,14 @@ export function useSpeechPlayback(
   resume: () => void,
   enabled = true,
   resumeListening?: () => void,
+  companion = false,
 ) {
+  const storageKey = companion ? "iot.speech.companion.voice" : "iot.speech.voice";
+  const volumeStorageKey = companion ? "iot.speech.companion.volume" : "iot.speech.volume";
   const [catalog, setCatalog] = useState<KokoroVoice[] | null>(null);
   const [catalogProblem, setCatalogProblem] = useState("");
-  const [selected, setSelected] = useState(storedVoice);
-  const [volume, setVolumeState] = useState(storedVolume);
+  const [selected, setSelected] = useState(() => storedVoice(storageKey));
+  const [volume, setVolumeState] = useState(() => storedVolume(volumeStorageKey));
   const [status, setStatus] = useState<"preparing" | "playing" | null>(null);
   const [wakeSpeaking, setWakeSpeaking] = useState(false);
   const [message, setMessage] = useState("");
@@ -175,7 +175,7 @@ export function useSpeechPlayback(
   }, [enabled]);
 
   const voices = catalog ?? [];
-  const voice = voices.find(item => item.id === selected) ?? voices[0];
+  const voice = voices.find(item => item.id === selected) ?? (companion ? voices[1] : undefined) ?? voices[0];
   const loading = catalog === null;
 
   function select(id: string) {
@@ -272,7 +272,7 @@ export function useSpeechPlayback(
     void fetch(speechApi + "/synthesis", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ voice: voiceId, text: phrase }),
+      body: JSON.stringify({ voice: voiceId, text: phrase, waitForTurn: true }),
     })
       .then(response => (response.ok ? response.arrayBuffer() : null))
       .then(bytes => {
@@ -355,14 +355,7 @@ export function useSpeechPlayback(
     playNext();
   }
 
-  function streamSystem(rate: number, options?: {
-    afterMode?: ResumeMode;
-    silentOnError?: boolean;
-    inspection?: boolean;
-    operation?: boolean;
-    onFinished?: SpeechFinished;
-    shouldPlay?: () => boolean;
-  }) {
+  function streamSystem(rate: number, options?: SpeechOptions) {
     let pending = "";
     let queued = false;
     let closed = false;
@@ -372,12 +365,7 @@ export function useSpeechPlayback(
       phrases: new ReadableStream({ start(value) { writer = value; } }),
       rate,
       signal: controller.signal,
-      afterMode: options?.afterMode,
-      silentOnError: options?.silentOnError,
-      inspection: options?.inspection,
-      operation: options?.operation,
-      onFinished: options?.onFinished,
-      shouldPlay: options?.shouldPlay,
+      ...options,
       cancel: () => controller.abort(),
     };
     pendingSystem.current.add(request.cancel);
@@ -433,20 +421,29 @@ export function useSpeechPlayback(
   }
 
   function enqueueInspection(text: string, settings: { engine: "system" | "backend"; speed: number },
-    onFinished: SpeechFinished, shouldPlay?: () => boolean, operation = false) {
+    onFinished: SpeechFinished, shouldPlay?: () => boolean, operation = false, onStarted?: () => void, cancellation?: AbortSignal) {
     if (volumeRef.current === 0) {
       onFinished(false, "语音已静音。调高产线助手的音量后可重播。");
       return;
     }
+    const options = { inspection: true, operation, onStarted, onFinished, shouldPlay, cancellation };
     if (settings.engine === "system") {
-      const stream = streamSystem(settings.speed, { inspection: true, operation, onFinished, shouldPlay });
+      const stream = streamSystem(settings.speed, options);
       stream.send(text);
       stream.close();
       return;
     }
     queue.current.push({ url: speechApi + "/synthesis", body: { voice: voice?.id ?? "3", text, waitForTurn: true },
-      inspection: true, operation, onFinished, shouldPlay });
+      ...options });
     playNext();
+  }
+
+  function markPlaying(job: Playback) {
+    if (active.current !== job) return;
+    setStatus("playing");
+    // System speech can start several phrases for a single queued request.
+    job.onStarted?.();
+    job.onStarted = undefined;
   }
 
   function speakPhrase(synthesis: SpeechSynthesis, text: string, voice: SpeechSynthesisVoice, rate: number, job: Playback) {
@@ -465,7 +462,7 @@ export function useSpeechPlayback(
       };
       utterance.onstart = () => {
         window.clearTimeout(startTimer);
-        if (active.current === job) setStatus("playing");
+        markPlaying(job);
       };
       utterance.onend = () => { reset(); resolve(); };
       utterance.onerror = event => {
@@ -539,6 +536,7 @@ export function useSpeechPlayback(
       silentOnError: request.silentOnError,
       inspection: request.inspection,
       operation: request.operation,
+      onStarted: request.onStarted,
       onFinished: request.onFinished,
     };
     active.current = job;
@@ -552,6 +550,8 @@ export function useSpeechPlayback(
     };
 
     const cancel = () => complete(false);
+    if (request.cancellation?.aborted) { cancel(); return false; }
+    request.cancellation?.addEventListener("abort", cancel, { once: true, signal: job.controller.signal });
     if ("phrases" in request) request.signal.addEventListener("abort", cancel, { once: true });
     try {
       await acquireSpeechOutput(job.controller.signal);
@@ -610,7 +610,7 @@ export function useSpeechPlayback(
         // Give the device buffer and the acoustic tail time to clear before reopening the mic.
         const outputLatency = (context.baseLatency || 0) + (context.outputLatency || 0.05);
         job.resumeDelayMs = Math.ceil(outputLatency * 1000) + (job.afterMode === "listening" ? 120 : 60);
-        setStatus("playing");
+        markPlaying(job);
         return true;
       } catch (audioError) {
         if (fallbackText && active.current === job && !job.controller.signal.aborted) {

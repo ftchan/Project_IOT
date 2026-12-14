@@ -1,4 +1,8 @@
-import { Check, ChevronDown, ChevronRight, CircuitBoard, PanelRight, Pause, Play, Repeat, RotateCcw, Square, Workflow } from "lucide-react";
+import {
+  Box, Check, ChevronDown, ChevronRight, CircuitBoard, PanelsTopLeft, PanelRightClose,
+  PanelRightOpen, Pause, Play, Repeat, RotateCcw, ScanLine, Search, SlidersHorizontal,
+  Square, SquareTerminal, Timer, Workflow,
+} from "lucide-react";
 import {
   useEffect,
   useMemo,
@@ -23,6 +27,7 @@ import { controlBlueprintRun, pulseBlueprintStart, saveRemoteBlueprint } from ".
 import {
   clamp,
   DURATION,
+  fmtTime,
   formatDuration,
   LINE_API,
   PLC_START_SIGNAL,
@@ -48,9 +53,10 @@ import {
   formatJointAngle,
   Panel,
   ViewportTools,
+  isGripperTracking,
   liveOperationLabel,
   workpieceEndLabel,
-  type Mode,
+  type MonitorReadings,
 } from "./common";
 import { InspectionPanel, type InspectionSelection } from "./InspectionPanel";
 import { HmiMonitor } from "./HmiMonitor";
@@ -60,12 +66,12 @@ import type { SpeechCommandHandler } from "./useLocalSpeech";
 import "./monitor.css";
 
 const monitorTabs = [
-  { id: "production", label: "产品监控" },
-  { id: "inspection", label: "视觉质检" },
-  { id: "program", label: "程序监控" },
-  { id: "hmi", label: "HMI 监控" },
+  { id: "production", label: "产品监控", icon: Box },
+  { id: "inspection", label: "视觉质检", icon: ScanLine },
+  { id: "program", label: "程序监控", icon: SquareTerminal },
+  { id: "hmi", label: "HMI 监控", icon: PanelsTopLeft },
 ] as const;
-const ioDebugTab = { id: "io-debug", label: "I/O 调试" } as const;
+const ioDebugTab = { id: "io-debug", label: "I/O 调试", icon: SlidersHorizontal } as const;
 export type MonitorTab = (typeof monitorTabs)[number]["id"] | typeof ioDebugTab.id;
 export type MonitorEntry = "waiting" | "revealing" | "enter" | "static";
 
@@ -73,11 +79,7 @@ function waitingForEntry(entry: MonitorEntry) {
   return entry === "waiting" || entry === "revealing";
 }
 
-interface Props {
-  mode: Mode;
-  frame: Frame | null;
-  abbLive: AbbLiveData | null;
-  plcIO: PlcBits | null;
+interface Props extends MonitorReadings {
   plcRegisters: PlcRegisters | null;
   lastPlcReadings: PlcReadings | null;
   entry: MonitorEntry;
@@ -92,7 +94,6 @@ interface Props {
   playbackCycle?: Cycle;
   showCapture(seq: 1 | 2, cycleId?: string): void;
   trace: boolean;
-  workcell: WorkcellStatus | null;
   blueprintTelemetry: BlueprintLiveTelemetry | null;
   onTrace(): void;
   onReset(): void;
@@ -105,11 +106,7 @@ interface Props {
   onOpenBlueprint(): void;
 }
 
-function SectionHead({
-  id,
-  title,
-  meta,
-}: {
+function SectionHead({ id, title, meta }: {
   id: string;
   title: string;
   meta?: ReactNode;
@@ -117,10 +114,7 @@ function SectionHead({
   return (
     <div className="monitor-section-head">
       <h3 id={id}>{title}</h3>
-      <span className="monitor-section-rule" aria-hidden="true" />
-      {meta !== undefined && meta !== null && (
-        <span className="monitor-section-meta ef-field">{meta}</span>
-      )}
+      {meta != null && <span className="monitor-section-meta ef-field">{meta}</span>}
     </div>
   );
 }
@@ -129,19 +123,19 @@ function JointReading({ index, angle }: { index: number; angle?: number }) {
   const width = clamp(Math.abs(angle ?? 0) / 180) * 50;
   return (
     <div className="joint-cell">
-      <div className="joint-head">
-        <dt>J{index + 1}</dt>
-        <dd className="joint-angle">{formatJointAngle(angle)}</dd>
-      </div>
-      <span className="joint-track" aria-hidden="true">
-        {angle !== undefined && angle !== 0 && (
-          <span
-            className="joint-fill"
-            data-negative={angle < 0}
-            style={{ width: `${width}%` }}
-          />
-        )}
-      </span>
+      <dt>J{index + 1}</dt>
+      <dd>
+        <span className="joint-track" aria-hidden="true">
+          {angle !== undefined && angle !== 0 && (
+            <span
+              className="joint-fill"
+              data-negative={angle < 0}
+              style={{ width: `${width}%` }}
+            />
+          )}
+        </span>
+        <span className="joint-angle">{formatJointAngle(angle)}</span>
+      </dd>
     </div>
   );
 }
@@ -248,42 +242,39 @@ function BlueprintBar({
               <Square size={12} aria-hidden="true" />
             </button>
           </div>
-          <div className="monitor-blueprint-right">
-            <span className="bp-bar-sep" role="separator" aria-orientation="vertical" />
-            <div className="monitor-blueprint-utils" role="group" aria-label="运行参数与编排">
-              <button
-                type="button"
-                className="bp-bar-chip"
-                disabled={busy || !workcell}
-                aria-pressed={loop}
-                title={loop ? "当前：循环运行（点击切为单次）" : "当前：单次运行（点击切为循环）"}
-                onClick={() => void trigger(isRunning ? "resume" : "pause", { loop: !loop })}
-              >
-                <Repeat size={12} aria-hidden="true" />
-                <span>{loop ? "循环" : "单次"}</span>
-              </button>
-              <button
-                type="button"
-                className="bp-bar-chip bp-bar-speed"
-                disabled={busy || !workcell}
-                title="切换播放倍速"
-                onClick={() => {
-                  const nextSpeed = speed >= 2 ? 0.5 : speed >= 1 ? 2 : 1;
-                  void trigger(isRunning ? "resume" : "pause", { speed: nextSpeed });
-                }}
-              >
-                {speed}×
-              </button>
-              <button
-                type="button"
-                className="bp-bar-chip"
-                title="前往作业蓝图编排积木"
-                onClick={onOpenBlueprint}
-              >
-                <Workflow size={12} aria-hidden="true" />
-                <span>编排</span>
-              </button>
-            </div>
+          <div className="monitor-blueprint-utils" role="group" aria-label="运行参数与编排">
+            <button
+              type="button"
+              className="bp-bar-chip"
+              disabled={busy || !workcell}
+              aria-pressed={loop}
+              title={loop ? "当前：循环运行（点击切为单次）" : "当前：单次运行（点击切为循环）"}
+              onClick={() => void trigger(isRunning ? "resume" : "pause", { loop: !loop })}
+            >
+              <Repeat size={12} aria-hidden="true" />
+              <span>{loop ? "循环" : "单次"}</span>
+            </button>
+            <button
+              type="button"
+              className="bp-bar-chip bp-bar-speed"
+              disabled={busy || !workcell}
+              title="切换播放倍速"
+              onClick={() => {
+                const nextSpeed = speed >= 2 ? 0.5 : speed >= 1 ? 2 : 1;
+                void trigger(isRunning ? "resume" : "pause", { speed: nextSpeed });
+              }}
+            >
+              {speed}×
+            </button>
+            <button
+              type="button"
+              className="bp-bar-chip"
+              title="前往作业蓝图编排积木"
+              onClick={onOpenBlueprint}
+            >
+              <Workflow size={12} aria-hidden="true" />
+              <span>编排</span>
+            </button>
           </div>
         </div>
         <div className="bp-signals-pane" aria-label="当前触发信号反馈">
@@ -368,7 +359,7 @@ function AbbControllerSection({ abbLive, workcell }: { abbLive: AbbLiveData | nu
       </dl>
       {online && (
         <div className="abb-live-meta ef-field">
-          <span>{ROBOT_STATE_SIGNAL}={abbLive?.goShuchu ?? "—"} · {robotStateLabel(abbLive?.goShuchu)}</span>
+          <span>{ROBOT_STATE_SIGNAL}={abbLive?.goShuchu ?? "—"} │ {robotStateLabel(abbLive?.goShuchu)}</span>
           <span>程序 {abbLive?.program || "未加载"}</span>
           {abbLive?.line !== undefined && <span>第 {abbLive.line} 行</span>}
           {tcpText && <span>TCP {tcpText}</span>}
@@ -504,7 +495,7 @@ function AbbSignalsSection({ abbLive, workcell }: { abbLive: AbbLiveData | null;
           meta={enriched.length > 0 ? `DI ${diHigh}/${diList.length} │ DO ${doHigh}/${doList.length}` : "0 路"}
         />
         {enriched.length === 0 ? (
-          <div className="abb-empty-state ef-hatch-fill">
+          <div className="abb-empty-state">
             <p>连接机器人控制器后，将按功能分组实时显示全部 DI / DO 信号与电平状态。</p>
           </div>
         ) : (
@@ -524,30 +515,30 @@ function AbbSignalsSection({ abbLive, workcell }: { abbLive: AbbLiveData | null;
                     <em className="ef-field">{item.count}</em>
                   </button>
                 ))}
-                <button
-                  type="button"
-                  className="abb-ef-chip io-sort-chip"
-                  data-active={highFirst || undefined}
-                  aria-pressed={highFirst}
-                  onClick={() => setHighFirst(v => !v)}
-                >
-                  <span>高电平置顶</span>
-                </button>
               </div>
               <label className="io-search-box">
-                <span className="io-search-prefix" aria-hidden="true">//</span>
+                <Search className="io-search-prefix" size={15} aria-hidden="true" />
                 <input
                   type="search"
                   className="abb-io-search"
-                  placeholder="筛选变量名、中文说明或联动 PLC 地址…"
+                  placeholder="搜索变量名、说明或 PLC 地址"
                   aria-label="筛选 DI / DO 变量名"
                   value={query}
                   onChange={event => setQuery(event.target.value)}
                 />
               </label>
+              <button
+                type="button"
+                className="abb-ef-chip io-sort-chip"
+                data-active={highFirst || undefined}
+                aria-pressed={highFirst}
+                onClick={() => setHighFirst(v => !v)}
+              >
+                <span>高电平置顶</span>
+              </button>
             </div>
             {groupEntries.length === 0 ? (
-              <div className="abb-empty-state ef-hatch-fill">
+              <div className="abb-empty-state">
                 <p>当前筛选条件下没有匹配的 DI / DO 变量。</p>
               </div>
             ) : (
@@ -746,12 +737,12 @@ function PlcLiveSection({ plcIO, plcRegisters, workcell }: {
           meta={online ? `I ${iHigh} │ Q ${qHigh} │ M ${mHigh} │ V ${vHigh}` : "未连接"}
         />
         {!online ? (
-          <div className="abb-empty-state ef-hatch-fill">
+          <div className="abb-empty-state">
             <p>连接西门子 S7-200 SMART PLC 后，将按工位分组实时显示运行模式与 I / Q / M / V 点位状态。</p>
           </div>
         ) : (
           <>
-            <dl className="status-matrix">
+            <dl className="status-matrix plc-readings">
               <div className="status-matrix-cell" data-tone="standby">
                 <dt>急停输入</dt>
                 <dd>
@@ -787,30 +778,30 @@ function PlcLiveSection({ plcIO, plcRegisters, workcell }: {
                     <em className="ef-field">{item.count}</em>
                   </button>
                 ))}
-                <button
-                  type="button"
-                  className="abb-ef-chip io-sort-chip"
-                  data-active={highFirst || undefined}
-                  aria-pressed={highFirst}
-                  onClick={() => setHighFirst(v => !v)}
-                >
-                  <span>高电平置顶</span>
-                </button>
               </div>
               <label className="io-search-box">
-                <span className="io-search-prefix" aria-hidden="true">//</span>
+                <Search className="io-search-prefix" size={15} aria-hidden="true" />
                 <input
                   type="search"
                   className="abb-io-search"
-                  placeholder="筛选地址、名称或分组（如 VD702、夹爪、龙门）…"
+                  placeholder="搜索地址、名称或分组"
                   aria-label="筛选 PLC 点位"
                   value={query}
                   onChange={event => setQuery(event.target.value)}
                 />
               </label>
+              <button
+                type="button"
+                className="abb-ef-chip io-sort-chip"
+                data-active={highFirst || undefined}
+                aria-pressed={highFirst}
+                onClick={() => setHighFirst(v => !v)}
+              >
+                <span>高电平置顶</span>
+              </button>
             </div>
             {groupEntries.length === 0 ? (
-              <div className="abb-empty-state ef-hatch-fill">
+              <div className="abb-empty-state">
                 <p>当前筛选条件下没有匹配的 PLC 点位。</p>
               </div>
             ) : (
@@ -888,8 +879,7 @@ function ProductPanel({
   const liveStage = mode === "following" && workcell?.liveRunning ? workcell.liveStage : null;
   const liveEnd = mode === "following" && !debugActive && !frame ? workcell?.liveEnd : null;
   const stopped = mode === "following" && !debugActive && !frame && workcell?.liveStopped;
-  const grippersOnly = mode === "following" && !debugActive && !frame && workcell?.liveMode === "manual" &&
-    !workcell.liveRunning && !liveEnd;
+  const grippersOnly = isGripperTracking(mode, frame, workcell);
   const activeStageIndex = frame?.stageIndex ?? activeBlueprint?.stageIndex ?? STEPS.findIndex(step => step.id === liveStage);
   const elapsedDisplay = frame?.elapsed ?? activeBlueprint?.elapsed ?? liveEnd?.elapsed ?? (liveStage ? workcell?.liveElapsed ?? null : null);
   const jointAngles = frame?.abb.joints ?? abbLive?.joints ?? activeBlueprint?.joints;
@@ -904,12 +894,7 @@ function ProductPanel({
         : `${activeBlueprint.stepIndex + 1}/${activeBlueprint.stepCount} │ ${activeBlueprint.stepLabel}`
     : liveOperationLabel(workcell, abbLive);
 
-  const abbOnline = Boolean(abbLive) && workcell?.abb === "online";
   const plcOnline = Boolean(plcIO) && workcell?.plc === "online";
-  const abbOp = abbOnline ? abbOpModeInfo(abbLive?.opMode) : null;
-  const abbTone = !abbOnline ? "standby" : abbOp?.tone === "warn" ? "warn" : abbLive?.running ? "active" : "ready";
-  const plcTone = !plcOnline ? "standby" : workcell?.liveStopped ? "warn" : workcell?.liveRunning ? "active" : "ready";
-
   const robotSignals = normalizeAbbSignals(abbLive);
   const robotHighList = robotSignals.filter(sig => Boolean(sig.value));
   const plcAllPoints = normalizePlcPoints(plcIO, plcRegisters, plcOnline);
@@ -932,7 +917,6 @@ function ProductPanel({
 
   return (
     <>
-      {/* Zone 1: Read-only live status hero (rectangular, never cut-corner) */}
       <section className="production-hero" aria-label="当前作业摘要" data-progress={activeBlueprint ? "true" : undefined}>
         <div className="production-hero-main">
           <div className="production-summary-main">
@@ -943,32 +927,15 @@ function ProductPanel({
                 STEPS[activeStageIndex]?.label ?? frame?.stage ?? activeBlueprint?.stepLabel ??
                 (abbLive ? abbLive.running ? "机器人实机运行" : "机器人实机待机" : "等待数据")}
             </h2>
-            <p className="production-summary-sub" role="status">{statusSubtitle}</p>
           </div>
           {!grippersOnly && <div className="production-summary-time">
-            <span className="production-summary-label">作业时长</span>
-            <strong className="production-time">{formatDuration(elapsedDisplay)}</strong>
+            <span className="production-summary-label"><Timer size={14} aria-hidden="true" />作业时长</span>
+            <strong className="production-time" aria-label={formatDuration(elapsedDisplay)}>
+              {elapsedDisplay != null && Number.isFinite(elapsedDisplay) ? fmtTime(elapsedDisplay) : "—"}
+            </strong>
           </div>}
         </div>
-        <div className="production-device-bar" aria-label="现场控制器联机状态">
-          <div className="production-device-item">
-            <span className="production-device-name">机器人</span>
-            <span className="ef-state-pill" data-tone={abbTone}>
-              {abbOnline
-                ? `${abbOp?.label ?? "在线"} │ ${!grippersOnly && abbLive?.goShuchu != null ? robotStateLabel(abbLive.goShuchu) :
-                  abbLive?.running ? "运行中" : "待机"}`
-                : "未连接"}
-            </span>
-          </div>
-          <div className="production-device-item">
-            <span className="production-device-name">PLC</span>
-            <span className="ef-state-pill" data-tone={plcTone}>
-              {plcOnline
-                ? workcell?.liveStopped ? "急停" : workcell?.liveRunning ? "运行中" : "在线"
-                : "未连接"}
-            </span>
-          </div>
-        </div>
+        <p className="production-summary-sub" role="status">{statusSubtitle}</p>
         {activeBlueprint && (
           <div className="production-summary-progress" aria-hidden="true">
             <span style={{ width: `${blueprintProgress.toFixed(1)}%` }} />
@@ -976,7 +943,6 @@ function ProductPanel({
         )}
       </section>
 
-      {/* Zone 2: Dedicated interactive simulation controls (cut-corner buttons) */}
       {debugActive && (
         <BlueprintBar
           workcell={workcell}
@@ -985,82 +951,56 @@ function ProductPanel({
         />
       )}
 
-      {/* Zone 3: Level-2 segmented view switcher (Endfield ink-fill active segment) */}
-      <div className="product-subtabs-band">
-        <div
-          className="product-subtabs"
-          role="tablist"
-          aria-label="产品监控子视图"
-          onKeyDown={onSubTabKeyDown}
-        >
-          <button
-            ref={el => { subTabRefs.current.overview = el; }}
-            id="product-tab-overview"
-            type="button"
-            role="tab"
-            className="product-subtab"
-            tabIndex={subTab === "overview" ? 0 : -1}
-            aria-selected={subTab === "overview"}
-            aria-controls="product-panel-overview"
-            onClick={() => setSubTab("overview")}
-          >
-            <span>总览</span>
-          </button>
-          <button
-            ref={el => { subTabRefs.current["robot-io"] = el; }}
-            id="product-tab-robot-io"
-            type="button"
-            role="tab"
-            className="product-subtab"
-            tabIndex={subTab === "robot-io" ? 0 : -1}
-            aria-selected={subTab === "robot-io"}
-            aria-controls="product-panel-robot-io"
-            onClick={() => setSubTab("robot-io")}
-          >
-            <span>机器人 I/O</span>
-            {robotSignals.length > 0 && (
-              <em className="ef-field" data-has-high={robotHighList.length > 0 || undefined}>
-                {robotHighList.length}/{robotSignals.length}
-              </em>
-            )}
-          </button>
-          <button
-            ref={el => { subTabRefs.current["plc-io"] = el; }}
-            id="product-tab-plc-io"
-            type="button"
-            role="tab"
-            className="product-subtab"
-            tabIndex={subTab === "plc-io" ? 0 : -1}
-            aria-selected={subTab === "plc-io"}
-            aria-controls="product-panel-plc-io"
-            onClick={() => setSubTab("plc-io")}
-          >
-            <span>PLC I/O</span>
-            {plcAllPoints.length > 0 && (
-              <em className="ef-field" data-has-high={plcHighList.length > 0 || undefined}>
-                {plcHighList.length}/{plcAllPoints.length}
-              </em>
-            )}
-          </button>
-        </div>
+      {/* Keep the tablist before its panel for keyboard navigation. CSS docks it below the readings. */}
+      <div
+        className="product-subtabs"
+        role="tablist"
+        aria-label="产品监控子视图"
+        onKeyDown={onSubTabKeyDown}
+      >
+        {PRODUCT_SUBTABS.map(id => {
+          const selected = id === subTab;
+          const robot = id === "robot-io";
+          const total = robot ? robotSignals.length : plcAllPoints.length;
+          const high = robot ? robotHighList.length : plcHighList.length;
+          return (
+            <button
+              key={id}
+              ref={el => { subTabRefs.current[id] = el; }}
+              id={`product-tab-${id}`}
+              type="button"
+              role="tab"
+              className="product-subtab"
+              tabIndex={selected ? 0 : -1}
+              aria-selected={selected}
+              aria-controls={`product-panel-${id}`}
+              onClick={() => setSubTab(id)}
+            >
+              <span>{id === "overview" ? "总览" : robot ? "机器人 I/O" : "PLC I/O"}</span>
+              {id !== "overview" && total > 0 && <em className="ef-field">{high}/{total}</em>}
+            </button>
+          );
+        })}
       </div>
 
-      {/* Zone 4: Sub-view content */}
-      {subTab === "overview" && (
-        <div
-          id="product-panel-overview"
-          role="tabpanel"
-          aria-labelledby="product-tab-overview"
-          className="product-subview"
-        >
+      <div
+        key={subTab}
+        id={`product-panel-${subTab}`}
+        role="tabpanel"
+        aria-labelledby={`product-tab-${subTab}`}
+        className="product-content"
+        data-offline={!plcOnline && !abbLive && !frame && !activeBlueprint || undefined}
+        tabIndex={0}
+      >
+        {subTab === "overview" && <>
           {!grippersOnly && <section className="product-section" aria-labelledby="stages-heading">
             <SectionHead
               id="stages-heading"
               title="作业工序"
               meta={activeStageIndex >= 0 ? `${String(activeStageIndex + 1).padStart(2, "0")} / 0${STEPS.length}` : `共 ${STEPS.length} 步`}
             />
-            <table className="production-stages">
-              <thead>
+            <table className="production-stages" aria-label="选择工序聚焦对应工位">
+              <thead className="sr-only">
                 <tr>
                   <th scope="col">工序（点击聚焦）</th>
                   <th scope="col">耗时</th>
@@ -1096,6 +1036,7 @@ function ProductPanel({
                         <button
                           type="button"
                           className="production-stage-label"
+                          title={`聚焦${step.label}`}
                           onFocus={() => onStageHover(index)}
                           onBlur={() => onStageHover(null)}
                         >
@@ -1146,13 +1087,14 @@ function ProductPanel({
               <SectionHead
                 id="gantry-axes-heading"
                 title="龙门滑台"
+                meta="位置 / 速度"
               />
               <dl className="status-matrix">
                 {gantryAxes.map(axis => {
                   const { positionMm, speedMmS } = gantryReading(axis, plcRegisters);
                   return (
                     <div key={axis} className="status-matrix-cell">
-                      <dt>{axis.toUpperCase()} 轴位置 / 速度</dt>
+                      <dt>{axis.toUpperCase()} 轴<span className="sr-only">位置 / 速度</span></dt>
                       <dd>
                         <strong>{positionMm === undefined ? "—" : `${formatPlcNumber.format(positionMm)} mm`}</strong>
                         <span className="ef-field">{speedMmS === undefined ? "—" : `${formatPlcNumber.format(speedMmS)} mm/s`}</span>
@@ -1164,22 +1106,28 @@ function ProductPanel({
             </section>
           )}
 
+          {mode === "paused" && (
+            <Button tone="accent" onClick={onResume} icon={<Play size={15} />}>
+              返回当前作业
+            </Button>
+          )}
+
           {activeHighTotal > 0 && (
             <section className="product-section" aria-labelledby="io-digest-heading">
               <SectionHead
                 id="io-digest-heading"
                 title="当前触发信号"
-                meta={`高电平 ${activeHighTotal} 路`}
+                meta={`非零 ${activeHighTotal} 路`}
               />
-              <ul className="io-digest-tags" aria-label="当前高电平信号">
+              <ul className="io-digest-tags" aria-label="当前非零信号">
                 {robotHighList.slice(0, 4).map(sig => {
                   const meta = lookupRobotIo(sig.name);
                   return (
                     <li key={`r-${sig.name}`} className="io-digest-tag">
                       <code className="ef-field">{sig.name}</code>
-                      {meta?.name && meta.name.toLowerCase() !== sig.name.toLowerCase() && (
-                        <span>{meta.name.replace(/\s*\(.*?\)\s*/g, "")}</span>
-                      )}
+                      <span>{sig.name === ROBOT_STATE_SIGNAL ? robotStateLabel(abbLive?.goShuchu) :
+                        meta?.name.replace(/\s*\(.*?\)\s*/g, "")}</span>
+                      <strong>{sig.value}</strong>
                     </li>
                   );
                 })}
@@ -1187,39 +1135,16 @@ function ProductPanel({
                   <li key={`p-${point.address}`} className="io-digest-tag">
                     <code className="ef-field">{point.address}</code>
                     <span>{point.name}</span>
+                    <strong>{point.value}</strong>
                   </li>
                 ))}
               </ul>
             </section>
           )}
-
-          {mode === "paused" && (
-            <Button tone="accent" onClick={onResume} icon={<Play size={15} />}>
-              返回当前作业
-            </Button>
-          )}
-        </div>
-      )}
-
-      {subTab === "robot-io" && (
-        <div
-          id="product-panel-robot-io"
-          role="tabpanel"
-          aria-labelledby="product-tab-robot-io"
-        >
-          <AbbSignalsSection abbLive={abbLive} workcell={workcell} />
-        </div>
-      )}
-
-      {subTab === "plc-io" && (
-        <div
-          id="product-panel-plc-io"
-          role="tabpanel"
-          aria-labelledby="product-tab-plc-io"
-        >
-          <PlcLiveSection plcIO={plcIO} plcRegisters={plcRegisters} workcell={workcell} />
-        </div>
-      )}
+        </>}
+        {subTab === "robot-io" && <AbbSignalsSection abbLive={abbLive} workcell={workcell} />}
+        {subTab === "plc-io" && <PlcLiveSection plcIO={plcIO} plcRegisters={plcRegisters} workcell={workcell} />}
+      </div>
     </>
   );
 }
@@ -1265,105 +1190,114 @@ function ProgramPanel({ frame, abbLive }: { frame: Frame | null; abbLive: AbbLiv
 
   const opMode = abbOpModeInfo(abbLive?.opMode);
   const ctrl = abbCtrlStateInfo(abbLive?.ctrlState);
-  const programTitle = simulated
-    ? "T_ROB1 │ MainModule / PCB_Dispense"
-    : source
-      ? `${source.task} │ ${source.module}${activeAbb?.routine ? ` / ${activeAbb.routine}` : ""}`
-      : activeAbb?.program
-        ? `${activeAbb.task || "T_ROB1"} │ ${activeAbb.program}`
-        : "等待机器人控制器程序数据";
+  const task = simulated ? "T_ROB1" : source?.task ?? (activeAbb?.task || "T_ROB1");
+  const module = simulated ? "MainModule" : source?.module;
+  const routine = simulated ? "PCB_Dispense" : activeAbb?.routine;
 
   return (
     <section className="rapid-program-panel" aria-labelledby="rapid-program-heading">
-      <SectionHead
-        id="rapid-program-heading"
-        title="运行程序"
-        meta={line !== undefined ? <span className="ef-tag is-current ef-field">第 {line} 行</span> : undefined}
-      />
       <div className="rapid-meta-bar">
-        <div className="rapid-meta-main ef-field">{programTitle}</div>
-        <div className="rapid-meta-footer">
-          <div className="rapid-meta-tags">
-            {abbLive && (
-              <>
-                <span className="ef-state-pill" data-tone={opMode.tone}>{opMode.label}</span>
-                <span className="ef-state-pill" data-tone={ctrl.tone}>{ctrl.label}</span>
-                <span className="ef-state-pill" data-tone={abbLive.running ? "active" : "standby"}>
-                  {abbLive.running ? "运行中" : "已停止"}
-                  {abbLive.speedRatio !== undefined ? ` │ ${abbLive.speedRatio}%` : ""}
-                </span>
-              </>
-            )}
+        <SectionHead
+          id="rapid-program-heading"
+          title="RAPID 程序"
+          meta={abbLive && (
+            <span className="ef-state-pill" data-tone={abbLive.running ? "active" : "standby"}>
+              {abbLive.running ? "运行中" : "已停止"}
+              {abbLive.speedRatio !== undefined ? ` · ${abbLive.speedRatio}%` : ""}
+            </span>
+          )}
+        />
+        {module || activeAbb?.program ? (
+          <dl className="rapid-meta-main">
+            <div><dt>任务</dt><dd>{task}</dd></div>
+            {module
+              ? <div><dt>模块</dt><dd>{module}</dd></div>
+              : <div><dt>程序</dt><dd>{activeAbb?.program}</dd></div>}
+            {module && routine && <div><dt>例程</dt><dd>{routine}</dd></div>}
+          </dl>
+        ) : (
+          <span className="rapid-waiting"><SquareTerminal size={17} aria-hidden />等待机器人控制器程序数据</span>
+        )}
+        {abbLive && <div className="rapid-meta-tags">
+          <span className="ef-state-pill" data-tone={opMode.tone}>{opMode.label}</span>
+          <span className="ef-state-pill" data-tone={ctrl.tone}>{ctrl.label}</span>
+        </div>}
+      </div>
+      <div className="rapid-code-block">
+        {(simulated || line !== undefined || Boolean(source?.lines.length)) && (
+          <div className="rapid-meta-footer">
+            <div className="rapid-meta-tags">
+              <h3>{simulated ? "程序示例" : source?.lines.length ? "程序源码" : "当前语句"}</h3>
+              {line !== undefined && <span className="ef-state-pill" data-tone="current">第 {line} 行</span>}
+              {!simulated && source && source.lines.length > 0 && <span>共 {source.lines.length} 行</span>}
+            </div>
             {!simulated && source && source.lines.length > 0 && (
-              <span className="ef-state-pill ef-field">{source.lines.length} 行</span>
+              <button
+                type="button"
+                className="abb-ef-chip"
+                data-active={followLine || undefined}
+                aria-pressed={followLine}
+                onClick={() => setFollowLine(v => !v)}
+              >
+                <span>跟随当前行</span>
+              </button>
             )}
           </div>
-          {!simulated && source && source.lines.length > 0 && (
-            <button
-              type="button"
-              className="abb-ef-chip"
-              data-active={followLine || undefined}
-              aria-pressed={followLine}
-              onClick={() => setFollowLine(v => !v)}
-            >
-              <span>跟随当前行</span>
-            </button>
-          )}
-        </div>
+        )}
+
+        {simulated && (
+          <ol className="program-lines" aria-label="RAPID 程序示例">
+            {highlightedRapidPreview.map((code, index) => {
+              const lineNumber = RAPID_FIRST_LINE + index;
+              const current = lineNumber === line;
+              return (
+                <li
+                  key={lineNumber}
+                  ref={current ? activeLineRef : undefined}
+                  aria-current={current ? "true" : undefined}
+                >
+                  <span className="program-line-no">{current ? "▶ " : ""}{lineNumber}</span>
+                  <code>{code}</code>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+
+        {!simulated && highlightedSource && highlightedSource.length > 0 && (
+          <ol className="program-lines program-lines-live" aria-label="RAPID 实时程序">
+            {highlightedSource.map((code, index) => {
+              const lineNumber = index + 1;
+              const current = lineNumber === line;
+              return (
+                <li
+                  key={lineNumber}
+                  ref={current ? activeLineRef : undefined}
+                  aria-current={current ? "true" : undefined}
+                >
+                  <span className="program-line-no">{current ? "▶ " : ""}{lineNumber}</span>
+                  <code>{code}</code>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+
+        {!simulated && (!source || source.lines.length === 0) && line !== undefined && (
+          <ol className="program-lines" aria-label="RAPID 当前程序行">
+            <li aria-current="true">
+              <span className="program-line-no">▶ {line}</span>
+              <code>{position?.statement ? highlightRapid(position.statement) : "（已读取当前行号，控制器未开放整模块文本）"}</code>
+            </li>
+          </ol>
+        )}
+
+        {!simulated && (!source || source.lines.length === 0) && line === undefined && (
+          <div className="abb-empty-state">
+            <p>连接机器人控制器后，将在此载入当前运行的 RAPID 模块源码并实时高亮当前执行行。</p>
+          </div>
+        )}
       </div>
-
-      {simulated && (
-        <ol className="program-lines" aria-label="RAPID 程序示例">
-          {highlightedRapidPreview.map((code, index) => {
-            const lineNumber = RAPID_FIRST_LINE + index;
-            const current = lineNumber === line;
-            return (
-              <li
-                key={lineNumber}
-                ref={current ? activeLineRef : undefined}
-                aria-current={current ? "true" : undefined}
-              >
-                <span className="program-line-no">{current ? "▶ " : ""}{lineNumber}</span>
-                <code>{code}</code>
-              </li>
-            );
-          })}
-        </ol>
-      )}
-
-      {!simulated && highlightedSource && highlightedSource.length > 0 && (
-        <ol className="program-lines program-lines-live" aria-label="RAPID 实时程序">
-          {highlightedSource.map((code, index) => {
-            const lineNumber = index + 1;
-            const current = lineNumber === line;
-            return (
-              <li
-                key={lineNumber}
-                ref={current ? activeLineRef : undefined}
-                aria-current={current ? "true" : undefined}
-              >
-                <span className="program-line-no">{current ? "▶ " : ""}{lineNumber}</span>
-                <code>{code}</code>
-              </li>
-            );
-          })}
-        </ol>
-      )}
-
-      {!simulated && (!source || source.lines.length === 0) && line !== undefined && (
-        <ol className="program-lines" aria-label="RAPID 当前程序行">
-          <li aria-current="true">
-            <span className="program-line-no">▶ {line}</span>
-            <code>{position?.statement ? highlightRapid(position.statement) : "（已读取当前行号，控制器未开放整模块文本）"}</code>
-          </li>
-        </ol>
-      )}
-
-      {!simulated && (!source || source.lines.length === 0) && line === undefined && (
-        <div className="abb-empty-state ef-hatch-fill">
-          <p>连接机器人控制器后，将在此载入当前运行的 RAPID 模块源码并实时高亮当前执行行。</p>
-        </div>
-      )}
     </section>
   );
 }
@@ -1397,8 +1331,9 @@ function MonitorCard({ props }: { props: Props }) {
             data-io-debug={debugEnabled}
             aria-label="监控面板"
           >
-            {tabs.map(({ id, label }) => (
+            {tabs.map(({ id, label, icon: Icon }) => (
               <TabsTrigger key={id} value={id}>
+                <Icon size={15} aria-hidden="true" />
                 {label}
               </TabsTrigger>
             ))}
@@ -1449,12 +1384,9 @@ const minMonitorSceneWidth = 240;
 const monitorWidthKey = "iot.monitor.panel-width";
 
 function monitorWidthBounds() {
-  const { innerWidth, innerHeight } = window;
+  const { innerWidth } = window;
   return {
-    initial:
-      innerWidth >= 1600 && innerHeight >= 860
-        ? Math.round(clamp(innerWidth * 0.25, 420, 520)) + 96
-        : innerWidth >= 1200 ? 480 : 432,
+    initial: Math.round(clamp(innerWidth / 3, 432, 616)),
     max: Math.max(
       minMonitorWidth,
       Math.min(Math.floor(innerWidth * 0.8), innerWidth - minMonitorSceneWidth),
@@ -1462,34 +1394,12 @@ function monitorWidthBounds() {
   };
 }
 
-function MonitorRail({ props, open }: { props: Props; open: boolean }) {
+export function Monitor(props: Props) {
+  const { panelOpen, setPanelOpen } = props;
+  const panelLabel = panelOpen ? "收起面板" : "展开面板";
   const { width, handleProps } = useRightRailWidth({
     min: minMonitorWidth, storageKey: monitorWidthKey, viewportBounds: monitorWidthBounds,
   });
-
-  return (
-    <aside
-      ref={props.registerRail}
-      id="monitor-rail"
-      className="monitor-stack"
-      aria-label="工位面板"
-      data-collapsed={!open}
-      style={{ "--monitor-width": `${width}px` } as CSSProperties}
-    >
-      <div
-        {...handleProps}
-        className="right-rail-resize monitor-resize"
-        aria-label="调整监控面板宽度"
-        aria-controls="monitor-card"
-        title="拖动调整面板宽度"
-      />
-      <MonitorCard props={props} />
-    </aside>
-  );
-}
-
-export function Monitor(props: Props) {
-  const { panelOpen, setPanelOpen } = props;
   const [pcbMessage, setPcbMessage] = useState("");
   const canAddPcb = props.mode === "following" && props.workcell?.liveMode === "manual" &&
     !props.workcell.ioDebugEnabled && props.frame?.source !== "simulation";
@@ -1497,42 +1407,61 @@ export function Monitor(props: Props) {
   useEffect(() => {
     setPanelOpen(true);
   }, [props.tab, setPanelOpen]);
-  const panelLabel = panelOpen ? "收起面板" : "展开面板";
 
   return (
     <div className="monitor-controls" inert={waitingForEntry(props.entry)}>
       <h1 className="sr-only">全景监控</h1>
-      <Button
-        tone="plain"
-        className="monitor-mobile-toggle"
-        onClick={() => setPanelOpen(!panelOpen)}
+      <div className="monitor-scene-tools" style={{ "--rail-inset": panelOpen ? `calc(${width}px + var(--edge))` : "0px" } as CSSProperties}>
+        <ViewportTools
+          trace={props.trace}
+          onTrace={props.onTrace}
+          onReset={props.onReset}
+        >
+          {canAddPcb && <>
+            <Button tone="plain" onClick={() => setPcbMessage(props.onAddPcb() ? "" : "进料带无空位")}
+              title="在普通传送带上新增一块 PCB">
+              <span className="viewport-tool-icon" aria-hidden="true"><CircuitBoard /></span>
+              <span>新增 PCB</span>
+            </Button>
+            <Button tone="plain" onClick={() => {
+              props.onResetPcbs();
+              setPcbMessage("");
+            }} title="清空画面中的 PCB，并在普通传送带上放回一块">
+              <span className="viewport-tool-icon" aria-hidden="true"><RotateCcw /></span>
+              <span>复位 PCB</span>
+            </Button>
+            {pcbMessage && <span className="viewport-tool-status" role="status">{pcbMessage}</span>}
+          </>}
+        </ViewportTools>
+      </div>
+      <button
+        type="button"
+        className="monitor-panel-toggle"
+        aria-label={panelLabel}
+        title={panelLabel}
         aria-expanded={panelOpen}
         aria-controls="monitor-rail"
-        aria-label={panelLabel}
-        icon={<PanelRight size={16} />}
-      />
-      <ViewportTools
-        trace={props.trace}
-        onTrace={props.onTrace}
-        onReset={props.onReset}
+        onClick={() => setPanelOpen(!panelOpen)}
       >
-        {canAddPcb && <>
-          <Button tone="plain" onClick={() => setPcbMessage(props.onAddPcb() ? "" : "进料带无空位")}
-            title="在普通传送带上新增一块 PCB">
-            <span className="viewport-tool-icon" aria-hidden="true"><CircuitBoard /></span>
-            <span>新增 PCB</span>
-          </Button>
-          <Button tone="plain" onClick={() => {
-            props.onResetPcbs();
-            setPcbMessage("");
-          }} title="清空画面中的 PCB，并在普通传送带上放回一块">
-            <span className="viewport-tool-icon" aria-hidden="true"><RotateCcw /></span>
-            <span>复位 PCB</span>
-          </Button>
-          {pcbMessage && <span className="viewport-tool-status" role="status">{pcbMessage}</span>}
-        </>}
-      </ViewportTools>
-      <MonitorRail props={props} open={panelOpen} />
+        {panelOpen ? <PanelRightClose aria-hidden="true" /> : <PanelRightOpen aria-hidden="true" />}
+      </button>
+      <aside
+        ref={props.registerRail}
+        id="monitor-rail"
+        className="monitor-stack"
+        aria-label="工位面板"
+        data-collapsed={!panelOpen}
+        style={{ "--monitor-width": `${width}px` } as CSSProperties}
+      >
+        <div
+          {...handleProps}
+          className="right-rail-resize monitor-resize"
+          aria-label="调整监控面板宽度"
+          aria-controls="monitor-card"
+          title="拖动调整面板宽度"
+        />
+        <MonitorCard props={props} />
+      </aside>
     </div>
   );
 }

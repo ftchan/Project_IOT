@@ -1,26 +1,36 @@
 .cycle-routing {
   margin-block: 0.8rem;
+  display: grid;
+  gap: 6px;
+  font-size: var(--ef-size-secondary);
+  line-height: 1.5;
 }
-.cycle-routing time,
-.cycle-routing summary {
+.cycle-routing strong { font-weight: 600; }
+.cycle-routing time {
   color: var(--ef-ink-2);
+  font-variant-numeric: tabular-nums;
 }
 .cycle-routing summary {
+  width: fit-content;
   cursor: pointer;
-  font-size: 0.875rem;
+  color: var(--ef-trace);
+  font-weight: 550;
 }
 .cycle-routing li {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.6rem;
+  gap: 4px 12px;
+  padding: 6px 0;
 }
 .cycle-routing ol {
   margin: 0.35rem 0 0;
   padding: 0;
 }
 .cycle-routing [role="alert"] {
-  padding: 4px 8px;
-  background: var(--ef-signal);
-  color: var(--ef-on-signal);
-  font-weight: 700;
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--warning-bg);
+  color: var(--warning);
+  font-weight: 550;
 }

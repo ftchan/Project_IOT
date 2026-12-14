@@ -6,10 +6,10 @@ import time
 from typing import Annotated, Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
-from .local_access import require_local
+from .assistant_link import notify_viewers, require_assistant
 from .operation import PROCESS
 from .operation_assistant import Fact
 from .speech_reply_config import SpeechSpeed
@@ -95,6 +95,7 @@ def _inspection_snapshot(reference):
                 "checks", "located", "pose", "reason", "glue", "findings", "judgmentSource", "evidenceSource", "sampleOnly")
                 if data.get(key) is not None}
     metadata.update(source=reference.source, result=inspection_status(data["status"]), analysisSource=reference.analysisSource)
+    metadata["inspectionRef"] = reference.model_dump(exclude_none=True)
     return json.dumps(metadata, ensure_ascii=False), original, annotated, detail
 
 
@@ -129,7 +130,7 @@ class ConversationSummary(HistoryModel):
 def history_router(archive):
     prefix = f'/api/v1/lines/{PROCESS["line"]}/assistant/history'
     router = APIRouter(prefix=prefix, tags=["assistant"],
-                       dependencies=[Depends(require_local)])
+                       dependencies=[Depends(require_assistant)])
 
     @router.get("", response_model=list[HistoryTurn], response_model_exclude_none=True)
     def get_history(response: Response, conversationId: UUID | None = None):
@@ -174,6 +175,8 @@ def history_router(archive):
             if row["metadata"] is not None:
                 evidence_url = f'{prefix}/{row["turn_id"]}/evidence'
                 metadata = json.loads(row["metadata"])
+                if reference := metadata.pop("inspectionRef", None):
+                    turn["inspectionRef"] = reference
                 metadata["result"] = inspection_status(metadata["result"])
                 reply = turn["reply"]
                 if reply and reply["text"].startswith("质检待复核。"):
@@ -190,7 +193,7 @@ def history_router(archive):
         return result
 
     @router.put("/{identifier}", status_code=204)
-    def save_turn(identifier: UUID, body: SavedTurn):
+    def save_turn(identifier: UUID, body: SavedTurn, background: BackgroundTasks = None):
         reply = body.reply.model_dump_json(exclude_none=True) if body.reply else None
         conversation_id = str(body.conversationId or DEFAULT_CONVERSATION_ID)
         turn_id = str(identifier)
@@ -229,6 +232,9 @@ def history_router(archive):
                     """, (turn_id, *snapshot))
         except (DatabaseError, OSError) as error:
             raise HTTPException(503, "无法保存产线助手聊天记录。") from error
+
+        if background is not None:
+            background.add_task(notify_viewers, {"control": "history"})
 
     @router.get("/conversations", response_model=list[ConversationSummary], response_model_exclude_none=True)
     def list_conversations(response: Response):

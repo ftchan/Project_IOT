@@ -1,0 +1,53 @@
+"""Read-only registration in raw viewfinder coordinates, independent of inspection verdicts."""
+
+import cv2
+import numpy as np
+
+from .vision import CapacitorReference, features, image_from_bytes, match_reference, resized
+from .vision_capacitor_bodies import detect_bodies
+from .vision_profiles import capacitor_recipe, recipe
+
+
+def register_board(frame, config, custom):
+    size = frame.shape[1::-1]
+    keys, descriptors = features(frame)
+    if descriptors is None or len(descriptors) < 20:
+        return None
+    # At video resolution a marginal fit to the first reference can move the
+    # far corners by many pixels. Compare both fits using the same frame features.
+    if custom is not None:
+        match = match_reference(frame, size, config, keys, descriptors, custom.template, preview=True)
+    else:
+        before = {key: value for key, value in config.items() if key != "referenceProjection"}
+        matches = (match_reference(frame, size, profile, keys, descriptors, preview=True) for profile in (config, before))
+        match = max((fit for fit in matches if fit), key=lambda fit: fit[0]["inliers"], default=None)
+    # A partially visible PCB can contain convincing smaller rectangles.
+    # Keep only registered board types in the live overlay.
+    return match or match_reference(frame, size, recipe(), keys, descriptors)
+
+
+def locate_preview(data: bytes, custom: CapacitorReference | None = None):
+    # The video shows raw pixels. Applying still-photo lens correction here
+    # would put the overlay in a different coordinate system from the feed.
+    frame = resized(image_from_bytes(data), 960)
+    size = frame.shape[1::-1]
+    result = {"imageSizePx": list(size), "boardCornersPx": None, "capacitors": []}
+    config = capacitor_recipe()
+    registration = register_board(frame, config, custom)
+    if registration is None:
+        return result
+
+    pose, matrix = registration[:2]
+    result["boardCornersPx"] = pose["boardCornersPx"]
+    if "boardVisibleEdgesPx" not in pose:
+        return result
+    result["boardVisibleEdgesPx"] = pose["boardVisibleEdgesPx"]
+    # The lid is observed per target. The expected glue arc belongs to the PCB,
+    # so a displaced lid must never drag the arc with it.
+    targets = {target["id"]: target for target in config["targets"]}
+    for body in detect_bodies(frame, matrix, config):
+        path = np.float32([targets[body["id"]]["pathPx"]])
+        projected = cv2.perspectiveTransform(path, matrix)[0]
+        body["pathPx"] = projected.astype(float).round(1).tolist()
+        result["capacitors"].append(body)
+    return result
