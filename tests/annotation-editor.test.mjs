@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { resolveObjectURL } from "node:buffer";
 import { after, before, test } from "node:test";
 import { JSDOM } from "jsdom";
 import { act, createElement } from "react";
@@ -75,6 +76,55 @@ async function render(t, props = {}) {
   });
   return { find, canvas, pointer, key, saves, dirty };
 }
+
+test("annotation ZIP defaults to camera originals, supports custom selection and leaves unsaved edits alone", async t => {
+  const samples = [
+    { ...image, source: "files" },
+    { ...image, id: "demo", source: "example" },
+    { ...image, id: "a", name: "PCB.jpg", source: "camera" },
+    { ...image, id: "b", name: "PCB.jpg", source: "camera" },
+  ];
+  const { find, pointer, saves, dirty } = await render(t, { samples });
+  const dialog = window.HTMLDialogElement.prototype;
+  dialog.showModal = function () { this.open = true; };
+  dialog.close = function () { this.open = false; this.dispatchEvent(new window.Event("close")); };
+  let download;
+  window.HTMLAnchorElement.prototype.click = function () {
+    download = new File([resolveObjectURL(this.href)], this.download);
+    URL.revokeObjectURL(this.href);
+  };
+  const urls = [];
+  let fail = true;
+  t.mock.method(globalThis, "fetch", async url => {
+    urls.push(url);
+    if (fail && url.endsWith("/b/image")) return new Response(null, { status: 404 });
+    return new Response(url, { headers: { "Content-Type": "image/jpeg" } });
+  });
+  const click = selector => act(async () => find(selector).click());
+  const checked = () => document.querySelectorAll(".le-photos :checked").length;
+  await pointer("pointerdown", board[0]);
+  await click(".le-export");
+  assert.equal(checked(), 2);
+  await click(".le-choices button:nth-child(3)");
+  assert.equal(checked(), 1);
+  assert.ok(find(".le-photos label:first-child input").checked);
+  await click(".le-photos input");
+  assert.ok(find(".le-archive .primary").disabled);
+  await click(".le-choices button:first-child");
+  await click(".le-archive .primary");
+  assert.match(find(".le-archive [role=alert]").textContent, /PCB.jpg/);
+  assert.equal(download, undefined);
+  fail = false;
+  urls.length = 0;
+  await click(".le-archive .primary");
+  assert.deepEqual(urls, ["a", "b"].map(id => "/api/v1/annotations/samples/" + id + "/image"));
+  const { unpackPhotos } = await vite.ssrLoadModule("/src/annotation/captureArchive.ts");
+  const { photos } = await unpackPhotos(download);
+  assert.deepEqual(photos.map(photo => photo.name), ["PCB.jpg", "PCB_2.jpg"]);
+  assert.deepEqual(await Promise.all(photos.map(photo => photo.text())), urls);
+  assert.equal(saves.length, 0);
+  assert.equal(dirty.at(-1), true);
+});
 
 test("a draft, four corners and two lid drags save original pixel geometry with undo, redo and locking", async t => {
   const { find, canvas, pointer, key, saves, dirty } = await render(t);

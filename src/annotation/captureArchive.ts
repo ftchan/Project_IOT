@@ -10,11 +10,14 @@ function basename(path: string) {
   return path.split(/[\\/]/).pop() || "";
 }
 
-export async function packPhotos(files: File[], progress: (done: number) => void) {
+// Saved samples are loaded one at a time so a large batch doesn't start hundreds of requests.
+type PhotoSource = File | (() => Promise<File>);
+
+export async function packPhotos(files: PhotoSource[], progress: (done: number) => void) {
   if (!files.length) throw new Error("请先选择照片。");
-  if (files.length > maxPhotos || files.reduce((sum, file) => sum + file.size, 0) > batchLimit) {
-    throw new Error(batchError);
-  }
+  const knownSize = files.reduce((sum, file) => sum + (typeof file === "function" ? 0 : file.size), 0);
+  if (files.length > maxPhotos || knownSize > batchLimit) throw new Error(batchError);
+  let total = 0;
   const names = new Set<string>();
   const parts: Blob[] = [];
   // JPEG and PNG are already compressed. Store each original without re-encoding.
@@ -22,12 +25,19 @@ export async function packPhotos(files: File[], progress: (done: number) => void
     if (error) throw error;
     parts.push(new Blob([chunk as Uint8Array<ArrayBuffer>]));
   });
-  for (const [index, file] of files.entries()) {
-    const base = basename(file.name).replace(/[<>:"|?*]/g, "_") || "photo";
+  for (const [index, source] of files.entries()) {
+    const file = typeof source === "function" ? await source() : source;
+    if (!file.size || file.size > photoLimit) throw new Error(file.name + " 为空或超过 12 MiB。");
+    total += file.size;
+    if (total > batchLimit) throw new Error(batchError);
+    const base = basename(file.name).replace(/^[.]+/, "_").replace(/[<>:"|?*]/g, "_") || "photo";
     const ext = base.match(photoPattern)?.[0] ?? (file.type === "image/png" ? ".png" : ".jpg");
-    const stem = base.replace(photoPattern, "");
-    let name = stem + ext;
-    for (let n = 2; names.has(name.toLowerCase()); n++) name = stem + "_" + n + ext;
+    const stem = Array.from(base.replace(photoPattern, ""));
+    let name = stem.slice(0, 255 - ext.length).join("") + ext;
+    for (let n = 2; names.has(name.toLowerCase()); n++) {
+      const suffix = "_" + n + ext;
+      name = stem.slice(0, 255 - suffix.length).join("") + suffix;
+    }
     names.add(name.toLowerCase());
     const entry = new ZipPassThrough(name);
     zip.add(entry);
@@ -36,6 +46,14 @@ export async function packPhotos(files: File[], progress: (done: number) => void
   }
   zip.end();
   return new Blob(parts, { type: "application/zip" });
+}
+
+export function downloadPhotoZip(blob: Blob, name: string) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "小智AI-" + name + "-" + new Date().toISOString().replace(/[-:.TZ]/g, "") + ".zip";
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 
 export async function unpackPhotos(file: File) {

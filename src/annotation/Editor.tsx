@@ -4,6 +4,7 @@ import {
 } from "lucide-react";
 import { memo, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { imageUrl, suggest, type Lid, type Marks, type Point, type Sample } from "./api";
+import { PhotoExport } from "./PhotoExport";
 import {
   clamp, complete, corner, fitLid, inside, pixel, round, translate, validBoard, zoomAt, type Target, type View,
 } from "./editorGeometry";
@@ -337,6 +338,7 @@ export default function Editor({ samples, selected, onSave, onSelect, onDirty }:
             <button className="lens-icon" title="放大 (+)" onClick={() => zoom(1.25)}><Plus /></button>
           </div>
           <button className="lens-icon" title="适应画布 (0)" onClick={() => setAdjusted(undefined)}><Maximize /></button>
+          <PhotoExport samples={samples} current={id} disabled={!!busy} />
         </div>
       </div>
       <div className="le-stage">

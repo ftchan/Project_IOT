@@ -2,7 +2,7 @@ import { ArrowRight, Camera, Check, CircleAlert, Download, FileArchive, FlipHori
   RefreshCw, Square, UploadCloud, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { sampleUrl, type Sample, upload } from "./api";
-import { packPhotos, photoLimit, unpackPhotos } from "./captureArchive";
+import { downloadPhotoZip, packPhotos, photoLimit, unpackPhotos } from "./captureArchive";
 import { LensSelect } from "./LensSelect";
 import { useCaptureCamera } from "./useCaptureCamera";
 import { photoSize, type PhotoCompression } from "../vision/cameraPhoto";
@@ -157,11 +157,7 @@ export default function Capture({ onImported, onDirty }: Props) {
         setBusy("正在打包 " + done + " / " + checked.length);
       });
       if (!alive.current) return;
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(blob);
-      link.download = "小智AI-本次采集-" + new Date().toISOString().replace(/[-:.TZ]/g, "") + ".zip";
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      downloadPhotoZip(blob, "本次采集");
     } catch (e) { setProblem(reason(e)); }
     finally { processing.current = false; setBusy(""); }
   }

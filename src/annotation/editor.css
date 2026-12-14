@@ -19,12 +19,60 @@
 .le-file strong, .le-tray span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .le-file span { font-size: 13px; color: var(--muted-foreground); }
 .le-page { gap: 14px; }
-.le-bar :is(.le-page .lens-icon, .le-tools > .lens-icon:last-child), .le-zoom { border: 1px solid var(--border); border-radius: 6px; }
+.le-bar :is(.le-page .lens-icon, .le-zoom + .lens-icon), .le-zoom { border: 1px solid var(--border); border-radius: 6px; }
 .le-tools { gap: 6px; }
 .le-zoom { margin: 0 6px; }
 .le-zoom > button:nth-child(2) { border-inline: 1px solid var(--border); min-width: 62px; align-self: stretch; }
 .le-zoom > button:hover { background: var(--muted); }
 .le-tools svg, .le-page svg, .le-inspector .lens-icon svg { width: 18px; height: 18px; }
+.le-tools .le-export { min-height: 34px; padding-inline: 10px; margin-left: 5px; gap: 6px; }
+.lens-dialog.le-archive[open] {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  width: min(820px, 94vw);
+  max-height: 90dvh;
+  gap: 14px;
+  white-space: normal;
+  line-height: 1.5;
+}
+.le-choices, .le-archive footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.le-choices .lens-button { padding-inline: 10px; min-height: 32px; font-size: 13px; }
+.le-photos {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(135px, 1fr));
+  grid-auto-rows: max-content;
+  align-content: start;
+  gap: 10px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 3px;
+  margin: -3px;
+}
+.le-photos label {
+  position: relative;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  overflow: hidden;
+  cursor: pointer;
+}
+.le-photos label:hover { border-color: var(--foreground); }
+.le-photos label:has(:checked) { border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue); }
+.le-photos input { position: absolute; top: 7px; left: 7px; width: 17px; height: 17px; accent-color: var(--blue); }
+.le-photos img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: var(--canvas); }
+.le-photos span { display: flex; justify-content: space-between; margin: 5px 8px 0; font-size: 13px; font-weight: 600; }
+.le-photos b { color: var(--blue); }
+.le-photos small { display: block; margin: 1px 8px 7px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
+.le-archive footer { border-top: 1px solid var(--border); padding-top: 14px; }
+.le-archive strong { margin-right: auto; }
+.le-archive [role=alert] { color: var(--destructive); margin-bottom: 10px; overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  .le-bar .le-tools { gap: 2px; }
+  .le-tools .le-export { padding-inline: 7px; }
+  .le-export span { display: none; }
+  .lens-dialog.le-archive[open] { padding: 12px; gap: 10px; }
+  .le-photos { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .le-archive footer .lens-button { padding-inline: 8px; }
+}
 
 .le-stage {
   --tool-background: color-mix(in srgb, var(--canvas) 92%, var(--card));
