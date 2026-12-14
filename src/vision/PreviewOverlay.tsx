@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { cameraApi, visionApi, type Pixel, type PreviewLocation } from "./api";
-import { PreviewCadence, PreviewTracker, displayUntil, holdMs, maxAgeMs, previewCoordinates } from "./previewTracking";
+import { PreviewCadence, PreviewTracker, displayUntil, holdMs, previewExpired, previewCoordinates, sharedPollMs } from "./previewTracking";
 
 function sampleVideo(video: HTMLVideoElement, canvas: HTMLCanvasElement) {
   const scale = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight));
@@ -49,7 +49,7 @@ function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElemen
     let next: number;
     let expiry: number;
     let lastTime = -1;
-    const shared = token?.startsWith("annotation-");
+    const shared = Boolean(token?.startsWith("annotation-"));
     let lastSample: number | undefined;
     let retryMs = 200;
     let lateFrames = 0;
@@ -115,11 +115,11 @@ function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElemen
         // already existed at request start, so their entire trip counts.
         const beforeSample = typeof input === "string" ? response.beforeSampleMs ?? 0 : 0;
         const sampled = Math.min(now, started + beforeSample) - response.frameAgeMs;
-        if (now - sampled >= maxAgeMs) {
+        if (previewExpired(now - sampled, response.processingMs, shared)) {
           // A resize can stall the main thread after the server has replied.
           // Discard the expired frame without counting a camera failure.
           if (started < resizingUntil) return;
-          cadence.record(false);
+          // A late result is not a missed PCB. Keep the normal polling rate.
           lateFrames++;
           if (lateFrames >= 2) clear("定位延迟，正在重试");
           return;
@@ -153,7 +153,7 @@ function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElemen
         // Schedule only after this sample is finished. Slow frames are skipped.
         if (!controller.signal.aborted) {
           const elapsed = performance.now() - started;
-          const delay = shared ? Math.max(50, retryDelay, 125 - elapsed) : cadence.delay(elapsed, retryDelay);
+          const delay = shared ? Math.max(50, retryDelay, sharedPollMs - elapsed) : cadence.delay(elapsed, retryDelay);
           next = window.setTimeout(locate, delay);
         }
       }

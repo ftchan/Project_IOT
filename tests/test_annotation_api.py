@@ -201,6 +201,8 @@ class AnnotationTests(unittest.TestCase):
                 detected = self.call("POST", locate)
                 with patch.object(vision_api, "locate_preview", side_effect=AssertionError):
                     shared = self.call("GET", location, **lan)
+                    self.assertEqual(shared["processingMs"], detected["processingMs"])
+                    self.assertGreaterEqual(shared["frameAgeMs"], shared["processingMs"])
                     self.assertEqual(shared["boardCornersPx"], detected["boardCornersPx"])
                     self.assertEqual(shared["capacitors"], detected["capacitors"])
                     self.assertEqual(self.call("GET", location, **lan)["sampleId"], shared["sampleId"])

@@ -15,7 +15,7 @@ import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Event, Lock, Thread
+from threading import Condition, Event, Lock, Thread
 import time
 from uuid import uuid4
 
@@ -142,6 +142,7 @@ class Camera:
         self.ready = Event()
         self.stop = Event()
         self.guard = Lock()
+        self.new_frame = Condition(self.guard)
         self.clients = {self.token: time.monotonic()}
         self.latest = None
         self.frame_times = deque(maxlen=61)
@@ -198,6 +199,7 @@ class Camera:
             self.latest = jpeg
             self.frame_times.append(observed)
             self.sequence += 1
+            self.new_frame.notify_all()
             self.error = ""
         self.ready.set()
         if recovered:
@@ -339,8 +341,13 @@ class Camera:
                     del buffer[:4 + length]
                     self.publish(jpeg)
 
-    def frame_with_age(self, max_age):
+    def frame_with_age(self, max_age, *, prefer_fresh=False):
         with self.guard:
+            # Polls can repeatedly land just before a slow USB camera's next frame.
+            if prefer_fresh and self.frame_times and not self.stop.is_set():
+                age = time.monotonic() - self.frame_times[-1]
+                if 0.10 < age < max_age:
+                    self.new_frame.wait(timeout=min(0.15, max_age - age))
             now = time.monotonic()
             age = now - self.frame_times[-1] if self.frame_times else float("inf")
             if self.stop.is_set() or age > max_age:

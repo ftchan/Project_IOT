@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PreviewCadence, PreviewTracker, displayUntil, previewCoordinates } from "../src/vision/previewTracking.ts";
+import { PreviewCadence, PreviewTracker, displayUntil, previewCoordinates, previewExpired } from "../src/vision/previewTracking.ts";
 
 test("preview slows after three misses and resumes on the first board", () => {
   const cadence = new PreviewCadence();
@@ -94,4 +94,17 @@ test("motion and resolution changes discard stale geometry immediately", () => {
   assert.deepEqual(show(moved, 80).frame, moved);
   show(full, 160);
   assert.equal(show({ ...empty, imageSizePx: [640,480] }, 240).frame.boardCornersPx, null);
+});
+
+test("host and LAN distinguish processing time from USB and polling delay after resize", () => {
+  for (const shared of [false, true]) {
+    for (const age of [447, 588, 504, 507, 572, 561]) {
+      assert.equal(previewExpired(age, 260, shared), false);
+    }
+    assert.equal(previewExpired(560, 450, shared), true);
+    assert.equal(previewExpired(700, 210, shared), true);
+  }
+  assert.equal(previewExpired(500, undefined, false), true);
+  assert.equal(previewExpired(500, undefined, true), false);
+  assert.equal(displayUntil(0, 600), 1200);
 });

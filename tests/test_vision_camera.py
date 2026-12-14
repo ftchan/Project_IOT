@@ -65,6 +65,24 @@ class CameraTests(unittest.TestCase):
             api.open_camera(OPEN, LOCAL)
             self.assertEqual(len(starts), 2)
 
+    def test_preview_waits_for_a_new_exposure_without_blocking_snapshots(self):
+        camera = api.Camera(None, DEVICE)
+        camera.publish(b"old")
+        camera.frame_times[-1] -= 0.18
+        waiting = Event()
+        wait = camera.new_frame.wait
+
+        def observe(timeout):
+            waiting.set()
+            return wait(timeout)
+
+        with patch.object(camera.new_frame, "wait", observe), ThreadPoolExecutor(1) as pool:
+            preview = pool.submit(camera.frame_with_age, 0.4, prefer_fresh=True)
+            self.assertTrue(waiting.wait(1))
+            self.assertEqual(camera.frame(), b"old")
+            camera.publish(b"new")
+            self.assertEqual(preview.result(timeout=1)[0], b"new")
+
     def test_slow_preview_skips_old_frames_and_does_not_block_snapshots(self):
         camera = api.Camera(None, DEVICE)
         second = camera.subscribe()

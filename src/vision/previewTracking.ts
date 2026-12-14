@@ -57,6 +57,14 @@ type Body = PreviewLocation["capacitors"][number];
 // A missed detection can reuse geometry only until the original sample expires.
 // Keep each component on its own clock so a visible PCB cannot renew a lost lid.
 export const maxAgeMs = 450;
+export const sharedPollMs = 125;
+
+// Camera age and LAN polling consume time outside OpenCV. Bound the total
+// exposure age independently, even when the host reports fast processing.
+export function previewExpired(age: number, processingMs: number | undefined, shared: boolean) {
+  if (!shared && processingMs === undefined) return age >= maxAgeMs;
+  return age >= maxAgeMs + 2 * sharedPollMs || (processingMs ?? 0) >= maxAgeMs;
+}
 export const holdMs = 900;
 
 export function displayUntil(sampled: number, received: number) {

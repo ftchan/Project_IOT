@@ -421,9 +421,9 @@ def _preview_frame(data, camera, requested=None):
         before_sample = 0
         if camera is not None:
             # Fetch the latest exposure after any queueing or model refresh.
-            before_sample = monotonic() - started
             device = current_camera(camera)
-            data, age = device.frame_with_age(max_age=0.4)
+            data, age = device.frame_with_age(max_age=0.4, prefer_fresh=True)
+            before_sample = monotonic() - started
         # Leave 130 ms of the 450 ms overlay lifetime for transit and display.
         deadline = started + before_sample + 0.320 - age
         frame = image_from_bytes(data)
@@ -432,6 +432,7 @@ def _preview_frame(data, camera, requested=None):
             result = locate_preview(frame, custom, deadline=deadline)
         if camera is not None:
             # Only publish results from this physical camera, never uploaded images.
+            result = {**result, "processingMs": round((monotonic() - started - before_sample) * 1000)}
             with device.guard:
                 device.preview_location = (started + before_sample - age, result)
         return {**result, "frameAgeMs": round(age * 1000), "beforeSampleMs": int(before_sample * 1000)}

@@ -30,6 +30,7 @@ export interface ImageDiagnostics {
 export interface PreviewLocation {
   frameAgeMs: number;
   beforeSampleMs?: number;
+  processingMs?: number;
   imageSizePx: Pixel;
   boardCornersPx: Pixel[] | null;
   boardVisibleEdgesPx?: Pixel[][];
