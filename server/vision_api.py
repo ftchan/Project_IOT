@@ -422,13 +422,18 @@ def _preview_frame(data, camera, requested=None):
         if camera is not None:
             # Fetch the latest exposure after any queueing or model refresh.
             before_sample = monotonic() - started
-            data, age = current_camera(camera).frame_with_age(max_age=0.4)
+            device = current_camera(camera)
+            data, age = device.frame_with_age(max_age=0.4)
         # Leave 130 ms of the 450 ms overlay lifetime for transit and display.
         deadline = started + before_sample + 0.320 - age
         frame = image_from_bytes(data)
         result = trained_preview(frame, model) if model else None
         if result is None:
             result = locate_preview(frame, custom, deadline=deadline)
+        if camera is not None:
+            # Only publish results from this physical camera, never uploaded images.
+            with device.guard:
+                device.preview_location = (started + before_sample - age, result)
         return {**result, "frameAgeMs": round(age * 1000), "beforeSampleMs": int(before_sample * 1000)}
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc

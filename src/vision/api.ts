@@ -289,6 +289,9 @@ export const cameraApi = {
   open: (deviceId: string) => request<OpenCamera>("/camera/open", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ deviceId }),
   }),
+  location: (token: string, signal: AbortSignal) => request<(PreviewLocation & { sampleId: number }) | null>(
+    "/camera/" + token + "/location", { signal }, annotationBase,
+  ),
   preview: (token: string) => cameraBase(token) + "/camera/" + token + "/preview",
   stats: (token: string, signal: AbortSignal) => request<CameraStats>(
     "/camera/" + token + "/stats", { signal }, cameraBase(token),

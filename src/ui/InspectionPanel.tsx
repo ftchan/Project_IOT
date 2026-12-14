@@ -27,6 +27,7 @@ import {
 import { VisionRecordDialog } from "../vision/VisionRecordDialog";
 import { PhotoPreviewDialog } from "../vision/PhotoPreview";
 import type { VisionRecordSelection } from "../vision/VisionResults";
+import { PreviewOverlay } from "../vision/PreviewOverlay";
 import { useUsbCamera } from "../vision/useUsbCamera";
 import { CameraCapture } from "../vision/CameraCapture";
 import { Button, ResultBadge } from "./common";
@@ -248,9 +249,12 @@ function AnnouncedInspection({ event }: { event: QualityAnnouncement }) {
 function WorkstationPreview() {
   // An empty device selection follows the shared workstation camera.
   const camera = useUsbCamera(true, "");
+  const image = useRef<HTMLImageElement>(null);
   return <div className="camera-feed">
-    {camera.preview && <img key={camera.preview} src={camera.preview} alt="工作站相机实时预览"
+    {camera.preview && <img ref={image} key={camera.preview} src={camera.preview} alt="工作站相机实时预览"
       onError={() => camera.previewFailed(camera.preview)} />}
+    {camera.preview && camera.canCapture && !camera.problem &&
+      <PreviewOverlay key={"overlay-" + camera.preview} source={image} token={camera.previewToken} />}
     {(!camera.preview || camera.problem) && <div className="camera-placeholder">
       <span role="status">{camera.problem || "正在连接工作站相机…"}</span>
       {!camera.opening && <Button onClick={camera.detectConnection}>重新连接</Button>}

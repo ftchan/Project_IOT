@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { visionApi, type Pixel, type PreviewLocation } from "./api";
+import { cameraApi, visionApi, type Pixel, type PreviewLocation } from "./api";
 import { PreviewCadence, PreviewTracker, displayUntil, holdMs, maxAgeMs, previewCoordinates } from "./previewTracking";
 
 function sampleVideo(video: HTMLVideoElement, canvas: HTMLCanvasElement) {
@@ -49,6 +49,8 @@ function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElemen
     let next: number;
     let expiry: number;
     let lastTime = -1;
+    const shared = token?.startsWith("annotation-");
+    let lastSample: number | undefined;
     let retryMs = 200;
     let lateFrames = 0;
     let resizingUntil = -Infinity;
@@ -91,7 +93,22 @@ function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElemen
         }
         if (controller.signal.aborted) return;
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(1500)]);
-        const response = await visionApi.previewLocation(input, signal);
+        let response: PreviewLocation;
+        if (shared && token) {
+          const location = await cameraApi.location(token, signal);
+          if (controller.signal.aborted) return;
+          if (!location) {
+            clear("等待主机开启实时标注");
+            retryDelay = 500;
+            return;
+          }
+          // A repeated read must not extend the lifetime of a previous detection.
+          if (location.sampleId === lastSample) return;
+          lastSample = location.sampleId;
+          response = location;
+        } else {
+          response = await visionApi.previewLocation(input, signal);
+        }
         if (controller.signal.aborted) return;
         const now = performance.now();
         // A hosted camera is sampled after server queueing. Browser frames
@@ -134,7 +151,11 @@ function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElemen
         retryMs = Math.min(1000, retryMs * 2);
       } finally {
         // Schedule only after this sample is finished. Slow frames are skipped.
-        if (!controller.signal.aborted) next = window.setTimeout(locate, cadence.delay(performance.now() - started, retryDelay));
+        if (!controller.signal.aborted) {
+          const elapsed = performance.now() - started;
+          const delay = shared ? Math.max(50, retryDelay, 125 - elapsed) : cadence.delay(elapsed, retryDelay);
+          next = window.setTimeout(locate, delay);
+        }
       }
     }
     void locate();

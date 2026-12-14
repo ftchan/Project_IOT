@@ -191,6 +191,22 @@ class AnnotationTests(unittest.TestCase):
                 self.call("GET", path + "/frame", site="cross-site", status=403, **lan)
                 self.call("POST", "/camera/" + local + "/close", status=404, **write)
 
+                location = path + "/location"
+                self.assertIsNone(self.call("GET", location, **lan))
+                self.call("GET", location, site="cross-site", status=403, **lan)
+                self.call("GET", "/camera/" + local + "/location", status=404, **lan)
+                locate = "/api/v1/vision/preview-location?camera=" + local
+                self.call("POST", locate, status=403, **write)
+                vision_camera.current(local).publish(self.before)
+                detected = self.call("POST", locate)
+                with patch.object(vision_api, "locate_preview", side_effect=AssertionError):
+                    shared = self.call("GET", location, **lan)
+                    self.assertEqual(shared["boardCornersPx"], detected["boardCornersPx"])
+                    self.assertEqual(shared["capacitors"], detected["capacitors"])
+                    self.assertEqual(self.call("GET", location, **lan)["sampleId"], shared["sampleId"])
+                    with patch.object(annotation_api, "monotonic", return_value=annotation_api.monotonic() + 2):
+                        self.assertIsNone(self.call("GET", location, **lan))
+
                 async def preview(camera, token, fps):
                     self.assertEqual(fps, 8)
                     yield camera.frame()

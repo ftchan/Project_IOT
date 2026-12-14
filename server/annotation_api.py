@@ -5,7 +5,7 @@ import json
 import math
 from tempfile import SpooledTemporaryFile
 from threading import Lock
-from time import perf_counter
+from time import monotonic, perf_counter
 from typing import Literal
 from urllib.parse import quote
 from uuid import uuid4
@@ -45,6 +45,21 @@ def annotation_token(token: str):
 @router.get("/camera/{token}/preview")
 def camera_preview(session: str = Depends(annotation_token)):
     return vision_camera.stream_preview(session, vision_camera.LAN_PREVIEW_FPS)
+
+
+@router.get("/camera/{token}/location")
+def camera_location(response: Response, session: str = Depends(annotation_token)):
+    camera = vision_camera.current(session)
+    response.headers.update(vision_camera.NO_CACHE)
+    with camera.guard:
+        location = camera.preview_location
+    if location is None:
+        return None
+    sampled, result = location
+    age = monotonic() - sampled
+    if age >= 1.2:
+        return None
+    return {**result, "sampleId": round(sampled * 1000), "frameAgeMs": round(age * 1000)}
 
 
 @router.get("/camera/{token}/stats")

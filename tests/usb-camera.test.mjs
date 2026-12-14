@@ -332,6 +332,40 @@ const locatedBoard = {
   }),
 };
 
+test("LAN inspection mirrors the host overlay without starting another recognition job", async t => {
+  const base = "/api/v1/annotations/camera";
+  const advance = ms => act(async () => t.mock.timers.tick(ms));
+  let location = { ...locatedBoard, sampleId: 1 };
+  await withCamera({}, async () => {
+    Object.defineProperty(document.querySelector(".camera-feed img"), "naturalWidth", { value: 1280 });
+    await advance(150);
+    assert.ok(geometry());
+    assert.match(document.querySelector(".preview-caption").textContent, /PCB · 蓝色电容 · 绿色电容/);
+    assert.equal(findButton("实时标注"), undefined);
+    location = null;
+    await advance(150);
+    assert.equal(geometry(), null);
+    assert.match(document.body.textContent, /等待主机开启实时标注/);
+    location = { ...locatedBoard, sampleId: 2, boardCornersPx: null, capacitors: [] };
+    await advance(500);
+    assert.match(document.body.textContent, /未定位 PCB/);
+  }, async (url, init) => {
+    if (url.endsWith("/sessions")) return Response.json({ sessions: [] });
+    if (url.endsWith("/monitor")) return Response.json({ inspection: null });
+    if (url === base + "/open") return Response.json({ token: "annotation-test", fresh: true });
+    if (url === base + "/annotation-test/location") {
+      assert.equal(init.method ?? "GET", "GET");
+      return Response.json(location);
+    }
+    if (url.endsWith("/close")) return new Response(null, { status: 204 });
+    assert.fail("Unexpected request " + url);
+  }, async () => {
+    const { InspectionPanel } = await vite.ssrLoadModule("/src/ui/InspectionPanel.tsx");
+    t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+    return createElement(InspectionPanel, { selection: { kind: "latest" }, simulation: false, frame: null });
+  }, "http://192.168.1.20:8000/#monitor");
+});
+
 async function renderCamera(announcements, timers) {
   const { CameraSystem } = await vite.ssrLoadModule("/src/vision/CameraSystem.tsx");
   const { CameraCapture } = await vite.ssrLoadModule("/src/vision/CameraCapture.tsx");

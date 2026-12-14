@@ -146,6 +146,7 @@ class Camera:
         self.latest = None
         self.frame_times = deque(maxlen=61)
         self.sequence = 0
+        self.preview_location = None
         # Only the ASGI loop updates this slot. No encoder runs without a viewer.
         self.lan_job = None
         self.lan_sequence = 0
@@ -224,6 +225,7 @@ class Camera:
                     if not self.sequence:
                         return
                     self.frame_times.clear()
+                    self.preview_location = None
                     had_frames = self.sequence != previous_sequence
                 if had_frames:
                     logger.warning("本机 USB 相机采集中断：%s", error)
