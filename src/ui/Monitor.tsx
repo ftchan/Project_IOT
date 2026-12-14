@@ -1,3 +1,4 @@
+import { localHost } from "./assistantLan";
 import {
   Box, Check, ChevronDown, ChevronRight, CircuitBoard, PanelsTopLeft, PanelRightClose,
   PanelRightOpen, Pause, Play, Repeat, RotateCcw, ScanLine, Search, SlidersHorizontal,
@@ -943,7 +944,7 @@ function ProductPanel({
         )}
       </section>
 
-      {debugActive && (
+      {debugActive && localHost() && (
         <BlueprintBar
           workcell={workcell}
           telemetry={activeBlueprint}
@@ -1304,7 +1305,7 @@ function ProgramPanel({ frame, abbLive }: { frame: Frame | null; abbLive: AbbLiv
 
 function MonitorCard({ props }: { props: Props }) {
   const scroll = useRef<HTMLDivElement>(null);
-  const debugEnabled = props.workcell?.ioDebugEnabled ?? false;
+  const debugEnabled = localHost() && Boolean(props.workcell?.ioDebugEnabled);
   const tabs = debugEnabled ? [...monitorTabs, ioDebugTab] : monitorTabs;
   const activeTab = !debugEnabled && props.tab === ioDebugTab.id ? "production" : props.tab;
   useEffect(() => {
@@ -1352,7 +1353,7 @@ function MonitorCard({ props }: { props: Props }) {
               onSelect={props.setInspectionSelection}
               frame={props.frame}
               playbackCycle={props.playbackCycle}
-              simulation={debugEnabled}
+              simulation={Boolean(props.workcell?.ioDebugEnabled)}
               simulatedInspection={props.simulatedInspection}
               onReplay={props.onReplay}
             />
@@ -1401,7 +1402,7 @@ export function Monitor(props: Props) {
     min: minMonitorWidth, storageKey: monitorWidthKey, viewportBounds: monitorWidthBounds,
   });
   const [pcbMessage, setPcbMessage] = useState("");
-  const canAddPcb = props.mode === "following" && props.workcell?.liveMode === "manual" &&
+  const canAddPcb = localHost() && props.mode === "following" && props.workcell?.liveMode === "manual" &&
     !props.workcell.ioDebugEnabled && props.frame?.source !== "simulation";
   useEffect(() => { if (!canAddPcb) setPcbMessage(""); }, [canAddPcb]);
   useEffect(() => {

@@ -1,3 +1,4 @@
+import { localHost } from "./ui/assistantLan";
 import xiaozhiLogo from "./assets/xiaozhi-logo.svg";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
@@ -48,6 +49,7 @@ const ignoreUpdates = () => () => {};
 
 function browserRoute(fragment: string): Route {
   const [name] = fragment.split("?");
+  if (!localHost()) return name === "replay" ? "replay" : "monitor";
   if (name === "developer" || name === "exchange" || name === "vision") return name;
   return workspaceTabs.find(tab => tab.id === name)?.id ?? "monitor";
 }
@@ -114,6 +116,7 @@ export function App() {
 }
 
 function WorkspaceApp({ fragment, setFragment }: { fragment: string; setFragment(value: string): void }) {
+  const local = localHost();
   const route = browserRoute(fragment);
   const query = new URLSearchParams(fragment.split("?")[1]);
   const [monitorTab, setMonitorTab] = useState<MonitorTab>("production");
@@ -124,7 +127,7 @@ function WorkspaceApp({ fragment, setFragment }: { fragment: string; setFragment
   const [monitorPanelOpen, setMonitorPanelOpen] = useState(true);
   const [hasMonitorVoice, setHasMonitorVoice] = useState(false);
   const [viewRequest, setViewRequest] = useState<AssistantRequest>();
-  const assistantLink = useAssistantLink("workspace", handleAssistantRequest);
+  const assistantLink = useAssistantLink("workspace", handleAssistantRequest, local);
   const monitorLoading = route === "monitor" && (monitorEntry === "waiting" || monitorEntry === "revealing");
   const [headerShown, setHeaderShown] = useState(!monitorLoading);
   const finishMonitorEntry = useCallback((ready: boolean) => {
@@ -211,10 +214,10 @@ function WorkspaceApp({ fragment, setFragment }: { fragment: string; setFragment
     const previous = lastSimulatedState.current;
     lastSimulatedState.current = simulatedRobotState;
     const text = robotStateSpeech(simulatedRobotState);
-    if (!text || simulatedRobotState === previous) return;
+    if (!local || !text || simulatedRobotState === previous) return;
     announceLocal({ id: crypto.randomUUID(), text, observedAtMs: Date.now(), kind: "stage" });
-  }, [announceLocal, simulatedRobotState]);
-  const openIoDebug = route === "monitor" && query.get("panel") === "io-debug";
+  }, [announceLocal, local, simulatedRobotState]);
+  const openIoDebug = local && route === "monitor" && query.get("panel") === "io-debug";
   const telemetry = useSyncExternalStore(usesFrameUi ? subscribe : ignoreUpdates, usesFrameUi ? getSnapshot : noSnapshot);
   const player = usePlayer(usesFrameUi);
   const pin = player.pin;
@@ -823,17 +826,17 @@ function WorkspaceApp({ fragment, setFragment }: { fragment: string; setFragment
     if (destination) nav(destination.id);
   }}>
     <main data-monitor-entry={route === "monitor" ? monitorEntry : undefined}>
-      <CameraSystem enabled={Boolean(simulationCaptureId) || (!ioDebugEnabled && workcell?.plc === "online") ||
-        (inspectionPage && visionView === "camera") || (route === "monitor" && monitorTab === "inspection" && inspectionSelection.kind === "latest")}
-        triggerId={liveCaptureId} simulationCaptureId={simulationCaptureId} onAnnouncement={announceLocal}>
+      <CameraSystem enabled={local && (Boolean(simulationCaptureId) || (!ioDebugEnabled && workcell?.plc === "online") ||
+        (inspectionPage && visionView === "camera") || (route === "monitor" && monitorTab === "inspection" && inspectionSelection.kind === "latest"))}
+        triggerId={local ? liveCaptureId : null} simulationCaptureId={local ? simulationCaptureId : null} onAnnouncement={announceLocal}>
       {!editing && scene}
       <div className="world-gradient" />
       <Header workspace={workspace} connection={connection} workcell={workcell} abbLive={abbLive}
-        assistantLink={assistantLink} inert={monitorLoading && !headerShown} />
+        assistantLink={local ? assistantLink : undefined} inert={monitorLoading && !headerShown} />
       {workspace === "developer"
         ? <section className="workspace-panel" aria-label="AI 实验室">{page}</section>
         : <TabsContent value={workspace} className="workspace-panel">{page}</TabsContent>}
-      <LoadBoundary fallback={null}>
+      {local && <LoadBoundary fallback={null}>
         <Suspense fallback={null}>
           <MonitorAssistant
             workspace={assistantLink}
@@ -853,7 +856,7 @@ function WorkspaceApp({ fragment, setFragment }: { fragment: string; setFragment
             answerQuestion={route === "replay" ? text => answerTraceQuestion(text, sectionFrame, stageSamples, traceCycle) : undefined}
           />
         </Suspense>
-      </LoadBoundary>
+      </LoadBoundary>}
       {!viewingAnnouncement && <LiveInspectionPreview events={qualityAnnouncements} seconds={inspectionDisplaySeconds} simulation={ioDebugEnabled} />}
       {monitorLoading && <MonitorLoading {...monitorProgress} revealing={monitorEntry === "revealing"}
         onDismissed={dismissMonitorLoading} />}

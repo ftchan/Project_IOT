@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 from starlette.concurrency import run_in_threadpool
 
-from .local_access import require_local
+from .local_access import require_monitor_or_local
 from .operation import Mapping, stages
 
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -296,12 +296,12 @@ class WorkspaceStore:
 
 
 def workspace_router(store: WorkspaceStore):
-    router = APIRouter(prefix="/api/v1/workspace", dependencies=[Depends(require_local)])
+    router = APIRouter(prefix="/api/v1/workspace", dependencies=[Depends(require_monitor_or_local)])
 
     @router.get("")
-    def read_workspace(response: Response):
+    def read_workspace(response: Response, request: Request):
         response.headers["Cache-Control"] = "no-store"
-        return store.read()
+        return store.read(synchronize=not getattr(request.state, "lan_monitor", False))
 
     router.add_api_route("/work-plan", store.save_plan, methods=["PUT"])
     router.add_api_route("/publish", store.publish, methods=["POST"])

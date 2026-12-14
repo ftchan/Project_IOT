@@ -28,13 +28,21 @@ export default function XiaozhiReporter() {
   const targeted = Boolean(new URLSearchParams(window.location.hash.split("?")[1]).get("workspace"));
   const status = !link.available ? "无法连接主屏" : !enabled ? "已断开主屏" : connected ? viewer ? "同步查看 · 静音" : link.lan ? "主屏已连接 · 语音副屏" : "主屏已连接" : "正在连接主屏";
 
+  const { sendAvatar, lanStatus: { avatar } } = link;
+  const speaking = useRef(false);
+  const mirrorGesture = useEffectEvent((gesture: Gesture) => {
+    if (connected && !viewing) sendAvatar({ gesture, talking: speaking.current, restart: true });
+  });
   const onAvatar = useCallback((gesture: Gesture, talking: boolean, cue: { gesture: TimedGesture } | null) => {
-    if (gesture !== previous.current?.gesture || cue !== previous.current.cue) {
+    speaking.current = talking;
+    const restart = gesture !== previous.current?.gesture || cue !== previous.current.cue;
+    if (restart) {
       model.current?.play(gesture);
       previous.current = { gesture, cue };
     }
     model.current?.setTalking(talking);
-  }, []);
+    if (!restart || !model.current) sendAvatar({ gesture, talking, restart });
+  }, [sendAvatar]);
   const activate = useEffectEvent(() => {
     if (!enabled) setEnabled(true);
     else if (viewing) panel.current?.querySelector<HTMLElement>("section")?.focus();
@@ -56,6 +64,7 @@ export default function XiaozhiReporter() {
       model.current = mountXiaozhi(canvas.current!, {
         standalone: { stage: createReporterStage, framing: framing.current! },
         onActivate: activate,
+        onGesture: mirrorGesture,
       });
     } catch (error) {
       console.warn(`${companionName}三维形象不可用`, error);
@@ -68,13 +77,17 @@ export default function XiaozhiReporter() {
     };
   }, []);
   useEffect(() => {
-    if (!connected || viewing) {
-      previous.current = null;
-      onAvatar("idle", false, null);
-    } else if (previous.current?.gesture === "idle") {
-      model.current?.greet();
+    if (connected && !viewing) {
+      if (previous.current?.gesture === "idle") {
+        model.current?.greet();
+      }
+      return;
     }
-  }, [connected, viewing, onAvatar]);
+    const gesture = connected && avatar ? avatar.gesture : "idle";
+    if (avatar?.restart || previous.current?.gesture !== gesture) model.current?.play(gesture);
+    previous.current = { gesture, cue: null };
+    model.current?.setTalking(connected && Boolean(avatar?.talking));
+  }, [connected, viewing, avatar]);
 
   return <main className="digital-human">
     <header className="digital-heading">

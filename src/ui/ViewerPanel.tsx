@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { TurnHeading } from "./TurnHeading";
 import { LINE_API, STEPS } from "../sim/types";
 import type { AssistantTurn } from "./assistantHistory";
 import type { AssistantContext } from "./assistantLink";
@@ -7,6 +8,7 @@ import type { AssistantContext } from "./assistantLink";
 export function ViewerPanel({ context, revision }: { context: AssistantContext; revision?: number }) {
   const { frame, conversationId } = context;
   const [turns, setTurns] = useState<AssistantTurn[]>([]);
+  const list = useRef<HTMLDivElement>(null);
   const [error, setError] = useState(false);
   useEffect(() => { setTurns([]); }, [conversationId]);
   useEffect(() => {
@@ -30,19 +32,38 @@ export function ViewerPanel({ context, revision }: { context: AssistantContext; 
     return () => controller.abort();
   }, [conversationId, revision]);
 
-  return <section tabIndex={-1} className="overflow-y-auto p-6 text-foreground" aria-label="副屏同步查看">
-    <p className="text-sm text-muted-foreground">{context.replaying ? "回放" : "当前工序"} · {context.cycleId || frame?.cycleId || "待机"}</p>
-    <h2 className="mt-2 text-xl font-semibold">{frame ? STEPS[frame.stageIndex]?.label ?? frame.stage : context.stage || "等待工序"}</h2>
-    {frame?.captures.map(capture => <p key={capture.captureSeq} className="mt-2 text-sm">
-      第 {capture.captureSeq} 次质检 · {capture.result} {capture.reason}
-    </p>)}
-    <h3 className="mt-6 mb-2 font-semibold">最近对话与质检</h3>
-    {error ? <p role="alert">暂时无法读取对话，请重新连接。</p> : !turns.length && <p>暂无记录</p>}
-    {turns.map(turn => <article key={turn.id} className="border-t border-border py-4 break-words">
-      <p className="text-sm text-muted-foreground">{turn.text}</p>
-      {turn.inspection && <img loading="lazy" className="my-2 w-full rounded-lg"
-        src={turn.inspection.annotationUrl || turn.inspection.imageUrl} alt={turn.inspection.result} />}
-      <p className="mt-1 whitespace-pre-wrap">{turn.reply?.text || turn.inspection?.reason}</p>
-    </article>)}
+  const latestId = turns[0]?.id;
+  useLayoutEffect(() => {
+    if (list.current) list.current.scrollTop = 0;
+  }, [latestId]);
+
+  return <section className="digital-viewer" tabIndex={-1} aria-label="副屏同步查看">
+    <header>
+      <div className="digital-viewer-title">
+        <div><span className="ef-eyebrow">// CONVERSATION</span><h2>对话与质检</h2></div>
+        <span className="digital-stage-label">{context.replaying ? "回放" : "当前工序"} ／ {
+          frame ? STEPS[frame.stageIndex]?.label ?? frame.stage : context.stage || "待机"}</span>
+      </div>
+      {(context.cycleId || frame?.cycleId) && <p>工件编号　{context.cycleId || frame?.cycleId}</p>}
+      {frame?.captures.map(capture => <p key={capture.captureSeq}>
+        第 {capture.captureSeq} 次质检 ／ {capture.result} {capture.reason}
+      </p>)}
+    </header>
+    <div className="digital-records" ref={list} tabIndex={0} role="region" aria-label="最近对话，最新在前">
+      {error ? <p role="alert">暂时无法读取对话，请重新连接。</p>
+        : !turns.length && <p>小智的对话和质检结果将在这里显示。</p>}
+      {turns.map((turn, index) => <article key={turn.id} className="digital-turn"
+        aria-current={index === 0 || undefined} aria-live={index === 0 ? "polite" : undefined}>
+        <TurnHeading turn={turn} latest={index === 0} />
+        <p className="digital-question">{turn.text}</p>
+        {turn.inspection && <img loading="lazy" src={turn.inspection.annotationUrl || turn.inspection.imageUrl}
+          alt={turn.inspection.result} />}
+        <div className="digital-answer">
+          <span className="sr-only">小智回答</span>
+          {turn.reply?.title && <h3>{turn.reply.title}</h3>}
+          <p>{turn.reply?.text || turn.inspection?.reason || (!turn.reply && "正在思考…")}</p>
+        </div>
+      </article>)}
+    </div>
   </section>;
 }

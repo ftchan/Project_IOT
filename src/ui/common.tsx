@@ -1,3 +1,4 @@
+import { localHost } from "./assistantLan";
 import xiaozhiLogo from "../assets/xiaozhi-logo.svg";
 import {
   Aperture,
@@ -231,7 +232,7 @@ function HeaderTools({ inLab, link }: { inLab: boolean; link?: AssistantLink }) 
           <DropdownMenuLabel id="topbar-smart-tools">智能工具</DropdownMenuLabel>
           <DropdownMenuItem asChild>
             <a
-              href={link?.lan ? "#xiaozhi?lan" : `#xiaozhi?workspace=${encodeURIComponent(assistantWorkspaceId())}`}
+              href={!localHost() || link?.lan ? "#xiaozhi?lan" : `#xiaozhi?workspace=${encodeURIComponent(assistantWorkspaceId())}`}
               target="_blank"
               rel="noopener"
               title={assistantConnected ? `${companionName}已连接，主屏由小智播报产线` : `在新标签页打开${companionName}，连接后可在副屏对话`}
@@ -260,12 +261,12 @@ function HeaderTools({ inLab, link }: { inLab: boolean; link?: AssistantLink }) 
             <Network aria-hidden="true" />局域网双屏
             {link.lan && <span>{assistantConnected ? "已连接" : "待连接"}</span>}
           </DropdownMenuItem>}
-          <DropdownMenuItem asChild>
+          {localHost() && <DropdownMenuItem asChild>
             <a href="#developer" aria-current={inLab ? "page" : undefined}>
               <FlaskConical aria-hidden="true" />
               AI 实验室
             </a>
-          </DropdownMenuItem>
+          </DropdownMenuItem>}
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuGroup aria-labelledby="topbar-appearance">
@@ -473,6 +474,7 @@ export function Header({
         <nav ref={navigation} aria-label="主导航">
           <TabsList className="workspace-tabs" aria-label="工作台页面">
             {workspaceTabs.map(({ id, label }) => {
+              if (!localHost() && id !== "monitor" && id !== "replay") return null;
               const Icon = workspaceIcons[id];
               return (
                 <TabsTrigger
@@ -497,7 +499,7 @@ export function Header({
             title="实时数据连接状态"
           >
             <span className="topbar-status-dot" aria-hidden="true" />
-            {status}
+            {!localHost() && "局域网只读 · "}{status}
           </span>
           <HeaderTools inLab={workspace === "developer"} link={assistantLink} />
         </div>

@@ -28,6 +28,12 @@ def require_local(request: Request):
         raise HTTPException(403, "工作站操作仅对本机开放。")
 
 
+def require_monitor_or_local(request: Request):
+    # DisplayOnly marks only the explicitly allowed, same-origin LAN reads.
+    if request.method != "GET" or not getattr(request.state, "lan_monitor", False):
+        require_local(request)
+
+
 def _lan_address(value):
     try:
         address = ip_address(value)

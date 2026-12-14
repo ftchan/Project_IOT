@@ -20,6 +20,7 @@ DISPLAY_ROUTES = {
     "list_voices", "synthesize", "get_playback", "get_context_window", "match_text",
     "answer_rule", "render_reply",
 }
+AVATAR_GESTURES = {"idle", "listen", "think", "speak", "wave", "nod", "shake", "bow", "clap", "cheer"}
 DISPLAY_PACKETS = {"discover", "join", "confirm", "leave", "ping", "pong", "request", "ack"}
 WORKSPACE_PACKETS = {"offer", "accept", "ready", "context", "leave", "ping", "pong",
                      "response", "report", "cancel"}
@@ -31,12 +32,14 @@ class Room:
     screens: dict[str, WebSocket] = field(default_factory=dict)
     context: dict = field(default_factory=dict)
     display: WebSocket | None = None
+    avatar: dict | None = None
 
     async def remove(self, device):
         screen = self.screens.pop(device, None)
         if screen is None:
             return
         if screen is self.display:
+            self.avatar = None
             self.display = next(iter(self.screens.values()), None)
             await notify(self.main, {"control": "left"})
             if self.display:
@@ -58,7 +61,7 @@ def same_site(connection):
     origin = connection.headers.get("origin")
     if origin:
         return origin in (f"http://{host}", f"https://{host}")
-    return connection.scope["type"] == "http" and connection.method == "GET" and (
+    return connection.scope["type"] == "http" and connection.scope["method"] == "GET" and (
         connection.headers.get("sec-fetch-site", "same-origin") == "same-origin"
     )
 
@@ -128,6 +131,7 @@ async def relay(socket, current, main):
             selected = current.screens.get(packet.get("id"))
             if selected and selected is not current.display:
                 old = current.display
+                current.avatar = None
                 current.display = selected
                 if old:
                     await notify(old, {"control": "viewer", "context": current.context})
@@ -136,6 +140,13 @@ async def relay(socket, current, main):
                 await current.roster()
             continue
         if not main and socket is not current.display:
+            continue
+        if not main and packet.get("control") == "avatar":
+            gesture = packet.get("gesture")
+            if isinstance(gesture, str) and gesture in AVATAR_GESTURES and isinstance(packet.get("talking"), bool):
+                current.avatar = {"gesture": gesture, "talking": packet["talking"]}
+                await notify_viewers({"control": "avatar", "avatar": current.avatar,
+                                      "restart": packet.get("restart") is True})
             continue
         if "control" in packet or packet.get("type") not in allowed:
             return
@@ -210,7 +221,7 @@ async def link(socket: WebSocket):
                 current.display = socket
                 await socket.send_json({"control": "registered"})
             else:
-                await socket.send_json({"control": "viewer", "context": current.context})
+                await socket.send_json({"control": "viewer", "context": current.context, "avatar": current.avatar})
             await current.roster()
         await relay(socket, current, main)
     except (WebSocketDisconnect, RuntimeError, TimeoutError, ValueError, KeyError, TypeError):
@@ -224,6 +235,18 @@ async def link(socket: WebSocket):
         await close(socket)
 
 
+# Only telemetry and assets used by the monitor and playback pages.
+MONITOR_PATH = re.compile(
+    r"/api/health"
+    r"|/api/v1/workspace(?:/models/[a-f0-9]{64})?"
+    r"|/api/v1/lines/[^/]+/(?:snapshot|operation-mode|abb/program|cycle-records|cycles"
+    r"|(?:cycles|trace|routing)/.+|operations/(?:catalog|trajectory|duration|program|robot|plc|quality|status))"
+    r"|/api/v1/vision/(?:monitor|plc-handoff|sessions(?:/[^/]+(?:/evidence/\d+/(?:image|overlay|original))?)?"
+    r"|simulation-evidence/(?:ok|ng)/(?:image|overlay))"
+    r"|/models/.+\.glb|/samples/[^/]+\.jpg"
+)
+
+
 class DisplayOnly:
     """Restrict remote access to the display and shared LAN tools."""
     def __init__(self, app):
@@ -231,12 +254,22 @@ class DisplayOnly:
 
     async def __call__(self, scope, receive, send):
         kind = scope["type"]
-        if kind in {"http", "websocket"} and not is_local(HTTPConnection(scope)):
+        if kind in {"http", "websocket"} and not is_local(connection := HTTPConnection(scope)):
             path = scope["path"]
-            if kind == "websocket":
+            if kind == "websocket" and re.fullmatch(r"/ws/v1/lines/[^/]+", path):
+                if not is_lan(connection) or not same_site(connection):
+                    await send({"type": "websocket.close", "code": 1008})
+                    return
+            elif kind == "websocket":
                 if path not in {"/ws/v1/assistant-link", "/ws/v1/speech"}:
                     await send({"type": "websocket.close", "code": 1008})
                     return
+            elif scope["method"] == "GET" and MONITOR_PATH.fullmatch(path):
+                if (not is_lan(connection) or not same_site(connection)
+                        or connection.headers.get("sec-fetch-site", "same-origin") != "same-origin"):
+                    await Response(status_code=403)(scope, receive, send)
+                    return
+                connection.state.lan_monitor = True
             elif not (path in {"/", "/index.html", "/speech-input-worklet.js",
                                "/api/v1/annotations", "/api/v1/lab/knowledge"}
                       or path.startswith(("/assets/", "/api/v1/lab/knowledge/", "/api/v1/speech/", "/api/v1/annotations/"))

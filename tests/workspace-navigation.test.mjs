@@ -86,4 +86,18 @@ test("the header groups workspace tools and theme switching, keeping the assista
     assert.equal(window.document.documentElement.dataset.theme, dark ? "light" : "dark");
     assert.equal(trigger.getAttribute("aria-expanded"), "false");
   }
+
+  dom.reconfigure({ url: "http://192.168.1.20:18872/" });
+  await act(() => root.render(createElement(Tabs, { value: "monitor" },
+    createElement(Header, { workspace: "monitor", connection: "online", workcell: null }))));
+  const bar = window.document.querySelector("header");
+  assert.deepEqual([...bar.querySelectorAll('[role="tab"]')].map(tab => tab.textContent.trim()),
+    ["全景监控", "轨迹点云"]);
+  assert.match(bar.textContent, /局域网只读/);
+  await act(() => {
+    bar.querySelector('button[aria-haspopup="menu"]').dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  const menu = window.document.querySelector('[role="menu"]');
+  assert.ok(menu.querySelector('a[href="#xiaozhi?lan"]'));
+  assert.doesNotMatch(menu.textContent, /局域网双屏|AI 实验室/);
 });

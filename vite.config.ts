@@ -43,7 +43,10 @@ export default defineConfig({
           proxy.on("proxyReq", forwardClientAddress);
         },
       },
-      "/models": `http://${backend}`,
+      "/models": {
+        target: `http://${backend}`,
+        configure(proxy) { proxy.on("proxyReq", forwardClientAddress); },
+      },
       "/ws": {
         target: `ws://${backend}`,
         ws: true,

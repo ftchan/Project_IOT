@@ -1,10 +1,13 @@
+import type { Gesture } from "../scene/xiaozhiGestures";
 import type { AssistantContext } from "./assistantLink";
 
+export type AvatarState = { gesture: Gesture; talking: boolean; restart?: boolean };
 export type LanRole = "workspace" | "companion";
 export type LanAction = { control: "voice" | "disconnect"; id: string };
 export type LanStatus = {
   screens?: { id: string; address: string; voice: boolean }[];
   viewer?: AssistantContext;
+  avatar?: AvatarState;
   revision?: number;
   message: string;
   disconnected?: boolean;
@@ -38,6 +41,7 @@ export function saveLan(enabled: boolean) {
 }
 
 export interface LinkChannel<T> {
+  avatar?(state: AvatarState): void;
   manage?(action: LanAction): void;
   postMessage(packet: T): void;
   onmessage: ((event: MessageEvent<T>) => void) | null;
@@ -59,6 +63,10 @@ export function openLan<T>(role: LanRole, status: (value: LanStatus) => void,
   const main = role === "workspace";
   const channel: LinkChannel<T> = {
     onmessage: null,
+    avatar(state) {
+      if (!main && !info.viewer && ready && socket?.readyState === WebSocket.OPEN)
+        socket.send(JSON.stringify({ control: "avatar", ...state }));
+    },
     manage(action) { if (main && ready && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(action)); },
     postMessage(packet) {
       if (ready && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(packet));
@@ -87,7 +95,9 @@ export function openLan<T>(role: LanRole, status: (value: LanStatus) => void,
         status({ message: "主屏已断开此副屏。", disconnected: true });
         return;
       }
-      status({ message: code === 4410 ? "等待工作站开启局域网双屏…" : code === 4409 ? "已有其他窗口连接，正在重试…" : "连接中断，正在自动重连…" });
+      status({ message: code === 4410
+        ? "请在运行服务的电脑上用 127.0.0.1 打开工作站首页，并开启「工具 → 局域网双屏」。此页会自动重连。"
+        : code === 4409 ? "已有其他窗口连接，正在重试…" : "连接中断，正在自动重连…" });
       retry = window.setTimeout(connect, delay);
       delay = Math.min(delay * 2, 10000);
     };
@@ -105,14 +115,17 @@ export function openLan<T>(role: LanRole, status: (value: LanStatus) => void,
         case "voice":
           ready = true;
           delay = 1000;
-          update({ viewer: undefined, message: main ? "等待副屏连接" : "正在连接主屏…" });
+          update({ viewer: undefined, avatar: undefined, message: main ? "等待副屏连接" : "正在连接主屏…" });
           discover();
           break;
         case "viewer":
           ready = true;
           delay = 1000;
           disconnect();
-          update({ viewer: packet.context, message: "同步查看" });
+          update({ viewer: packet.context, avatar: packet.avatar ?? undefined, message: "同步查看" });
+          break;
+        case "avatar":
+          if (info.viewer) update({ avatar: { ...packet.avatar, restart: packet.restart } });
           break;
         case "snapshot":
           if (info.viewer) update({ viewer: packet.context });

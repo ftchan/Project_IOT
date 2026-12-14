@@ -162,8 +162,8 @@ class AnnotationTests(unittest.TestCase):
         self.assertTrue(self.call("GET", "/export", **lan).startswith(b"PK"))
         self.call("DELETE", path + "?revision=1", **writes)
         self.assertEqual(len(self.call("GET")["samples"]), 1)
-        for other in ("/api/v1/vision/camera/devices", "/api/v1/lines/cell-01/snapshot",
-                      "/api/v1/workspace", "/api/v1/annotations-other"):
+        for other in ("/api/v1/vision/camera/devices", "/api/v1/lines/cell-01/live/access",
+                      "/api/v1/workspace/import", "/api/v1/annotations-other"):
             self.call("GET", other, status=403, **lan)
 
     def test_annotation_lan_requires_private_addresses_and_same_origin(self):

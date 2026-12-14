@@ -1,3 +1,4 @@
+import { localHost } from "../ui/assistantLan";
 import sharedWorkspace from "../../shared/scene-workspace.json";
 import { PROCESS, type Vec3 } from "../sim/types";
 import { ASSETS, CONVEYOR_REFERENCE_MOUNTS, DEFAULT_CONVEYOR_SCALE_Y, DEFAULT_WORKBENCH_ID, FINISHED_BOX, MAX_SCENE_ASSETS, WASTE_TRAY, upgradeModelBundle, usesRobotTool, validateDocument, validateWorkPlan, type Asset, type Instance, type Operation, type Quaternion, type SceneBundle, type SceneDocument } from "./document";
@@ -258,7 +259,7 @@ async function readLocalWorkspace(): Promise<LoadedWorkspace> {
   const snapshot = async (): Promise<WorkspaceSnapshot> => (await request("")).json();
   let state = await snapshot();
   let migrationNotice: string | undefined;
-  if (!migrationComplete(state.databaseId)) {
+  if (localHost() && !migrationComplete(state.databaseId)) {
     let receipt;
     try {
       receipt = await importOldWorkspace(state.databaseId);

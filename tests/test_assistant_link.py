@@ -27,9 +27,12 @@ class Screen:
     def __init__(self, **kwargs):
         self.inbox = asyncio.Queue()
         self.outbox = asyncio.Queue()
-        self.socket = WebSocket(scope(**kwargs), self.inbox.get, self.outbox.put)
+        connection = {**scope(**kwargs), "path": "/ws/v1/assistant-link"}
+        self.socket = WebSocket(connection, self.inbox.get, self.outbox.put)
         self.inbox.put_nowait({"type": "websocket.connect"})
-        self.task = asyncio.create_task(link.link(self.socket))
+        async def endpoint(scope, receive, send):
+            await link.link(self.socket)
+        self.task = asyncio.create_task(link.DisplayOnly(endpoint)(connection, self.inbox.get, self.outbox.put))
 
     async def event(self):
         return await asyncio.wait_for(self.outbox.get(), 1)
@@ -85,6 +88,27 @@ class AssistantLinkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.main.read(), {"control": "left"})
         with self.assertRaises(HTTPException):
             await link.require_assistant(Request(scope(token=token)))
+
+    async def test_avatar_only_follows_voice_screen_and_is_restored_on_join(self):
+        owner, _ = await self.connect()
+        await owner.read()
+        await self.main.read()
+        owner.write(control="avatar", gesture="clap", talking=True, restart=True)
+        owner.write(control="heartbeat")
+        self.assertEqual((await owner.read())["control"], "alive")
+        viewer, _ = await self.connect()
+        self.assertEqual((await viewer.read())["avatar"], {"gesture": "clap", "talking": True})
+        await self.main.read()
+        viewer.write(control="avatar", gesture="wave", talking=False)
+        viewer.write(control="heartbeat")
+        self.assertEqual((await viewer.read())["control"], "alive")
+        owner.write(control="avatar", gesture="unknown", talking=False)
+        for restart in (False, True):
+            owner.write(control="avatar", gesture="clap", talking=False, restart=restart, extra="ignored")
+            self.assertEqual(await viewer.read(), {"control": "avatar", "restart": restart,
+                                                   "avatar": {"gesture": "clap", "talking": False}})
+        self.assertTrue(self.main.outbox.empty())
+        self.assertTrue(owner.outbox.empty())
 
     async def test_multiple_screens_transfer_and_failover(self):
         owner, first = await self.connect()
@@ -150,6 +174,37 @@ class AssistantLinkTests(unittest.IsolatedAsyncioTestCase):
         early = Screen(role="companion")
         await early.event()
         self.assertEqual((await early.event())["code"], 4410)
+
+    async def test_monitor_read_only(self):
+        async def check(path, **options):
+            connection = {**scope(**options), "path": path}
+            if "origin" not in options and connection["type"] == "http":
+                connection["headers"] = [(k, v) for k, v in connection["headers"] if k != b"origin"]
+            events = []
+            async def send(event):
+                events.append(event)
+            async def endpoint(scope, receive, send):
+                if scope["type"] == "http":
+                    from server.local_access import require_monitor_or_local
+                    require_monitor_or_local(Request(scope))
+                await send({"type": "passed"})
+            await link.DisplayOnly(endpoint)(connection, None, send)
+            return events[0]
+
+        base = "/api/v1/lines/cell-01"
+        for path in (base + "/snapshot", base + "/cycles", base + "/trace/a/b",
+                     base + "/operations/plc", "/api/v1/workspace", "/models/monitor/夹爪.glb",
+                     "/api/v1/workspace/models/" + "0" * 64, "/api/v1/vision/monitor"):
+            self.assertEqual((await check(path))["type"], "passed")
+            self.assertEqual((await check(path, method="PUT"))["status"], 403)
+            self.assertEqual((await check(path, client="203.0.113.10"))["status"], 403)
+            self.assertEqual((await check(path, origin=b"http://other"))["status"], 403)
+        for path in ("/live/access", "/plc/web-credentials", "/abb/collector", "/blueprint/run"):
+            self.assertEqual((await check(base + path))["status"], 403)
+        ws = "/ws/v1/lines/cell-01"
+        self.assertEqual((await check(ws, role="monitor"))["type"], "passed")
+        self.assertEqual((await check(ws, role="monitor", origin=b"http://other"))["code"], 1008)
+        self.assertEqual((await check(ws, role="monitor", client="203.0.113.10"))["code"], 1008)
 
     async def test_direct_knowledge_routes_through_lan_middleware(self):
         from server import process_knowledge

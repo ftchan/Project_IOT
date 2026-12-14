@@ -1,3 +1,4 @@
+import { localHost } from "./assistantLan";
 import { Camera, CirclePlay, FileSearch } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
@@ -402,7 +403,7 @@ export function InspectionPanel({
           </Button>
         </div>
       )}
-      {selection.kind === "latest" && <CameraCapture reviewOnCapture showImageCapture onCaptured={session => {
+      {localHost() && selection.kind === "latest" && <CameraCapture reviewOnCapture showImageCapture onCaptured={session => {
         captureVersion.current++;
         setLatest(session);
         setLatestError(false);

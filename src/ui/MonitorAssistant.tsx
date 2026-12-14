@@ -1,3 +1,4 @@
+import { TurnHeading } from "./TurnHeading";
 import { ArrowLeft, ArrowUp, AudioLines, History, MessageSquareText, Mic, MicOff, Plus, Settings2, Square, SquarePen, Trash2, Volume1, Volume2, VolumeX, X } from "lucide-react";
 import { AnimatePresence, domAnimation, LazyMotion, useReducedMotion } from "motion/react";
 import { aside as MotionAside, div as MotionDiv } from "motion/react-m";
@@ -1674,19 +1675,22 @@ export function MonitorAssistant({ active, visible = true, frame: mainFrame, wor
                 </> : <p>你好，我是产线助手小智。可以问我「上一次质检结果怎么样」，也可以说「向评委打个招呼」或「鼓鼓掌」。</p>}
               </div>
               )}
-              {turns.map(turn => {
+              {turns.map((turn, index) => {
+                const latest = Boolean(companion && index === turns.length - 1);
                 const animateTurn = !reduceMotion && liveTurnIds.current.has(turn.id);
                 const pending = !turn.reply && !turn.preview;
                 const report = turn.source === "inspection" || isProductionReply(turn.reply);
                 return (
-                  <div className="assistant-turn" key={turn.id}>
+                  <div className={companion ? "assistant-turn digital-turn" : "assistant-turn"} key={turn.id}
+                    aria-current={latest || undefined}>
+                    {companion && <TurnHeading turn={turn} latest={latest} />}
                     {turn.source !== "inspection" && <MotionDiv className="assistant-message is-user"
                       initial={animateTurn ? { opacity: 0, y: 10 } : false}
                       animate={{ opacity: 1, y: 0 }}
                       transition={{ duration: 0.24, ease: bubbleEase }}
                       style={{ transformOrigin: "bottom right" }}>
                       <span className="sr-only">你：</span>
-                      {turn.source === "voice" && <span className="assistant-voice-label"><Mic size={12} aria-hidden="true" />语音</span>}
+                      {!companion && turn.source === "voice" && <span className="assistant-voice-label"><Mic size={12} aria-hidden="true" />语音</span>}
                       <p>{turn.text}</p>
                     </MotionDiv>}
                     <MotionDiv className="assistant-message"

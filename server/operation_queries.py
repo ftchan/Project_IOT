@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
-from .local_access import require_local
+from .local_access import require_monitor_or_local
 from .operation import PROCESS, normalize_address
 from .operation_archive import utc_stamp
 from .vision import inspection_status
@@ -287,7 +287,7 @@ def source_summary(data):
 
 
 def operation_router(archive, workcell):
-    router = APIRouter(prefix=BASE, tags=["operations"], dependencies=[Depends(require_local)])
+    router = APIRouter(prefix=BASE, tags=["operations"], dependencies=[Depends(require_monitor_or_local)])
 
     @router.get("/catalog")
     def query_catalog():

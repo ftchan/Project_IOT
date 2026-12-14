@@ -1,3 +1,4 @@
+import { localHost } from "./assistantLan";
 import { memo, useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -90,7 +91,7 @@ export function HmiMonitor({ io, registers, lastReadings, workcell, frame }: Plc
   }, [live, simulated]);
 
   useEffect(() => {
-    if (!live) return;
+    if (!live || !localHost()) return;
     const controller = new AbortController();
     let timer: number;
     async function refresh() {
@@ -117,7 +118,7 @@ export function HmiMonitor({ io, registers, lastReadings, workcell, frame }: Plc
 
   const summary = collector?.summary;
   const canWrite = live && collector?.connected && collector.accessMode === "read-write" && summary?.webWriteAllowed;
-  const blocked = !live || !collector?.connected ? "等待 PLC 实时采样。"
+  const blocked = !localHost() ? "局域网仅支持只读监控。" : !live || !collector?.connected ? "等待 PLC 实时采样。"
       : !canWrite ? "修改速度需要启用 WebPLC 读写，且账号有写权限。"
         : summary?.mode !== "manual" || summary.running || summary.yAxisSpeed !== 0 || summary.zAxisSpeed !== 0
           ? "设备须处于手动模式，作业和 Y/Z 轴均须停止。" : undefined;

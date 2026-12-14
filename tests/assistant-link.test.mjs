@@ -361,12 +361,51 @@ test("a silent LAN viewer receives context and begins discovery only when promot
   await tick();
   assert.equal(screen.link.connected, true);
   assert.ok(socket.sent.every(packet => packet.control === "heartbeat"));
+  await socket.emit({ control: "avatar", avatar: { gesture: "clap", talking: true }, restart: true });
+  const avatar = screen.link.lanStatus.avatar;
+  assert.deepEqual(avatar, { gesture: "clap", talking: true, restart: true });
   await socket.emit({ control: "snapshot", context: { stage: "inspect" } });
+  assert.equal(screen.link.lanStatus.avatar, avatar);
   assert.equal(screen.link.lanStatus.viewer.stage, "inspect");
   await socket.emit({ control: "voice" });
   assert.equal(screen.link.lanStatus.viewer, undefined);
+  assert.equal(screen.link.lanStatus.avatar, undefined);
   assert.equal(socket.sent.at(-1).type, "discover");
   await socket.emit({ control: "viewer", context: {} });
   await screen.render(undefined, false);
   assert.equal(screen.link.connected, false);
+});
+
+test("a LAN companion retries without pinning a stale browser workspace after the host comes online", async scenario => {
+  const { mount, tick } = setup(scenario, true);
+  window.history.replaceState(null, "", "#xiaozhi?lan&workspace=old");
+  let socket;
+  class Socket {
+    static OPEN = 1;
+    readyState = 1;
+    sent = [];
+    constructor() { socket = this; }
+    close() { this.readyState = 3; }
+    send(packet) { this.sent.push(JSON.parse(packet)); }
+    async emit(data) { await act(async () => this.onmessage({ data: JSON.stringify(data) })); }
+  }
+  const original = globalThis.WebSocket;
+  globalThis.WebSocket = Socket;
+  scenario.after(() => { globalThis.WebSocket = original; });
+  const screen = await mount("companion");
+  const first = socket;
+  await act(async () => first.onclose({ code: 4410 }));
+  assert.match(screen.link.lanStatus.message, /127\.0\.0\.1/);
+  await tick();
+  assert.notEqual(socket, first);
+  await socket.emit({ control: "registered" });
+  const to = socket.sent.at(-1).from;
+  await socket.emit({ type: "offer", workspace: "new", from: "host", to });
+  assert.equal(socket.sent.at(-1).type, "join");
+  await socket.emit({ type: "accept", from: "host", to });
+  assert.equal(socket.sent.at(-1).type, "confirm");
+  await socket.emit({ type: "ready", from: "host", to, context: {} });
+  assert.equal(screen.link.connected, true);
+  screen.link.sendAvatar({ gesture: "bow", talking: true, restart: true });
+  assert.deepEqual(socket.sent.at(-1), { control: "avatar", gesture: "bow", talking: true, restart: true });
 });

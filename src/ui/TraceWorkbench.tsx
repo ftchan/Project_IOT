@@ -1,3 +1,4 @@
+import { localHost } from "./assistantLan";
 import { Box, Copy, Orbit, Pause, Play, SkipForward, Trash2 } from "lucide-react";
 import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -422,7 +423,7 @@ export function TraceWorkbench(props: Props) {
                   {traceId && <Button tone="plain" icon={<Copy size={14} aria-hidden="true" />} onClick={async () => {
                     setCopyFeedback({ id: traceId, copied: await copyId(traceId) });
                   }}>复制 ID</Button>}
-                  {deletableRecordId && <Button tone="plain" className="trace-delete" disabled={loading || deleting} icon={<Trash2 size={14} aria-hidden="true" />}
+                  {localHost() && deletableRecordId && <Button tone="plain" className="trace-delete" disabled={loading || deleting} icon={<Trash2 size={14} aria-hidden="true" />}
                     onClick={() => { setDeleteError(""); setPendingDelete(deletableRecordId); }}>删除作业</Button>}
                 </div>
                 <span className="trace-copy-status" role="status">
