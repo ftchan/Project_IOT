@@ -26,6 +26,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from .local_access import is_local, require_local
+from .vision_preview import PreviewRegistration
 
 router = APIRouter(prefix="/api/v1/vision/camera", tags=["vision"])
 ROOT = Path(__file__).resolve().parents[1]
@@ -148,6 +149,7 @@ class Camera:
         self.frame_times = deque(maxlen=61)
         self.sequence = 0
         self.preview_location = None
+        self.preview_registration = PreviewRegistration()
         # Only the ASGI loop updates this slot. No encoder runs without a viewer.
         self.lan_job = None
         self.lan_sequence = 0
@@ -228,6 +230,7 @@ class Camera:
                         return
                     self.frame_times.clear()
                     self.preview_location = None
+                    self.preview_registration = PreviewRegistration()
                     had_frames = self.sequence != previous_sequence
                 if had_frames:
                     logger.warning("本机 USB 相机采集中断：%s", error)

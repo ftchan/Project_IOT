@@ -14,7 +14,7 @@ import numpy as np
 from server.vision import CAPACITOR_REFERENCE, SAMPLES, image_from_bytes, jpeg, resized
 from server.vision_api import SHARED_PRESET_GALLERY, database, preview_location, save_preset_setting
 from server.vision_camera import Camera
-from server.vision_preview import locate_preview
+from server.vision_preview import PreviewRegistration, detect_bodies, locate_preview, register_board
 from server.vision_profiles import capacitor_recipe
 
 
@@ -30,6 +30,38 @@ class PreviewTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.frame = resized(image_from_bytes(CAPACITOR_REFERENCE.read_bytes()), 960)
+
+    def test_stationary_camera_checks_current_lids_and_refreshes_registration(self):
+        tracker = PreviewRegistration()
+        with (patch("server.vision_preview.register_board", wraps=register_board) as search,
+              patch("server.vision_preview.detect_bodies", wraps=detect_bodies) as lids,
+              patch("server.vision_preview.monotonic", return_value=10) as clock):
+            first = locate_preview(self.frame, registration=tracker, deadline=0)
+            self.assertEqual(len(first["capacitors"]), 2)
+            clock.return_value = 11
+            noisy = cv2.add(self.frame, (1, 1, 1, 0))
+            second = locate_preview(noisy, registration=tracker, deadline=0)
+            self.assertEqual(second["boardCornersPx"], first["boardCornersPx"])
+            self.assertEqual(search.call_count, 1)
+            self.assertEqual(lids.call_count, 2)
+            self.assertIs(lids.call_args.args[0], noisy)
+            clock.return_value = 13
+            locate_preview(noisy, registration=tracker, deadline=0)
+            self.assertEqual(search.call_count, 2)
+
+    def test_camera_motion_and_occlusion_invalidate_stationary_pose(self):
+        tracker = PreviewRegistration()
+        initial = locate_preview(self.frame, registration=tracker, deadline=0)
+        moved = cv2.warpAffine(self.frame, np.float32([[1, 0, 16], [0, 1, 0]]), (960, 540))
+        shifted = locate_preview(moved, registration=tracker, deadline=0)
+        np.testing.assert_allclose(shifted["boardCornersPx"], np.array(initial["boardCornersPx"]) + [16, 0], atol=4)
+        covered = cv2.rectangle(moved.copy(), (585, 100), (778, 306), (90, 90, 90), -1)
+        partial = locate_preview(covered, registration=tracker, deadline=0)
+        self.assertEqual([body["id"] for body in partial["capacitors"]], ["blue_capacitor_front"])
+        empty = locate_preview(np.zeros_like(moved), registration=tracker, deadline=0)
+        self.assertIsNone(empty["boardCornersPx"])
+        self.assertEqual(empty["capacitors"], [])
+        self.assertIsNone(tracker.anchor)
 
     def test_live_retry_respects_remaining_time_but_still_images_keep_both_passes(self):
         missing = {"boardCornersPx": None, "capacitors": []}

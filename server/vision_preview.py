@@ -30,12 +30,46 @@ def register_board(frame, config, custom, *, allow_u6=True):
     return match_reference(frame, size, recipe(), keys, descriptors)
 
 
-def locate_preview(data: bytes | np.ndarray, custom: CapacitorReference | None = None, *, deadline=None):
+class PreviewRegistration:
+    """Reuse only a verified stationary board pose, never a detection or a lid."""
+
+    def __init__(self):
+        self.anchor = None
+
+    def locate(self, frame, config, custom):
+        now = monotonic()
+        reference = custom.id if custom else None
+        if self.anchor is not None:
+            timestamp, identifier, original, registration = self.anchor
+            if (now - timestamp < 3 and identifier == reference and original.shape == frame.shape
+                    and self._stationary(original, frame)):
+                return registration
+        self.anchor = None
+        registration = register_board(frame, config, custom)
+        if registration is not None:
+            self.anchor = (now, reference, frame.copy(), registration)
+        return registration
+
+    @staticmethod
+    def _stationary(original, frame):
+        # Compare with the full search exposure, never the previous frame:
+        # subpixel motion must not accumulate. Check local changes as well
+        # as overall exposure so even a small occlusion forces registration.
+        delta = cv2.absdiff(original, frame)
+        if max(cv2.mean(delta)[:3]) > 3:
+            return False
+        h, w = frame.shape[:2]
+        tiles = cv2.resize(delta, (max(1, w // 24), max(1, h // 24)), interpolation=cv2.INTER_AREA)
+        return tiles.max() <= 6
+
+
+def locate_preview(data: bytes | np.ndarray, custom: CapacitorReference | None = None, *, deadline=None,
+                   registration: PreviewRegistration | None = None):
     # The video shows raw pixels. Applying still-photo lens correction here
     # would put the overlay in a different coordinate system from the feed.
     started = monotonic()
     frame = resized(image_from_bytes(data) if isinstance(data, bytes) else data, 960)
-    result = _locate_frame(frame, custom)
+    result = _locate_frame(frame, custom, tracker=registration)
     corners = result["boardCornersPx"]
     if corners is not None and ("boardVisibleEdgesPx" not in result or len(result["capacitors"]) == 2):
         return result
@@ -61,11 +95,12 @@ def locate_preview(data: bytes | np.ndarray, custom: CapacitorReference | None =
     return result
 
 
-def _locate_frame(frame, custom, *, allow_u6=True):
+def _locate_frame(frame, custom, *, allow_u6=True, tracker=None):
     size = frame.shape[1::-1]
     result = {"imageSizePx": list(size), "boardCornersPx": None, "capacitors": []}
     config = capacitor_recipe()
-    registration = register_board(frame, config, custom, allow_u6=allow_u6)
+    registration = (tracker.locate(frame, config, custom) if tracker is not None
+                    else register_board(frame, config, custom, allow_u6=allow_u6))
     if registration is None:
         return result
 

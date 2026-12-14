@@ -429,7 +429,9 @@ def _preview_frame(data, camera, requested=None):
         frame = image_from_bytes(data)
         result = trained_preview(frame, model) if model else None
         if result is None:
-            result = locate_preview(frame, custom, deadline=deadline)
+            # Only the serialized live USB path has a stable camera identity.
+            registration = device.preview_registration if camera is not None and model is None else None
+            result = locate_preview(frame, custom, deadline=deadline, registration=registration)
         if camera is not None:
             # Only publish results from this physical camera, never uploaded images.
             result = {**result, "processingMs": round((monotonic() - started - before_sample) * 1000)}
