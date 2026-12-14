@@ -17,6 +17,7 @@ export interface ImageDiagnostics {
   contrast: number;
   uniformity: number | null;
   focus: number | null;
+  focusStatus: string;
   noise: number | null;
   overPct: number;
   underPct: number;

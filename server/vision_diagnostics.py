@@ -56,24 +56,42 @@ def focus_map(gray, roi):
     def pool(values):
         return cv2.resize(values.astype(np.float32), grid, interpolation=cv2.INTER_AREA)
 
-    smooth = cv2.GaussianBlur(gray.astype(np.float32), (5, 5), .95)
-    dx = cv2.Sobel(smooth, cv2.CV_32F, 1, 0, scale=1/8)
-    dy = cv2.Sobel(smooth, cv2.CV_32F, 0, 1, scale=1/8)
-    gradient = dx**2 + dy**2
+    def gradient_energy(image):
+        dx = cv2.Sobel(image, cv2.CV_32F, 1, 0, scale=1/8)
+        dy = cv2.Sobel(image, cv2.CV_32F, 0, 1, scale=1/8)
+        return dx**2 + dy**2
+
+    pixels = gray.astype(np.float32)
+    smooth = cv2.GaussianBlur(pixels, (5, 5), .95)
+    gradient = gradient_energy(smooth)
     laplacian = cv2.Laplacian(smooth, cv2.CV_32F)
     coverage = pool(roi)
     energy = pool(gradient * roi)
-    textured = (coverage > .6) & (energy > 4 * coverage)
     ratio = np.sqrt(pool(laplacian**2 * roi) / np.maximum(energy, .01))
     # Approximate luma noise from a zero-sum high-pass kernel on quiet pixels.
     kernel = np.float32([[1, -2, 1], [-2, 4, -2], [1, -2, 1]]) / 6
     residual = cv2.filter2D(gray, cv2.CV_32F, kernel)
     quiet = residual[roi & (gradient < 16)]
     noise = round(float(np.median(np.abs(quiet))) * 1.4826, 1) if quiet.size >= 100 else None
+    # Sensor noise and JPEG artifacts can dominate the Laplacian. Require
+    # structure at a coarser scale and check how much survives further blur.
+    # Already broad edges lose little energy, even with noisy fine detail.
+    def edge_energy(sigma):
+        filtered = cv2.GaussianBlur(pixels, (0, 0), sigma)
+        return pool(gradient_energy(filtered) * roi)
+
+    coarse = edge_energy(3.5)
+    textured = (coverage > .6) & (coarse > 1.5 * coverage)
     if not textured.any():
         return None, np.zeros_like(gray), noise
-    score = round(100 * float(np.clip(np.median(ratio[textured]) / 1.02, 0, 1)))
-    blur = np.where(textured & (ratio < .57), np.clip(255 - 210 * ratio, 0, 255), 0)
+    retention = np.sqrt(coarse / np.maximum(edge_energy(1.6), .01))
+    # At the 1280 px analysis scale, retention of .69 caps focus at 64,
+    # and .79 at 39. Keep the original estimate when it is more conservative.
+    detail = np.clip(64 + 250 * (.69 - retention), 0, 100)
+    score = round(min(100, float(np.median(ratio[textured])) * 100 / 1.02,
+                      float(np.median(detail[textured]))))
+    local = np.minimum(ratio * 100 / 1.02, detail)
+    blur = np.where(textured & ((ratio < .57) | (detail < 45)), 255 - 2.1 * local, 0)
     return score, cv2.resize(blur.astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST), noise
 
 
@@ -166,10 +184,12 @@ def diagnose(data, *, model=None, custom=None):
         issues.append("缩短曝光时间或降低增益，保留亮部细节。")
     elif dark:
         issues.append("增加补光，画面静止时可适当延长曝光时间。")
+    focus_status = ("边缘不足" if focus is None else "明显模糊" if focus < 40 else
+                    "偏软" if focus < 65 else "局部模糊" if soft > 20 else "清晰")
     if focus is None:
         issues.append("可辨识边缘不足，请让板上文字或焊盘进入画面。" if on_board else
                       "画面缺少清晰边缘，可选取有纹理的区域检查对焦。")
-    elif focus < 65 or soft > 20:
+    elif focus_status != "清晰":
         issues.append("对准板上文字重新对焦，待画面稳定后采集。" if on_board else
                       "对准画面中轮廓明显的区域重新对焦，待画面稳定后采集。")
     if shiny > 4:
@@ -189,6 +209,9 @@ def diagnose(data, *, model=None, custom=None):
                   + .1 * min(100, contrast * 3) + .1 * max(0, 100 - 5 * (noise or 0))
                   - min(15, shiny) - min(10, soft / 3))
     score = max(0, score - 8 * len(issues))
+    # Good lighting cannot compensate for unreadable details.
+    if focus_status != "清晰":
+        score = min(score, 59, (focus or 0) + 20)
     layers, anchors = annotation_layers(roi, over=over.astype(np.uint8) * 255, under=under.astype(np.uint8) * 255,
                                         glare=glare.astype(np.uint8) * 255, blur=blur)
     return {
@@ -196,7 +219,7 @@ def diagnose(data, *, model=None, custom=None):
         "boardCornersPx": corners.tolist() if corners is not None else None,
         "score": score, "retake": bool(issues), "suggestions": issues,
         "exposure": exposure, "brightness": brightness, "contrast": contrast, "uniformity": uniformity,
-        "focus": focus, "noise": noise, "overPct": high, "underPct": low, "glarePct": shiny, "blurPct": soft,
+        "focus": focus, "focusStatus": focus_status, "noise": noise, "overPct": high, "underPct": low, "glarePct": shiny, "blurPct": soft,
         "metadata": camera_metadata(data),
         "layers": layers, "anchorsPx": anchors,
     }

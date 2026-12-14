@@ -68,6 +68,31 @@ class AcquisitionDiagnosticsTests(unittest.TestCase):
         self.assertTrue(alpha(soft, "blur").any())
         self.assertIn("对焦", "".join(soft["suggestions"]))
 
+    def test_noisy_defocused_jpeg_cannot_pass_as_clear(self):
+        blurred = cv2.GaussianBlur(self.frame, (0, 0), 4)
+        for sigma in (6, 12):
+            with self.subTest(sigma=sigma):
+                noise = np.random.default_rng(10).normal(0, sigma, (*blurred.shape[:2], 1))
+                image = np.clip(blurred + noise, 0, 255).astype(np.uint8)
+                jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 92])[1]
+                result = diagnose(jpeg.tobytes())
+                self.assertEqual(result["focusStatus"], "明显模糊")
+                self.assertLess(result["focus"], 40)
+                self.assertLess(result["score"], 60)
+                self.assertTrue(result["retake"])
+                self.assertIn("对焦", "".join(result["suggestions"]))
+
+    def test_partial_blur_overrides_good_median_focus(self):
+        image = self.frame.copy()
+        cut = int(image.shape[1] * .37)
+        image[:, :cut] = cv2.GaussianBlur(image, (0, 0), 3)[:, :cut]
+        result = diagnose(photo(image))
+        self.assertGreaterEqual(result["focus"], 65)
+        self.assertGreater(result["blurPct"], 20)
+        self.assertEqual(result["focusStatus"], "局部模糊")
+        self.assertLess(result["score"], 60)
+        self.assertTrue(result["retake"])
+
     def test_no_texture_is_not_an_indication_of_focus(self):
         for level, exposure, layer in [(0, "欠曝", "under"), (255, "过曝", "over"), (128, "正常", None)]:
             with self.subTest(level=level):
