@@ -10,7 +10,7 @@ import logging
 import os
 from pathlib import Path
 import sqlite3
-from threading import Lock
+from threading import Lock, Thread
 from time import monotonic
 from typing import Literal
 from uuid import UUID, uuid4
@@ -407,7 +407,7 @@ def current_capacitor_reference():
         return read_capacitor_reference(connection)
 
 
-def _preview_frame(data, camera, requested=None):
+def _preview_frame(data, camera, requested=None, *, previous=None):
     # Drop excess preview requests instead of queuing old frames or taking
     # the lock used by full-resolution inspections.
     if not _preview_lock.acquire(blocking=False):
@@ -421,8 +421,20 @@ def _preview_frame(data, camera, requested=None):
         before_sample = 0
         if camera is not None:
             # Fetch the latest exposure after any queueing or model refresh.
-            device = current_camera(camera)
-            data, age = device.frame_with_age(max_age=0.4, prefer_fresh=True)
+            device = current_camera(camera) if isinstance(camera, str) else camera
+            if previous is not None:
+                with device.guard:
+                    if device.sequence == previous or not device.frame_times or device.stop.is_set():
+                        return None
+                    data, sampled, sequence = device.latest, device.frame_times[-1], device.sequence
+                    registration = device.preview_registration
+                age = monotonic() - sampled
+                if age > 0.4:
+                    return None
+            else:
+                registration = device.preview_registration
+                data, age = device.frame_with_age(max_age=0.4, prefer_fresh=True)
+                sampled = monotonic() - age
             before_sample = monotonic() - started
         # Leave 130 ms of the 450 ms overlay lifetime for transit and display.
         deadline = started + before_sample + 0.320 - age
@@ -430,18 +442,71 @@ def _preview_frame(data, camera, requested=None):
         result = trained_preview(frame, model) if model else None
         if result is None:
             # Only the serialized live USB path has a stable camera identity.
-            registration = device.preview_registration if camera is not None and model is None else None
-            result = locate_preview(frame, custom, deadline=deadline, registration=registration)
+            result = locate_preview(frame, custom, deadline=deadline,
+                                    registration=registration if camera is not None and model is None else None)
         if camera is not None:
             # Only publish results from this physical camera, never uploaded images.
             result = {**result, "processingMs": round((monotonic() - started - before_sample) * 1000)}
             with device.guard:
-                device.preview_location = (started + before_sample - age, result)
+                if device.preview_registration is registration and not device.stop.is_set():
+                    device.preview_location = (sampled, result)
+            if previous is not None:
+                return sequence, bool(result.get("boardCornersPx"))
         return {**result, "frameAgeMs": round(age * 1000), "beforeSampleMs": int(before_sample * 1000)}
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     finally:
         _preview_lock.release()
+
+
+def _track_camera(device):
+    """One producer per camera, independent of browser timers and client count."""
+    previous = misses = 0
+    while not device.stop.is_set():
+        with device.new_frame:
+            remaining = device.tracking_until - monotonic()
+            if remaining <= 0:
+                device.tracking_thread = None
+                return
+            if device.sequence == previous or not device.frame_times:
+                device.new_frame.wait(timeout=min(0.25, remaining))
+                continue
+        started = monotonic()
+        try:
+            update = _preview_frame(None, device, previous=previous)
+            if update is not None:
+                previous, found = update
+                misses = 0 if found else min(3, misses + 1)
+        except HTTPException:
+            pass  # Another sample owns the preview lock or the frame was invalid.
+        except Exception:
+            logging.getLogger(__name__).exception("USB 相机实时定位失败")
+            misses = 3
+        interval = 0.5 if misses >= 3 else 0.2
+        device.stop.wait(max(0.05, started + interval - monotonic()))
+
+
+def tracking_result(token):
+    device = current_camera(token)
+    with device.guard:
+        now = monotonic()
+        device.tracking_until = now + 1.5
+        if device.tracking_thread is None or not device.tracking_thread.is_alive():
+            device.tracking_thread = Thread(target=_track_camera, args=(device,), name="vision-tracking", daemon=True)
+            device.tracking_thread.start()
+        if not device.preview_location:
+            return None
+        sampled, result = device.preview_location
+        if now - sampled >= 1.2:
+            return None
+        return {**result, "sampleId": round(sampled * 1000), "frameAgeMs": round((now - sampled) * 1000)}
+
+
+@router.get("/camera/{token}/tracking")
+def camera_tracking(token: str, request: Request, response: Response):
+    require_local(request)
+    response.headers["Cache-Control"] = "no-store"
+    return tracking_result(token)
 
 
 @router.post("/preview-location")

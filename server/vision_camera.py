@@ -117,7 +117,7 @@ def discover(app):
         raise HTTPException(503, "无法枚举本机 USB 工业相机") from error
 
 
-def encode_lan_preview(jpeg):
+def preview_image(jpeg):
     """Make a display copy only. Capture and inspection always use the original."""
     try:
         frame = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
@@ -128,6 +128,16 @@ def encode_lan_preview(jpeg):
         if scale < 1:
             size = (max(1, round(width * scale)), max(1, round(height * scale)))
             frame = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+        return frame
+    except cv2.error:
+        return None
+
+
+def encode_lan_preview(jpeg):
+    frame = preview_image(jpeg)
+    if frame is None:
+        return None
+    try:
         ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
         return encoded.tobytes() if ok else None
     except cv2.error:
@@ -150,8 +160,11 @@ class Camera:
         self.capture_timing = None
         self.sequence = 0
         self.preview_location = None
+        self.tracking_until = 0
+        self.tracking_thread = None
         self.preview_registration = PreviewRegistration()
         # Only the ASGI loop updates this slot. No encoder runs without a viewer.
+        self.rtc_source = None
         self.lan_job = None
         self.lan_sequence = 0
         self.lan_next = 0.0
@@ -377,10 +390,14 @@ class Camera:
                 span = self.frame_times[-1] - self.frame_times[0]
                 if span > 0:
                     fps = round((len(self.frame_times) - 1) / span, 1)
-            stats = {"fps": fps, "fresh": fresh, "subscribers": len(self.clients),
+            stats = {"fps": fps, "fresh": fresh, "sharedTracking": True, "subscribers": len(self.clients),
                      "recovering": self.latest is not None and not self.frame_times}
             if fresh and self.capture_timing is not None:
                 stats["captureTiming"] = self.capture_timing
+            if fresh and self.preview_location is not None:
+                sampled, result = self.preview_location
+                if now - sampled < 1.2:
+                    stats["processingMs"] = result.get("processingMs")
             return stats
 
     async def preview(self, token, fps):

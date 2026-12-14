@@ -336,12 +336,22 @@ test("LAN inspection mirrors the host overlay without starting another recogniti
   const base = "/api/v1/annotations/camera";
   const advance = ms => act(async () => t.mock.timers.tick(ms));
   let location = { ...locatedBoard, sampleId: 1 };
+  const selected = { format: "MJPG", fps: 15, width: 1920, height: 1080, actualFormat: "MJPG", measuredFps: 14.9 };
+  const captureTiming = {
+    ...selected, driverFourcc: "MJPG", selected, trials: [selected], readMs: 62, encodeMs: 4, sendMs: 0.2,
+    modes: [{ ...selected, minFps: 5, maxFps: 30 }],
+  };
   await withCamera({}, async () => {
     Object.defineProperty(document.querySelector(".camera-feed img"), "naturalWidth", { value: 1280 });
     await advance(150);
     assert.ok(geometry());
     assert.match(document.querySelector(".preview-caption").textContent, /PCB · 蓝色电容 · 绿色电容/);
     assert.equal(findButton("实时标注"), undefined);
+    const metrics = document.querySelector(".camera-metrics");
+    assert.match(metrics.querySelector("summary").textContent, /主机采集 14.8 FPS.*1920×1080 MJPG.*定位 26 ms/);
+    assert.match(metrics.textContent, /5–30 FPS/);
+    assert.match(metrics.textContent, /14.9/);
+    metrics.open = true;
     location = null;
     await advance(150);
     assert.equal(geometry(), null);
@@ -349,13 +359,48 @@ test("LAN inspection mirrors the host overlay without starting another recogniti
     location = { ...locatedBoard, sampleId: 2, boardCornersPx: null, capacitors: [] };
     await advance(500);
     assert.match(document.body.textContent, /未定位 PCB/);
+    await advance(250);
+    assert.equal(metrics.open, true);
+    assert.match(metrics.querySelector("summary").textContent, /主机采集 15.0 FPS/);
+    assert.doesNotMatch(metrics.querySelector("summary").textContent, /定位 26 ms/);
   }, async (url, init) => {
     if (url.endsWith("/sessions")) return Response.json({ sessions: [] });
     if (url.endsWith("/monitor")) return Response.json({ inspection: null });
-    if (url === base + "/open") return Response.json({ token: "annotation-test", fresh: true });
+    if (url === base + "/open") return Response.json({
+      token: "annotation-test", fresh: true, fps: 14.8, processingMs: 26, captureTiming,
+    });
+    if (url === base + "/annotation-test/stats") return Response.json({ fresh: true, fps: 15, captureTiming });
     if (url === base + "/annotation-test/location") {
       assert.equal(init.method ?? "GET", "GET");
       return Response.json(location);
+    }
+    if (url.endsWith("/close")) return new Response(null, { status: 204 });
+    assert.fail("Unexpected request " + url);
+  }, async () => {
+    const { InspectionPanel } = await vite.ssrLoadModule("/src/ui/InspectionPanel.tsx");
+    t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+    return createElement(InspectionPanel, { selection: { kind: "latest" }, simulation: false, frame: null });
+  }, "http://192.168.1.20:8000/#monitor");
+});
+
+test("a LAN viewer can start shared tracking with MJPEG when WebRTC is unavailable", async t => {
+  const base = "/api/v1/annotations/camera";
+  let polls = 0;
+  await withCamera({}, async () => {
+    assert.match(document.body.textContent, /正在等待主机定位/);
+    await act(async () => t.mock.timers.tick(200));
+    assert.ok(geometry());
+    assert.match(document.querySelector(".camera-metrics").textContent, /MJPEG 预览/);
+    assert.equal(polls, 2);
+    assert.ok(document.querySelector(".camera-feed img"));
+  }, async url => {
+    if (url.endsWith("/sessions")) return Response.json({ sessions: [] });
+    if (url.endsWith("/monitor")) return Response.json({ inspection: null });
+    if (url === base + "/open") return Response.json({
+      token: "annotation-test", fresh: true, fps: 15, sharedTracking: true, webRtc: true,
+    });
+    if (url === base + "/annotation-test/tracking") {
+      return Response.json(++polls === 1 ? null : { ...locatedBoard, sampleId: 1 });
     }
     if (url.endsWith("/close")) return new Response(null, { status: 204 });
     assert.fail("Unexpected request " + url);

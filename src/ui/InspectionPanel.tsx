@@ -1,6 +1,6 @@
 import { localHost } from "./assistantLan";
 import { Camera, CirclePlay, FileSearch } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Select,
   SelectContent,
@@ -27,7 +27,9 @@ import {
 import { VisionRecordDialog } from "../vision/VisionRecordDialog";
 import { PhotoPreviewDialog } from "../vision/PhotoPreview";
 import type { VisionRecordSelection } from "../vision/VisionResults";
+import { CameraMetrics } from "../vision/CameraMetrics";
 import { PreviewOverlay } from "../vision/PreviewOverlay";
+import { useRemoteVideo } from "../vision/useRemoteVideo";
 import { useUsbCamera } from "../vision/useUsbCamera";
 import { CameraCapture } from "../vision/CameraCapture";
 import { Button, ResultBadge } from "./common";
@@ -249,16 +251,30 @@ function AnnouncedInspection({ event }: { event: QualityAnnouncement }) {
 function WorkstationPreview() {
   // An empty device selection follows the shared workstation camera.
   const camera = useUsbCamera(true, "");
+  const rtc = useRemoteVideo(camera.rtcToken);
   const image = useRef<HTMLImageElement>(null);
-  return <div className="camera-feed">
-    {camera.preview && <img ref={image} key={camera.preview} src={camera.preview} alt="工作站相机实时预览"
-      onError={() => camera.previewFailed(camera.preview)} />}
-    {camera.preview && camera.canCapture && !camera.problem &&
-      <PreviewOverlay key={"overlay-" + camera.preview} source={image} token={camera.previewToken} />}
-    {(!camera.preview || camera.problem) && <div className="camera-placeholder">
-      <span role="status">{camera.problem || "正在连接工作站相机…"}</span>
-      {!camera.opening && <Button onClick={camera.detectConnection}>重新连接</Button>}
-    </div>}
+  const attach = useCallback((element: HTMLImageElement | null) => {
+    image.current = element;
+    if (element) return () => {
+      // A detached MJPEG image can keep downloading alongside WebRTC.
+      element.removeAttribute("src");
+      image.current = null;
+    };
+  }, []);
+  return <div className="camera-capture">
+    <div className="camera-feed">
+      <video ref={rtc.video} autoPlay playsInline muted hidden={!rtc.active} aria-label="工作站相机实时预览" />
+      {camera.preview && !rtc.active && <img ref={attach} key={camera.preview} src={camera.preview} alt="工作站相机实时预览"
+        onError={() => camera.previewFailed(camera.preview)} />}
+      {camera.preview && camera.canCapture && !camera.problem &&
+        <PreviewOverlay key={"overlay-" + camera.preview} source={rtc.active ? rtc.video : image}
+          token={camera.previewToken} tracking={camera.stats?.sharedTracking} />}
+      {(!camera.preview || camera.problem) && <div className="camera-placeholder">
+        <span role="status">{camera.problem || "正在连接工作站相机…"}</span>
+        {!camera.opening && <Button onClick={camera.detectConnection}>重新连接</Button>}
+      </div>}
+    </div>
+    <CameraMetrics stats={camera.stats} remote={rtc} />
   </div>;
 }
 

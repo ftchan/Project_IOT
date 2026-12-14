@@ -278,9 +278,30 @@ export const visionApi = {
 };
 
 export interface CameraInput { deviceId: string; label: string }
-export interface CameraStats { fps: number; fresh: boolean; recovering?: boolean; subscribers: number }
+interface CameraMode {
+  format: string; width: number; height: number; minFps: number; maxFps: number;
+}
 
-type OpenCamera = CameraStats & { token: string; label: string; width: number; height: number };
+interface CameraTrial {
+  format: string | null; fps: number; width: number; height: number;
+  actualFormat: string | null; measuredFps: number; passthrough?: boolean;
+}
+
+export interface CameraStats {
+  fps: number;
+  fresh: boolean;
+  recovering?: boolean;
+  subscribers: number;
+  processingMs?: number;
+  sharedTracking?: boolean;
+  captureTiming?: {
+    width: number; height: number; driverFourcc: string | null;
+    readMs: number; encodeMs: number; sendMs: number;
+    modes?: CameraMode[]; trials?: CameraTrial[]; selected?: CameraTrial;
+  };
+}
+
+type OpenCamera = CameraStats & { webRtc?: boolean; token: string; label: string; width: number; height: number };
 const annotationBase = "/api/v1/annotations";
 const cameraBase = (token: string) => token.startsWith("annotation-") ? annotationBase : BASE;
 
@@ -290,6 +311,17 @@ export const cameraApi = {
   open: (deviceId: string) => request<OpenCamera>("/camera/open", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ deviceId }),
   }),
+  rtc: (token: string, sdp: string, signal: AbortSignal) => request<RTCSessionDescriptionInit>(
+    "/camera/" + token + "/rtc", {
+      method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sdp }),
+    }, annotationBase,
+  ),
+  closeRtc: (token: string) => fetch(annotationBase + "/camera/" + token + "/rtc/close", {
+    method: "POST", keepalive: true,
+  }),
+  tracking: (token: string, signal: AbortSignal) => request<(PreviewLocation & { sampleId: number }) | null>(
+    "/camera/" + token + "/tracking", { signal }, cameraBase(token),
+  ),
   location: (token: string, signal: AbortSignal) => request<(PreviewLocation & { sampleId: number }) | null>(
     "/camera/" + token + "/location", { signal }, annotationBase,
   ),

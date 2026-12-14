@@ -63,3 +63,18 @@
 .camera-feedback-ok { color: var(--success); font-weight: 600; }
 .camera-action-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-inline-start: auto; }
 .camera-action.button { min-height: 2.5rem; padding-inline: 16px; }
+
+.camera-metrics {
+  min-width: 0;
+  color: var(--muted-foreground);
+  font-size: var(--ef-size-caption);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.camera-metrics summary { cursor: pointer; color: var(--foreground); }
+.camera-metrics span { display: inline-block; margin-inline-end: 10px; }
+.camera-metrics table { width: 100%; margin-block: 6px; border-collapse: collapse; }
+.camera-metrics :is(th, td, caption) { padding: 2px 4px; text-align: left; }
+.camera-metrics :is(th, td) { border-bottom: 1px solid var(--border); }
+.camera-metrics details { max-height: 12rem; overflow-y: auto; }

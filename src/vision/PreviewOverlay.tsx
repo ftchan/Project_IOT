@@ -19,7 +19,7 @@ function sampleVideo(video: HTMLVideoElement, canvas: HTMLCanvasElement) {
   }, "image/jpeg", 0.89));
 }
 
-function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElement | null>, token?: string) {
+function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElement | null>, token?: string, tracking?: boolean) {
   const [frame, setFrame] = useState<PreviewLocation>();
   const [problem, setProblem] = useState("");
   const [visible, setVisible] = useState(!document.hidden);
@@ -49,7 +49,7 @@ function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElemen
     let next: number;
     let expiry: number;
     let lastTime = -1;
-    const shared = Boolean(token?.startsWith("annotation-"));
+    const shared = tracking || Boolean(token?.startsWith("annotation-"));
     let lastSample: number | undefined;
     let retryMs = 200;
     let lateFrames = 0;
@@ -82,7 +82,9 @@ function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElemen
       let retryDelay = 0;
       try {
         let input: string | Blob;
-        if (element instanceof HTMLVideoElement) {
+        if (shared && token) {
+          input = token;
+        } else if (element instanceof HTMLVideoElement) {
           if (element.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !element.videoWidth ||
             !element.videoHeight || element.currentTime === lastTime) return;
           lastTime = element.currentTime;
@@ -95,11 +97,11 @@ function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElemen
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(1500)]);
         let response: PreviewLocation;
         if (shared && token) {
-          const location = await cameraApi.location(token, signal);
+          const location = await (tracking ? cameraApi.tracking : cameraApi.location)(token, signal);
           if (controller.signal.aborted) return;
           if (!location) {
-            clear("等待主机开启实时标注");
-            retryDelay = 500;
+            clear(tracking ? "正在等待主机定位…" : "等待主机开启实时标注");
+            retryDelay = tracking ? 150 : 500;
             return;
           }
           // A repeated read must not extend the lifetime of a previous detection.
@@ -165,7 +167,7 @@ function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElemen
       window.clearTimeout(next);
       clear("");
     };
-  }, [source, token, visible]);
+  }, [source, token, tracking, visible]);
 
   return { frame, problem };
 }
@@ -227,10 +229,10 @@ function describe(frame: PreviewLocation) {
   return "PCB · " + (frame.capacitors[0].id === "blue_capacitor_front" ? "蓝色" : "绿色") + "电容";
 }
 
-export function PreviewOverlay({ source, token }: {
-  source: RefObject<HTMLVideoElement | HTMLImageElement | null>; token?: string;
+export function PreviewOverlay({ source, token, tracking }: {
+  source: RefObject<HTMLVideoElement | HTMLImageElement | null>; token?: string; tracking?: boolean;
 }) {
-  const { frame, problem } = usePreviewLocation(source, token);
+  const { frame, problem } = usePreviewLocation(source, token, tracking);
   return <>
     {frame?.boardCornersPx && <Geometry frame={frame} />}
     <div className="preview-caption" role="status">

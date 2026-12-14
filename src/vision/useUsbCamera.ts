@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { encodePhoto, type PhotoCompression } from "./cameraPhoto";
 import { localHost } from "../ui/assistantLan";
-import { cameraApi } from "./api";
+import { cameraApi, type CameraStats } from "./api";
 
 const usb = /usb|uvc|industrial|工业/i;
 
@@ -33,7 +33,8 @@ export function useUsbCamera(enabled: boolean, annotationDevice?: string) {
   const detectConnection = useRef(() => {});
   const [preview, setPreview] = useState<{ url: string; token: string }>();
   const [settings, setSettings] = useState<MediaTrackSettings>();
-  const [subscribers, setSubscribers] = useState(0);
+  const [rtcToken, setRtcToken] = useState<string>();
+  const [stats, setStats] = useState<CameraStats>();
   const [label, setLabel] = useState("");
   const [online, setOnline] = useState(false);
   const [canCapture, setCanCapture] = useState(false);
@@ -43,13 +44,14 @@ export function useUsbCamera(enabled: boolean, annotationDevice?: string) {
 
   useEffect(() => {
     setPreview(undefined);
+    setRtcToken(undefined);
     setStream(undefined);
     setOnline(false);
     setCanCapture(false);
     setOpening(enabled);
     setProblem("");
     setSettings(undefined);
-    setSubscribers(0);
+    setStats(undefined);
     setLabel("");
     if (!enabled) return;
     const controller = new AbortController();
@@ -93,10 +95,11 @@ export function useUsbCamera(enabled: boolean, annotationDevice?: string) {
     function disconnect(message: string) {
       release();
       setSettings(undefined);
-      setSubscribers(0);
+      setStats(undefined);
       setLabel("");
       setStream(undefined);
       setPreview(undefined);
+      setRtcToken(undefined);
       setOnline(false);
       setCanCapture(false);
       setProblem(message);
@@ -116,7 +119,7 @@ export function useUsbCamera(enabled: boolean, annotationDevice?: string) {
         const status = await cameraApi.stats(token, signal);
         if (hosted.current !== token || controller.signal.aborted) return;
         healthFailures = 0;
-        setSubscribers(status.subscribers ?? 1);
+        setStats(status);
         if (annotation) {
           const fps = Math.round(status.fps);
           setSettings(prev => !prev || prev.frameRate === fps ? prev : { ...prev, frameRate: fps });
@@ -130,6 +133,7 @@ export function useUsbCamera(enabled: boolean, annotationDevice?: string) {
           hostedAttempted = false;
           disconnect(cameraError(error));
         } else {
+          setStats(undefined);
           setCanCapture(false);
           setProblem("正在恢复 USB 相机连接");
         }
@@ -154,8 +158,9 @@ export function useUsbCamera(enabled: boolean, annotationDevice?: string) {
         }
         hosted.current = opened.token;
         showHostedPreview(opened.token);
+        if (remoteStation && opened.webRtc) setRtcToken(opened.token);
         setCanCapture(opened.fresh !== false);
-        setSubscribers(opened.subscribers ?? 1);
+        setStats(opened);
         setLabel(opened.label);
         setSettings({ deviceId, width: opened.width, height: opened.height, frameRate: opened.fps });
         setOnline(true);
@@ -351,7 +356,8 @@ export function useUsbCamera(enabled: boolean, annotationDevice?: string) {
     return encodePhoto(element, element.videoWidth, element.videoHeight, compression);
   }, [canCapture, online, stream]);
 
-  return { video, stream, settings, subscribers, label, preview: preview?.url ?? "", previewToken: preview?.token,
+  const subscribers = stats ? stats.subscribers ?? 1 : 0;
+  return { video, stream, settings, stats, subscribers, label, rtcToken, preview: preview?.url ?? "", previewToken: preview?.token,
     previewFailed: (url: string) => previewFailed.current(url),
     detectConnection: () => detectConnection.current(), online, canCapture, opening, problem, snapshot };
 }

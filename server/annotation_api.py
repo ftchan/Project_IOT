@@ -1,6 +1,9 @@
 """Image acquisition, annotation, holdout validation and preview model management."""
 
+import asyncio
 import hashlib
+from importlib import import_module
+from importlib.util import find_spec
 import json
 import math
 from tempfile import SpooledTemporaryFile
@@ -22,18 +25,28 @@ from . import annotation_model, annotation_sharing, vision_camera
 from .annotation_store import Marks, active_model, samples, selected_items, snapshot
 from .local_access import require_annotation_access
 from .vision import CAPACITOR_REFERENCE, COATED_CAPACITOR_REFERENCE, image_from_bytes, jpeg
-from .vision_api import current_capacitor_reference, database, read_upload, utc_now
+from .vision_api import current_capacitor_reference, database, read_upload, tracking_result, utc_now
 from .vision_preview import locate_preview
 from .vision_profiles import capacitor_recipe
 
 router = APIRouter(prefix="/api/v1/annotations", tags=["annotations"], dependencies=[Depends(require_annotation_access)])
 
 
+# Keep native video libraries out of camera workers and JPEG-only sessions.
+camera_rtc = None
+RTC_AVAILABLE = find_spec("aiortc") is not None and find_spec("av") is not None
+
+
+async def close_previews():
+    if camera_rtc is not None:
+        await camera_rtc.close_all()
+
+
 @router.post("/camera/open")
 def open_annotation_camera():
     if not vision_camera.NATIVE:
         raise HTTPException(503, "工作站不支持 USB 相机共享")
-    return vision_camera.open_device()
+    return {**vision_camera.open_device(), "webRtc": RTC_AVAILABLE}
 
 
 def annotation_token(token: str):
@@ -42,9 +55,37 @@ def annotation_token(token: str):
     return token
 
 
+class PreviewOffer(BaseModel):
+    sdp: str = Field(min_length=1, max_length=65536)
+
+
+@router.post("/camera/{token}/rtc")
+async def negotiate_preview(offer: PreviewOffer, session: str = Depends(annotation_token)):
+    global camera_rtc
+    camera = vision_camera.current(session)
+    if camera_rtc is None:
+        try:
+            camera_rtc = await asyncio.to_thread(import_module, ".camera_rtc", __package__)
+        except (ImportError, OSError) as exc:
+            raise HTTPException(503, "未安装视频预览组件") from exc
+    return await camera_rtc.answer(camera, session, offer.sdp)
+
+
+@router.post("/camera/{token}/rtc/close", status_code=204)
+async def close_preview(session: str = Depends(annotation_token)):
+    if camera_rtc is not None:
+        await camera_rtc.close_peer(session)
+
+
 @router.get("/camera/{token}/preview")
 def camera_preview(session: str = Depends(annotation_token)):
     return vision_camera.stream_preview(session, vision_camera.LAN_PREVIEW_FPS)
+
+
+@router.get("/camera/{token}/tracking")
+def camera_tracking(response: Response, session: str = Depends(annotation_token)):
+    response.headers.update(vision_camera.NO_CACHE)
+    return tracking_result(session)
 
 
 @router.get("/camera/{token}/location")
@@ -73,8 +114,10 @@ def camera_frame(session: str = Depends(annotation_token)):
 
 
 @router.post("/camera/{token}/close", status_code=204)
-def close_annotation_camera(session: str = Depends(annotation_token)):
-    return vision_camera.release_camera(session)
+async def close_annotation_camera(session: str = Depends(annotation_token)):
+    if camera_rtc is not None:
+        await camera_rtc.close_peer(session)
+    return await asyncio.to_thread(vision_camera.release_camera, session)
 
 
 _training = Lock()

@@ -7,13 +7,13 @@ import os
 from threading import Event
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import cv2
 from fastapi import HTTPException, Request
 import numpy as np
 
-from server import vision_camera as api, windows_camera
+from server import vision_camera as api, windows_camera, windows_camera_modes as modes
 from server.vision import CAPACITOR_REFERENCE
 
 DEVICE = {"uid": "camera", "label": "USB Camera", "width": 1920, "height": 1080}
@@ -214,10 +214,16 @@ class CameraTests(unittest.TestCase):
                 handler(arg, request)
             self.assertEqual(denied.exception.status_code, 403)
 
+    def single_mode(self, measured, options=(("MJPG", 30),)):
+        self.enterContext(patch.object(modes, "supported_modes", return_value=[]))
+        self.enterContext(patch.object(modes, "candidates", return_value=options))
+        self.enterContext(patch.object(modes, "measure", return_value=measured))
+
     def test_windows_timing_separates_driver_wait_encoding_and_pipe(self):
+        self.single_mode((640, 480, 4))
         driver = Mock()
-        driver.set.side_effect = [True, True, True, False]
-        driver.get.side_effect = [cv2.VideoWriter_fourcc(*"MJPG"), 4.0]
+        driver.set.side_effect = lambda prop, value: prop != cv2.CAP_PROP_FPS
+        driver.get.side_effect = [cv2.VideoWriter_fourcc(*"MJPG")] * 2 + [4.0]
         image = np.zeros((480, 640, 3), dtype=np.uint8)
         driver.read.side_effect = [(True, image)] * 8 + [(False, None)]
         ticks = [0]
@@ -233,7 +239,9 @@ class CameraTests(unittest.TestCase):
         packets = [call.args[0] for call in output.send_bytes.call_args_list]
         report, = [p for p in packets if isinstance(p, bytes) and p.startswith(b"perf")]
         timing = json.loads(report[4:])
+        self.assertEqual(timing["selected"]["measuredFps"], 4)
         self.assertEqual((timing["driverFourcc"], timing["driverFps"]), ("MJPG", 4))
+        self.assertTrue(timing["mjpgActive"])
         self.assertFalse(timing["setAccepted"]["fps"])
         self.assertEqual((timing["width"], timing["height"], timing["frames"]), (640, 480, 8))
         self.assertEqual((timing["readMs"], timing["encodeMs"], timing["sendMs"]), (230, 15, 5))
@@ -250,7 +258,121 @@ class CameraTests(unittest.TestCase):
         camera.frame_times.clear()
         self.assertNotIn("captureTiming", camera.stats())
 
+    def test_only_recent_location_timing_is_shared_with_camera_subscribers(self):
+        camera = api.Camera(None, DEVICE)
+        camera.publish(self.photo)
+        camera.preview_location = (camera.frame_times[-1], {"processingMs": 26})
+        self.assertEqual(camera.stats()["processingMs"], 26)
+        camera.preview_location = (camera.frame_times[-1] - 2, {"processingMs": 26})
+        self.assertNotIn("processingMs", camera.stats())
+
+    def test_windows_mjpg_passthrough_preserves_original_bytes(self):
+        advertised = [dict(format="MJPG", width=1920, height=1080, minFps=15, maxFps=30)]
+        native = Mock(fps=30.0)
+        native.read.side_effect = [(True, self.photo)] * 21 + [(False, None)]
+        output = Mock()
+        with (patch.object(windows_camera, "discover", return_value=[{**DEVICE, "index": 1}]),
+              patch.object(modes, "supported_modes", return_value=advertised),
+              patch.object(modes, "open_mjpeg", return_value=native),
+              patch.object(cv2, "VideoCapture") as opencv,
+              patch.object(cv2, "setNumThreads"), patch.object(cv2, "imencode") as encode,
+              patch.object(windows_camera, "perf_counter", side_effect=[0, 0, 2, 2, 2, 2, 2, 2])):
+            windows_camera.capture(DEVICE["uid"], output)
+        encode.assert_not_called()
+        opencv.assert_not_called()
+        native.release.assert_called_once()
+        size, frame, report = [entry.args[0] for entry in output.send_bytes.call_args_list]
+        self.assertTrue(size.startswith(b"size"))
+        self.assertIs(frame, self.photo)
+        timing = json.loads(report[4:])
+        self.assertTrue(timing["selected"]["passthrough"])
+        self.assertEqual(timing["encodeMs"], 0)
+
+    def test_windows_only_encodes_frames_from_verified_faster_mode(self):
+        clock = [0.0]
+        image = np.zeros((1080, 1920, 3), dtype=np.uint8)
+
+        def camera(fmt, fps, frames):
+            driver = Mock()
+            driver.get.side_effect = lambda prop: (cv2.VideoWriter_fourcc(*fmt)
+                                                   if prop == cv2.CAP_PROP_FOURCC else 30)
+
+            def read():
+                if driver.read.call_count > frames:
+                    return False, None
+                clock[0] += 1 / fps
+                return True, image
+
+            driver.read.side_effect = read
+            return driver
+
+        # All setters succeed, but the first request silently yields slow YUY2.
+        drivers = [camera("YUY2", 3.9, 5), camera("MJPG", 15, 13), camera("NV12", 30, 0),
+                   camera("YUY2", 3.9, 5), camera("MJPG", 15, 45)]
+        output = Mock()
+        with (patch.object(windows_camera, "discover", return_value=[{**DEVICE, "index": 1}]),
+              patch.object(modes, "supported_modes", return_value=[]),
+              patch.object(modes, "monotonic", side_effect=lambda: clock[0]),
+              patch.object(cv2, "VideoCapture", side_effect=drivers),
+              patch.object(cv2, "setNumThreads"),
+              patch.object(cv2, "imencode", return_value=(True, b"jpeg")) as encode,
+              patch.object(windows_camera, "perf_counter", side_effect=lambda: clock[0])):
+            windows_camera.capture(DEVICE["uid"], output)
+        for driver in drivers:
+            driver.release.assert_called_once()
+        # Only the last handle publishes frames, after 2 warmup and 11 timed reads.
+        self.assertEqual(encode.call_count, 32)
+        packets = [entry.args[0] for entry in output.send_bytes.call_args_list]
+        self.assertEqual(packets[0], b"size" + (1920).to_bytes(4) + (1080).to_bytes(4))
+        self.assertEqual(packets.count(b"jpeg"), 32)
+        report, = [packet for packet in packets if packet.startswith(b"perf")]
+        timing = json.loads(report[4:])
+        self.assertEqual(timing["trials"][0]["measuredFps"], 3.9)
+        self.assertEqual(timing["selected"]["measuredFps"], 15)
+        self.assertEqual(timing["driverFourcc"], "MJPG")
+
+    def test_windows_detects_silent_yuy2_fallback_and_preserves_stream(self):
+        self.single_mode((640, 480, 3.9))
+        driver = Mock()
+        driver.set.return_value = True
+        driver.get.side_effect = [cv2.VideoWriter_fourcc(*"YUY2")] * 2 + [30.0]
+        driver.read.side_effect = [(True, np.zeros((480, 640, 3), dtype=np.uint8)), (False, None)]
+        output = Mock()
+        with (patch.object(windows_camera, "discover", return_value=[{**DEVICE, "index": 1}]),
+              patch.object(cv2, "VideoCapture", return_value=driver) as open_driver,
+              patch.object(cv2, "setNumThreads"),
+              patch.object(windows_camera, "perf_counter", side_effect=[0, 0, 2, 2, 2, 2, 2, 2])):
+            windows_camera.capture(DEVICE["uid"], output)
+        open_driver.assert_called_once()
+        size, jpeg, report = [entry.args[0] for entry in output.send_bytes.call_args_list]
+        self.assertTrue(size.startswith(b"size"))
+        self.assertEqual(cv2.imdecode(jpeg, cv2.IMREAD_COLOR).shape, (480, 640, 3))
+        timing = json.loads(report[4:])
+        self.assertTrue(timing["setAccepted"]["mjpg"])
+        self.assertEqual(timing["driverFourcc"], "YUY2")
+        self.assertFalse(timing["mjpgActive"])
+
+    def test_windows_reopens_once_without_fourcc_if_first_read_fails(self):
+        self.enterContext(patch.object(modes, "supported_modes", return_value=[]))
+        self.enterContext(patch.object(modes, "candidates", return_value=[("MJPG", 30), (None, 30)]))
+        failed, fallback = Mock(), Mock()
+        failed.read.return_value = (False, None)
+        fallback.read.side_effect = [(True, np.zeros((480, 640, 3), dtype=np.uint8))] * 21 + [(False, None)]
+        output = Mock()
+        with (patch.object(windows_camera, "discover", return_value=[{**DEVICE, "index": 1}]),
+              patch.object(cv2, "VideoCapture", side_effect=[failed, fallback]),
+              patch.object(cv2, "setNumThreads")):
+            windows_camera.capture(DEVICE["uid"], output)
+        failed.release.assert_called_once()
+        fallback.release.assert_called_once()
+        self.assertEqual(fallback.set.call_args_list, [
+            call(cv2.CAP_PROP_FRAME_WIDTH, 1920), call(cv2.CAP_PROP_FRAME_HEIGHT, 1080),
+            call(cv2.CAP_PROP_FPS, 30),
+        ])
+        self.assertEqual(output.send_bytes.call_count, 2)
+
     def test_windows_selection_resolution_and_single_encoding(self):
+        self.single_mode((1920, 1080, 30))
         external = SimpleNamespace(name="USB Camera", path="external", index=2)
         internal = SimpleNamespace(name="Integrated Camera", path="internal", index=0)
         enum = Mock(return_value=[internal, external])
@@ -267,6 +389,10 @@ class CameraTests(unittest.TestCase):
                 driver.return_value.read.side_effect = [(True, image), (False, None)]
                 windows_camera.capture(device["uid"], output)
                 driver.assert_called_once_with(1, cv2.CAP_DSHOW)
+                self.assertEqual(driver.return_value.set.call_args_list, [
+                    call(cv2.CAP_PROP_FRAME_WIDTH, 1920), call(cv2.CAP_PROP_FRAME_HEIGHT, 1080),
+                    call(cv2.CAP_PROP_FPS, 30), call(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG")),
+                ])
                 encode.assert_called_once()
                 driver.return_value.release.assert_called_once()
             size, frame = [call.args[0] for call in output.send_bytes.call_args_list]

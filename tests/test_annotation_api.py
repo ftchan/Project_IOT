@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -221,6 +222,46 @@ class AnnotationTests(unittest.TestCase):
             finally:
                 vision_camera.release_camera(session["token"])
                 vision_camera.release_camera(local)
+
+    def test_background_tracking_shares_one_worker_with_lan_and_expires(self):
+        camera = vision_camera.Camera(None, {"uid": "camera"})
+        local = "/api/v1/vision/camera/" + camera.token + "/tracking"
+        remote = "/camera/" + camera.subscribe("annotation-")
+        lan = {"client": "192.168.1.23", "host": "192.168.1.20:8000"}
+        write = {**lan, "origin": "http://" + lan["host"]}
+        with (patch.object(vision_camera, "_active", camera),
+              patch.object(vision_api, "active_model", return_value=None),
+              patch.object(vision_api, "locate_preview", return_value={"boardCornersPx": [[10, 10]]}) as locate):
+            self.call("GET", local, status=403, **lan)
+            self.call("GET", remote + "/tracking", status=403, site="cross-site", **lan)
+            self.call("POST", remote + "/rtc", {"sdp": "bad"}, status=403, **lan)
+            self.call("POST", "/camera/" + camera.token + "/rtc", {"sdp": "bad"}, status=404, **write)
+            self.assertIsNone(camera.tracking_thread)
+            try:
+                self.assertIsNone(self.call("GET", remote + "/tracking", **lan))
+                worker = camera.tracking_thread
+                self.assertIsNone(self.call("GET", local))
+                self.assertIs(worker, camera.tracking_thread)
+                camera.publish(self.before)
+                deadline = monotonic() + 2
+                while camera.preview_location is None and monotonic() < deadline:
+                    sleep(0.01)
+                first = self.call("GET", remote + "/tracking", **lan)
+                self.assertEqual(first["sampleId"], self.call("GET", local)["sampleId"])
+                sleep(.25)
+                locate.assert_called_once()
+                camera.publish(self.before)
+                deadline = monotonic() + 1
+                while locate.call_count < 2 and monotonic() < deadline:
+                    sleep(0.01)
+                self.assertEqual(locate.call_count, 2)
+                worker.join(2)
+                self.assertFalse(worker.is_alive())
+                self.assertIsNone(camera.tracking_thread)
+            finally:
+                camera.stop.set()
+                if camera.tracking_thread:
+                    camera.tracking_thread.join(1)
 
     def test_annotation_lan_requires_private_addresses_and_same_origin(self):
         host = "10.0.0.5:8000"

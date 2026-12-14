@@ -2,12 +2,13 @@
 
 from hashlib import sha256
 import json
-import math
 import os
 import re
 from time import perf_counter
 
 import cv2
+
+from .windows_camera_modes import fourcc, reported, select_camera
 
 
 def discover():
@@ -29,14 +30,6 @@ def discover():
     return result
 
 
-def _reported(camera, prop):
-    try:
-        value = camera.get(prop)
-        return value if math.isfinite(value) else None
-    except (cv2.error, TypeError, ValueError):
-        return None
-
-
 def capture(uid, output):
     """Use a separate process so a blocking driver read can be timed out."""
     cv2.setNumThreads(1)
@@ -46,37 +39,38 @@ def capture(uid, output):
         device = next((item for item in discover() if item["uid"] == uid), None)
         if not device:
             return
-        camera = cv2.VideoCapture(device["index"], cv2.CAP_DSHOW)
-        if not camera.isOpened():
+        selected = select_camera(device, discover)
+        if selected is None:
             return
-        accepted = {
-            "mjpg": bool(camera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))),
-            "width": bool(camera.set(cv2.CAP_PROP_FRAME_WIDTH, 1920)),
-            "height": bool(camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 1080)),
-            "fps": bool(camera.set(cv2.CAP_PROP_FPS, 30)),
-        }
+        camera, diagnostics = selected
+        mode = diagnostics["selected"]
+        native = mode["passthrough"]
+        started = perf_counter()
         size = None
         count = 0
         read_time = encode_time = send_time = 0.0
-        started = perf_counter()
         while True:
             before = perf_counter()
             ok, frame = camera.read()
             read = perf_counter()
             if not ok or frame is None:
                 return
-            if size != frame.shape[:2]:
-                size = frame.shape[:2]
+            dimensions = (mode["height"], mode["width"]) if native else frame.shape[:2]
+            if size != dimensions:
+                size = dimensions
                 output.send_bytes(b"size" + size[1].to_bytes(4) + size[0].to_bytes(4))
-                fourcc = int(_reported(camera, cv2.CAP_PROP_FOURCC) or 0)
+                actual = "MJPG" if native else fourcc(camera)
                 settings = {
-                    "setAccepted": accepted, "width": size[1], "height": size[0],
-                    "driverFps": _reported(camera, cv2.CAP_PROP_FPS),
-                    "driverFourcc": (fourcc.to_bytes(4, "little").decode("ascii", "replace")
-                                     if 0 < fourcc <= 0xffffffff else None),
+                    **diagnostics, "width": size[1], "height": size[0],
+                    "driverFps": camera.fps if native else reported(camera, cv2.CAP_PROP_FPS),
+                    "mjpgActive": actual == "MJPG" if actual else None,
+                    "driverFourcc": actual,
                 }
             encoding = perf_counter()
-            ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 92])
+            if native:
+                encoded = frame
+            else:
+                ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 92])
             sending = perf_counter()
             if ok:
                 output.send_bytes(encoded)

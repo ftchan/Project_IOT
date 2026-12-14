@@ -5,6 +5,7 @@ import { visionApi, type CaptureContext, type ManualInspectionStatus, type Visio
 import { useWorkcellCamera } from "./CameraSystem";
 import { ManualInspection } from "./ManualInspection";
 import { captureDiagnosticFrame, ImageDiagnosticsDialog, type DiagnosticFrame } from "./ImageDiagnostics";
+import { CameraMetrics } from "./CameraMetrics";
 import { PreviewOverlay } from "./PreviewOverlay";
 import { status } from "./presentation";
 import "./camera.css";
@@ -119,13 +120,14 @@ export function CameraCapture({ onCaptured, settings, extraActions, reviewOnCapt
         onError={() => camera.previewFailed(camera.preview)} />}
       {canAnnotate && annotated && camera.canCapture && !busy && <PreviewOverlay
         key={"overlay-" + (camera.preview || camera.stream?.id)} source={camera.preview ? hostedImage : video}
-        token={camera.previewToken} />}
+        token={camera.previewToken} tracking={camera.stats?.sharedTracking} />}
       {!camera.online && <div className="camera-placeholder">
         <CameraOff aria-hidden="true" size={28} />
         <span role="status">{camera.problem || (camera.opening ? "正在检测 USB 摄像头…" : "未接入 USB 摄像头")}</span>
         <Button disabled={camera.opening} onClick={camera.detectConnection}>检测连接</Button>
       </div>}
     </div>
+    <CameraMetrics stats={camera.stats} />
     <div className="camera-actions">
       <div className="camera-action-status">
         {camera.online && camera.subscribers > 1 && <span className="camera-feedback-ok">

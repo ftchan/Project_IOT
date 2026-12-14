@@ -27,7 +27,7 @@ from .speech_api import router as speech_router
 from .speech_replies import router as reply_router
 from .speech_synthesis import router as synthesis_router
 from .vision_api import announce_simulated_capture, router as vision_router
-from .annotation_api import router as annotation_router
+from .annotation_api import close_previews, router as annotation_router
 from .defect_api import router as defect_router
 from .production_review import review_router
 from .process_knowledge import router as knowledge_router
@@ -77,6 +77,7 @@ async def lifespan(_app: FastAPI):
         stop.set()
         plc_collector.stop()
         abb_collector.stop()
+        await close_previews()
         await simulated
         await asyncio.to_thread(archive.close)
 
