@@ -42,6 +42,21 @@ type Body = PreviewLocation["capacitors"][number];
 // Keep each component on its own clock so a visible PCB cannot renew a lost lid.
 export const maxAgeMs = 450;
 
+export class PreviewCadence {
+  private misses = 0;
+
+  // Count raw PCB detections before smoothing. U6 boards have no lid marks.
+  record(found: boolean) {
+    this.misses = found ? 0 : Math.min(3, this.misses + 1);
+  }
+
+  delay(elapsedMs: number, retryMs = 0) {
+    const interval = this.misses >= 3 ? 500 : 200;
+    // Leave CPU time for other work even when one frame exceeds its budget.
+    return Math.max(50, retryMs, interval - elapsedMs);
+  }
+}
+
 export class PreviewTracker {
   private board?: PreviewLocation;
   private boardUntil = 0;

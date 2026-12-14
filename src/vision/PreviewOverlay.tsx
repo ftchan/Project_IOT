@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { visionApi, type Pixel, type PreviewLocation } from "./api";
-import { PreviewTracker, maxAgeMs } from "./previewTracking";
-
-const intervalMs = 80;
+import { PreviewCadence, PreviewTracker, maxAgeMs } from "./previewTracking";
 
 function sampleVideo(video: HTMLVideoElement, canvas: HTMLCanvasElement) {
   const scale = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight));
@@ -52,6 +50,7 @@ function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElemen
     let expiry: number;
     let lastTime = -1;
     let retryMs = 200;
+    const cadence = new PreviewCadence();
     let tracker = new PreviewTracker();
 
     function clear(message: string) {
@@ -63,7 +62,7 @@ function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElemen
 
     async function locate() {
       const started = performance.now();
-      let delay = intervalMs;
+      let retryDelay = 0;
       try {
         let input: string | Blob;
         if (element instanceof HTMLVideoElement) {
@@ -82,28 +81,35 @@ function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElemen
         const until = started + maxAgeMs - result.frameAgeMs;
         const now = performance.now();
         if (until <= now) {
+          cadence.record(false);
           setProblem("定位延迟，正在重试");
           return;
         }
         window.clearTimeout(expiry);
         setProblem("");
         retryMs = 200;
+        cadence.record(Boolean(result.boardCornersPx));
         tracker.update(result, until, now);
         function render() {
           const time = performance.now();
           if (time >= until) return clear("等待新画面");
           const view = tracker.display(result, time);
           setFrame(view.frame);
+          // Keep the empty caption through a slow poll, but clear it if video stalls.
+          if (!view.frame.boardCornersPx) {
+            expiry = window.setTimeout(() => clear("等待新画面"), 1000);
+            return;
+          }
           expiry = window.setTimeout(render, Math.ceil(Math.min(until, view.nextExpiry) - time));
         }
         render();
       } catch {
         if (!controller.signal.aborted) setProblem("定位暂不可用，正在重试");
-        delay = retryMs;
+        retryDelay = retryMs;
         retryMs = Math.min(1000, retryMs * 2);
       } finally {
         // Schedule only after this sample is finished. Slow frames are skipped.
-        if (!controller.signal.aborted) next = window.setTimeout(locate, Math.max(0, delay - (performance.now() - started)));
+        if (!controller.signal.aborted) next = window.setTimeout(locate, cadence.delay(performance.now() - started, retryDelay));
       }
     }
     void locate();

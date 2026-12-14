@@ -1,6 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PreviewTracker, maxAgeMs } from "../src/vision/previewTracking.ts";
+import { PreviewCadence, PreviewTracker, maxAgeMs } from "../src/vision/previewTracking.ts";
+
+test("preview slows after three misses and resumes on the first board", () => {
+  const cadence = new PreviewCadence();
+  for (const found of [false, false, true, false, false]) {
+    cadence.record(found);
+    assert.equal(cadence.delay(120), 80);
+  }
+  cadence.record(false);
+  assert.equal(cadence.delay(300), 200);
+  assert.equal(cadence.delay(300, 800), 800);
+  cadence.record(true);
+  assert.equal(cadence.delay(100), 100);
+  assert.equal(cadence.delay(310), 50);
+});
 
 const body = id => ({ id, centerPx: [30, 30], contourPx: [[31, 30]], pathPx: [[35, 30]] });
 const blue = body("blue_capacitor_front"), green = body("green_capacitor_front");

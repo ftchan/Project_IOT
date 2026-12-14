@@ -5,6 +5,7 @@ from functools import lru_cache
 import json
 import math
 import os
+import sys
 from pathlib import Path
 from threading import Lock
 
@@ -22,7 +23,9 @@ CAPACITOR_REFERENCE = SAMPLE_DIR / "pcb-capacitors-before.jpg"
 COATED_CAPACITOR_REFERENCE = SAMPLE_DIR / "pcb-capacitors-reference.png"
 MAX_UPLOAD = 12 * 1024 * 1024
 MAX_EDGE = 1800
-cv2.setNumThreads(2)
+# macOS GCD can use all cores despite a positive thread limit. Configure
+# OpenCV once at startup, never while another request is processing a frame.
+cv2.setNumThreads(0 if sys.platform == "darwin" else 2)
 _analysis_lock = Lock()
 
 
