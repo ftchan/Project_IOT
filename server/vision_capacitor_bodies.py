@@ -8,11 +8,12 @@ _ANGLES = np.linspace(0, 2 * np.pi, 48, endpoint=False, dtype=np.float32)
 _DIRECTIONS = np.column_stack((np.cos(_ANGLES), np.sin(_ANGLES)))
 # Normalize both footprints to a 96 px span in the search window. The board's
 # two lid radii then fall in the 35–52 px range, at least 24 px above the base.
-_BASE = np.float32([104, 134])
+# Leave headroom for the upper rim when the camera looks across the board.
+_BASE = np.float32([104, 170])
 _FOOTPRINT_SPAN = 96
 
 
-def _find_lid(crop, hue_range):
+def _find_lid(crop, hue_range, *, spacing, votes):
     # The clamp can hide part of the rim. Vote for circles on the remaining
     # arcs, then require both a neutral metal face and the appropriate sleeve.
     hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
@@ -20,7 +21,7 @@ def _find_lid(crop, hue_range):
     sleeve = cv2.inRange(hsv, (low, 60, 16), (high, 255, 255))
     for channel in (hsv[:, :, 1], cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)):
         blurred = cv2.GaussianBlur(channel, (5, 5), 1.2)
-        circles = cv2.HoughCircles(blurred, cv2.HOUGH_GRADIENT, 1, 20, param1=80, param2=18,
+        circles = cv2.HoughCircles(blurred, cv2.HOUGH_GRADIENT, 1, spacing, param1=80, param2=votes,
                                    minRadius=35, maxRadius=52)
         if circles is None:
             continue
@@ -50,8 +51,12 @@ def detect_bodies(work, matrix, config):
         scale = np.linalg.norm(path[-1] - path[0]) / _FOOTPRINT_SPAN
         left, top = base - scale * _BASE
         transform = matrix @ np.array([[scale, 0, left], [0, scale, top], [0, 0, 1]])
-        crop = cv2.warpPerspective(work, transform, (224, 172), flags=cv2.WARP_INVERSE_MAP | cv2.INTER_LINEAR)
-        lid = _find_lid(crop, target["hueRange"])
+        crop = cv2.warpPerspective(work, transform, (224, 208), flags=cv2.WARP_INVERSE_MAP | cv2.INTER_LINEAR)
+        lid = _find_lid(crop, target["hueRange"], spacing=20, votes=18)
+        if lid is None:
+            # A clamp can split the rim. Try nearby circle candidates while
+            # keeping the same metal, sleeve, size and position requirements.
+            lid = _find_lid(crop, target["hueRange"], spacing=10, votes=14)
         if lid is None:
             continue
         center, rim = lid

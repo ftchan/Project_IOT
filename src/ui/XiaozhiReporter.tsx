@@ -12,6 +12,7 @@ import "./xiaozhi-reporter.css";
 export default function XiaozhiReporter() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const framing = useRef<HTMLDivElement>(null);
+  const [bubbleHost, setBubbleHost] = useState<HTMLDivElement | null>(null);
   const panel = useRef<HTMLDivElement>(null);
   const model = useRef<ReturnType<typeof mountXiaozhi> | null>(null);
   const previous = useRef<{ gesture: Gesture; cue: { gesture: TimedGesture } | null } | null>(null);
@@ -112,6 +113,7 @@ export default function XiaozhiReporter() {
       </div>
       <div className="digital-view">
         <div ref={framing} className="digital-framing">
+          <div ref={setBubbleHost} className="digital-bubble-host" />
           {failed && <p role="status">三维形象加载失败。您仍可与小智对话。</p>}
         </div>
         {!failed && <div className="digital-controls">
@@ -120,7 +122,8 @@ export default function XiaozhiReporter() {
         </div>}
       </div>
       <div className="digital-panel" ref={panel}>
-        {connected && viewer ? <ViewerPanel context={viewer} revision={link.lanStatus.revision} /> : connected ? <MonitorAssistant active visible={false} companion={link} onAvatar={onAvatar} /> :
+        {connected && viewer ? <ViewerPanel context={viewer} revision={link.lanStatus.revision}
+          replyId={link.lanStatus.replyId} timing={link.lanStatus.timing} bubbleHost={bubbleHost} /> : connected ? <MonitorAssistant active visible={false} companion={link} onAvatar={onAvatar} /> :
           <section className="digital-pairing">
             <Monitor className="digital-pairing-icon" aria-hidden />
             {link.lan ? <>

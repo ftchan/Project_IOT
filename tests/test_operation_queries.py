@@ -45,6 +45,23 @@ class OperationQueriesTest(TestCase):
     def query(self, resource, **scope):
         return read_operation(self.archive, self.workcell, resource, OperationQuery(**scope))
 
+    def test_clock_uses_beijing_time_even_with_inspection_context_and_ai_enabled(self):
+        ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+        config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="test-model"))
+        instant = datetime(2026, 12, 13, 16, 5, 9, tzinfo=timezone.utc)
+        with patch("server.operation_assistant.read_config", return_value=config), patch(
+            "server.operation_assistant.datetime", wraps=datetime
+        ) as clock:
+            clock.now.side_effect = lambda zone: instant.astimezone(zone)
+            for question in ("北京时间", "请问现在北京时间是多少？", "小智，现在几点了？",
+                             "北京现在几点钟", "现在是北京时间几点几分几秒", "当前时间"):
+                with self.subTest(question=question):
+                    answer = ask(OperationQuestion(question=question, contextInspectionId="VIS-1"), stream=True)
+                    self.assertEqual(answer["answer"]["text"], "现在是北京时间0点5分9秒。")
+            from server.operation_assistant import CLOCK_REQUEST
+            for other in ("上一轮几点开始", "北京时间八点的检测记录", "机器人运行了多少时间"):
+                self.assertIsNone(CLOCK_REQUEST.fullmatch(other))
+
     def test_latest_trajectory_filters_by_stage_time_and_elapsed(self):
         result = self.query("trajectory", stage=["dispense"], start=self.when + timedelta(seconds=3),
                             end=self.when + timedelta(seconds=7))

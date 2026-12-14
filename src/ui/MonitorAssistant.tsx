@@ -163,6 +163,7 @@ function reportDateTime(date: Date, precision: "minute" | "second" = "second") {
 }
 
 function formatReplyTimes(text: string, streaming = false, report = false) {
+  if (/^现在是北京时间\d+点\d+分\d+秒。$/.test(text)) return text;
   const content = streaming ? text.replace(unfinishedTimestamp, "") : text;
   const formatted = content.replace(reportTimestamp, timestamp => {
     const iso = timestamp.replace(" ", "T").toUpperCase();
@@ -1081,6 +1082,11 @@ export function MonitorAssistant({ active, visible = true, frame: mainFrame, wor
     let settings = replyPlayback;
     let streamed = "";
     let system: ReturnType<typeof playback.streamSystem> | undefined;
+    let offset = 0;
+    const onSegment = companion?.lan ? (length: number, ms: number) => {
+      companion.sendCaption({ id, offset, length, ms });
+      offset += length;
+    } : undefined;
     const complete = (result: Reply, { play = settings.autoPlay === true, fixedRule, replace = false }:
       { play?: boolean; fixedRule?: RuleMatch; replace?: boolean } = {}) => {
       if (result.error) reactToTurn("shake");
@@ -1094,16 +1100,16 @@ export function MonitorAssistant({ active, visible = true, frame: mainFrame, wor
         reply({ ...withCorrection, speech: withCorrection.error ? undefined : { text: speechText, systemRate: settings.speed } });
         if (play) {
           if (system) system.finish(speechText.startsWith(streamed.trimEnd()) ? speechText.slice(streamed.length) : "");
-          else playback.enqueueSystem(speechText, settings.speed);
+          else playback.enqueueSystem(speechText, settings.speed, onSegment);
         }
         return;
       }
       reply(withCorrection);
       if (play) {
         if (replace) playback.interruptReplies();
-        if (fixedRule && !confirmation) playback.enqueueRule(fixedRule, effectiveText);
-        else if (withCorrection.speech?.audio) playback.enqueueAudio(withCorrection.speech.audio);
-        else if (!withCorrection.speech?.audioError) playback.enqueue(speechText, withCorrection.speech?.voice);
+        if (fixedRule && !confirmation) playback.enqueueRule(fixedRule, effectiveText, onSegment);
+        else if (withCorrection.speech?.audio) playback.enqueueAudio(withCorrection.speech.audio, onSegment);
+        else if (!withCorrection.speech?.audioError) playback.enqueue(speechText, withCorrection.speech?.voice, onSegment);
       }
     };
     try {
@@ -1139,7 +1145,7 @@ export function MonitorAssistant({ active, visible = true, frame: mainFrame, wor
         streamed += delta;
         previewAssistantTurn(id, streamed);
         if (playAI) {
-          system ??= playback.streamSystem(settings.speed);
+          system ??= playback.streamSystem(settings.speed, { onSegment });
           system.append(delta);
         }
       } : undefined;
@@ -1207,7 +1213,7 @@ export function MonitorAssistant({ active, visible = true, frame: mainFrame, wor
         : null;
       signal.throwIfAborted();
       if (operation?.answer) {
-        if (operation.local && system) { system.cancel(); system = undefined; streamed = ""; }
+        if (operation.local && system) { system.cancel(); system = undefined; streamed = ""; offset = 0; }
         if (operation.inspectionId && requestMain) {
           try {
             await requestMain({ type: "evidence", shot: 2, inspectionId: operation.inspectionId });

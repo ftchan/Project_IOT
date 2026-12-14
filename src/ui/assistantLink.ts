@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Frame } from "../sim/types";
-import { defaultLan, openLan, saveLan, type AvatarState, type LanAction, type LanStatus, type LinkChannel, type Output } from "./assistantLan";
+import { defaultLan, openLan, saveLan, type AvatarState, type CaptionSegment, type LanAction, type LanStatus, type LinkChannel, type Output } from "./assistantLan";
 import { reportDelivery, type ReportPacket, type ReportPlayer } from "./reportDelivery";
 
 export const companionName = "小智 AI 工业智能体";
@@ -61,6 +61,7 @@ type Packet = Message & { from: string; to?: string; sent: number };
 type State = { session?: string; busy: boolean; context: AssistantContext };
 type Pending = { resolve(value: string): void; reject(reason: Error): void; timer: number };
 type Connection = {
+  caption(segment: CaptionSegment): void;
   avatar(state: AvatarState): void;
   manage(action: LanAction): void;
   report: ReturnType<typeof reportDelivery>["send"];
@@ -233,6 +234,7 @@ export function useAssistantLink(role: Role, onRequest?: Handler, enabled = true
         }
       };
       connection.current = {
+        caption(segment) { if (connected) channel.caption?.(segment); },
         avatar(state) { if (connected) channel.avatar?.(state); },
         manage(action) { channel.manage?.(action); },
         report(report, started, finish, signal) {
@@ -318,6 +320,7 @@ export function useAssistantLink(role: Role, onRequest?: Handler, enabled = true
   }, []);
   const manage = useCallback((action: LanAction) => connection.current?.manage(action), []);
   const sendAvatar = useCallback((state: AvatarState) => connection.current?.avatar(state), []);
-  return { sendAvatar, manage, connected: Boolean(state.session || lanStatus.viewer), available: lan || available, lan, lanStatus,
+  const sendCaption = useCallback((segment: CaptionSegment) => connection.current?.caption(segment), []);
+  return { sendCaption, sendAvatar, manage, connected: Boolean(state.session || lanStatus.viewer), available: lan || available, lan, lanStatus,
     changeLan, output, setOutput, report, player, testReport, busy: state.busy, context: state.context, setBusy, setContext, request };
 }

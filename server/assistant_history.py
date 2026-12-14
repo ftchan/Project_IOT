@@ -219,7 +219,7 @@ def history_router(archive):
                         title = CASE WHEN assistant_conversations.title = '' THEN excluded.title ELSE assistant_conversations.title END,
                         updated_ms = MAX(assistant_conversations.updated_ms, excluded.updated_ms)
                 """, (conversation_id, title, body.sentAt, body.sentAt))
-                db.execute("""
+                saved = db.execute("""
                     INSERT INTO assistant_turns(turn_id, conversation_id, sent_ms, source, question, reply)
                     VALUES (?, ?, ?, ?, ?, ?)
                     ON CONFLICT(turn_id) DO UPDATE SET reply = excluded.reply
@@ -233,8 +233,11 @@ def history_router(archive):
         except (DatabaseError, OSError) as error:
             raise HTTPException(503, "无法保存产线助手聊天记录。") from error
 
-        if background is not None:
-            background.add_task(notify_viewers, {"control": "history"})
+        if background is not None and saved.rowcount:
+            notice = {"control": "history"}
+            if reply and body.source != "inspection":
+                notice["replyId"] = turn_id
+            background.add_task(notify_viewers, notice)
 
     @router.get("/conversations", response_model=list[ConversationSummary], response_model_exclude_none=True)
     def list_conversations(response: Response):

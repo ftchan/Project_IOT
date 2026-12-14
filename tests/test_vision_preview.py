@@ -41,6 +41,21 @@ class PreviewTests(unittest.TestCase):
                                  ["blue_capacitor_front", "green_capacitor_front"])
                 json.dumps(result, allow_nan=False)
 
+    def test_static_board_with_exposure_and_jpeg_variations(self):
+        # Simulate an elevated lid near the top of the projected search area.
+        frame = self.frame.copy()
+        frame[76:210, 620:762] = self.frame[122:256, 620:762]
+        for delta, quality in [(0, 89), (1, 88), (-2, 90), (3, 91)]:
+            with self.subTest(delta=delta, quality=quality):
+                image = cv2.convertScaleAbs(frame, beta=delta)
+                data = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, quality])[1]
+                result = locate_preview(data.tobytes())
+                centers = {body["id"]: body["centerPx"] for body in result["capacitors"]}
+                np.testing.assert_allclose(centers["green_capacitor_front"], [691, 146], atol=9)
+                np.testing.assert_allclose(centers["blue_capacitor_front"], [315, 174], atol=9)
+                expected = np.float32(capacitor_recipe()["boardCornersPx"]) * 0.5
+                np.testing.assert_allclose(result["boardCornersPx"], expected, atol=5)
+
     def test_rotated_board_and_arcs_use_the_camera_pixel_space(self):
         config = capacitor_recipe()
         transform = cv2.getRotationMatrix2D((480, 270), -8, 0.80)

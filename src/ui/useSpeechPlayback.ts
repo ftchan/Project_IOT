@@ -3,7 +3,9 @@ import { replyError, ruleUrl, type RuleMatch } from "./speechReplies";
 
 export type KokoroVoice = { id: string; name: string; group: "female" | "male" };
 type ResumeMode = "standby" | "listening";
+type SegmentStart = (length: number, ms: number) => void;
 type SpeechOptions = {
+  onSegment?: SegmentStart;
   afterMode?: ResumeMode;
   silentOnError?: boolean;
   inspection?: boolean;
@@ -337,21 +339,22 @@ export function useSpeechPlayback(
     if (next) void playRequest(next);
   }
 
-  function enqueue(text: string, voiceId = voice?.id ?? "3") {
+  function enqueue(text: string, voiceId = voice?.id ?? "3", onSegment?: SegmentStart) {
     const chunks = text.trim().match(/[\s\S]{1,600}/gu) ?? [];
     chunks.forEach(chunk => {
-      if (chunk.trim()) queue.current.push({ url: speechApi + "/synthesis", body: { voice: voiceId, text: chunk } });
+      if (chunk.trim()) queue.current.push({ url: speechApi + "/synthesis", body: { voice: voiceId, text: chunk },
+        onSegment: (_, ms) => onSegment?.(chunk.length, ms) });
     });
     playNext();
   }
 
-  function enqueueRule(rule: RuleMatch, text: string) {
-    queue.current.push({ url: ruleUrl(rule) + "/render", body: { revision: rule.revision, text } });
+  function enqueueRule(rule: RuleMatch, text: string, onSegment?: SegmentStart) {
+    queue.current.push({ onSegment, url: ruleUrl(rule) + "/render", body: { revision: rule.revision, text } });
     playNext();
   }
 
-  function enqueueAudio(audio: string) {
-    queue.current.push({ audio });
+  function enqueueAudio(audio: string, onSegment?: SegmentStart) {
+    queue.current.push({ audio, onSegment });
     playNext();
   }
 
@@ -416,8 +419,8 @@ export function useSpeechPlayback(
     return { append, finish, cancel: request.cancel, send, close };
   }
 
-  function enqueueSystem(text: string, rate: number) {
-    streamSystem(rate).finish(text);
+  function enqueueSystem(text: string, rate: number, onSegment?: SegmentStart) {
+    streamSystem(rate, { onSegment }).finish(text);
   }
 
   function enqueueInspection(text: string, settings: { engine: "system" | "backend"; speed: number },
@@ -462,6 +465,7 @@ export function useSpeechPlayback(
       };
       utterance.onstart = () => {
         window.clearTimeout(startTimer);
+        job.onSegment?.(text.length, Math.round(text.length * 240 / rate));
         markPlaying(job);
       };
       utterance.onend = () => { reset(); resolve(); };
@@ -536,6 +540,7 @@ export function useSpeechPlayback(
       silentOnError: request.silentOnError,
       inspection: request.inspection,
       operation: request.operation,
+      onSegment: request.onSegment,
       onStarted: request.onStarted,
       onFinished: request.onFinished,
     };
@@ -607,6 +612,7 @@ export function useSpeechPlayback(
           source.disconnect();
         };
         source.start();
+        job.onSegment?.(0, Math.round(buffer.duration * 1000));
         // Give the device buffer and the acoustic tail time to clear before reopening the mic.
         const outputLatency = (context.baseLatency || 0) + (context.outputLatency || 0.05);
         job.resumeDelayMs = Math.ceil(outputLatency * 1000) + (job.afterMode === "listening" ? 120 : 60);

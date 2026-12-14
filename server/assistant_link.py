@@ -141,6 +141,13 @@ async def relay(socket, current, main):
             continue
         if not main and socket is not current.display:
             continue
+        if not main and packet.get("control") == "caption":
+            turn = packet.get("id")
+            timing = {key: packet.get(key) for key in ("offset", "length", "ms")}
+            if (isinstance(turn, str) and re.fullmatch(r"[a-f0-9-]{36}", turn)
+                    and all(type(value) is int and 0 <= value <= 3600000 for value in timing.values())):
+                await notify_viewers({"control": "caption", "id": turn, **timing})
+            continue
         if not main and packet.get("control") == "avatar":
             gesture = packet.get("gesture")
             if isinstance(gesture, str) and gesture in AVATAR_GESTURES and isinstance(packet.get("talking"), bool):

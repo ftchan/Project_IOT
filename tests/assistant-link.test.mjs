@@ -366,6 +366,13 @@ test("a silent LAN viewer receives context and begins discovery only when promot
   assert.deepEqual(avatar, { gesture: "clap", talking: true, restart: true });
   await socket.emit({ control: "snapshot", context: { stage: "inspect" } });
   assert.equal(screen.link.lanStatus.avatar, avatar);
+  await socket.emit({ control: "history", replyId: "answer-1" });
+  assert.equal(screen.link.lanStatus.replyId, "answer-1");
+  await socket.emit({ control: "caption", id: "answer-1", offset: 30, length: 20, ms: 4000 });
+  assert.equal(screen.link.lanStatus.timing.offset, 30);
+  assert.equal(screen.link.lanStatus.timing.ms, 4000);
+  await socket.emit({ control: "snapshot", context: { stage: "inspect", conversationId: "other" } });
+  assert.equal(screen.link.lanStatus.replyId, undefined);
   assert.equal(screen.link.lanStatus.viewer.stage, "inspect");
   await socket.emit({ control: "voice" });
   assert.equal(screen.link.lanStatus.viewer, undefined);

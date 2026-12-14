@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import patch
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from fastapi import HTTPException, Response
+from fastapi import BackgroundTasks, HTTPException, Response
 
 from server.assistant_history import CreateConversation, HistoryTurn, SavedTurn, history_router
 from server.operation_archive import OperationArchive
@@ -102,8 +102,14 @@ class AssistantHistoryTest(TestCase):
                 },
             })
             save = routes[1].endpoint
-            save(first, complete)
-            save(first, pending)
+            background = BackgroundTasks()
+            save(first, pending, background)
+            save(first, complete, background)
+            save(first, complete, background)
+            save(first, pending, background)
+            self.assertEqual([task.args[0] for task in background.tasks], [
+                {"control": "history"}, {"control": "history", "replyId": str(first)},
+            ])
             save(second, SavedTurn(sentAt=2000, source="voice", text="另一个问题"))
 
             response = Response()

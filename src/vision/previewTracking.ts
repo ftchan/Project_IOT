@@ -35,3 +35,55 @@ export function trackPreview(frame: PreviewLocation, last?: PreviewLocation): Pr
     }),
   };
 }
+
+type Body = PreviewLocation["capacitors"][number];
+
+// A missed detection can reuse geometry only until the original sample expires.
+// Keep each component on its own clock so a visible PCB cannot renew a lost lid.
+export const maxAgeMs = 450;
+
+export class PreviewTracker {
+  private board?: PreviewLocation;
+  private boardUntil = 0;
+  private edgesUntil = 0;
+  private bodies = new Map<Body["id"], { body: Body; until: number }>();
+
+  update(frame: PreviewLocation, until: number, now: number) {
+    const last = this.board;
+    const corners = frame.boardCornersPx;
+    const previous = last?.boardCornersPx;
+    const tolerance = Math.max(...frame.imageSizePx) * 0.01;
+    if (!last || !previous || now >= this.boardUntil ||
+        frame.imageSizePx.some((value, i) => value !== last.imageSizePx[i]) ||
+        (corners && (corners.length !== previous.length ||
+          corners.some(([x, y], i) => Math.hypot(x - previous[i][0], y - previous[i][1]) > tolerance)))) {
+      this.board = undefined;
+      this.bodies.clear();
+      this.edgesUntil = 0;
+    }
+    for (const [id, entry] of this.bodies) {
+      if (entry.until <= now) this.bodies.delete(id);
+    }
+    if (corners) {
+      const tracked = { ...trackPreview(frame, this.board && {
+        ...this.board, capacitors: Array.from(this.bodies.values(), entry => entry.body),
+      }) };
+      if (tracked.boardVisibleEdgesPx?.length) this.edgesUntil = until;
+      else if (now < this.edgesUntil) tracked.boardVisibleEdgesPx = this.board?.boardVisibleEdgesPx;
+      this.board = tracked;
+      this.boardUntil = until;
+      for (const body of tracked.capacitors) this.bodies.set(body.id, { body, until });
+    }
+  }
+
+  display(raw: PreviewLocation, now: number) {
+    const board = this.board;
+    if (!board || this.boardUntil <= now) return { frame: raw, nextExpiry: Infinity };
+    const entries = Array.from(this.bodies.values()).filter(entry => entry.until > now);
+    const edges = this.edgesUntil > now ? board.boardVisibleEdgesPx : undefined;
+    return {
+      frame: { ...board, boardVisibleEdgesPx: edges, capacitors: entries.map(entry => entry.body) },
+      nextExpiry: Math.min(this.boardUntil, edges ? this.edgesUntil : Infinity, ...entries.map(entry => entry.until)),
+    };
+  }
+}

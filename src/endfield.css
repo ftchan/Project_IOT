@@ -49,6 +49,11 @@
   --ef-on-signal: #161616;
   --ef-trace: var(--foreground);
   --ef-mark: var(--accent);
+  --rapid-keyword: #7035a3;
+  --rapid-instruction: #0056a6;
+  --rapid-type: #00666a;
+  --rapid-value: #894300;
+  --rapid-string: #176735;
   --ef-danger: var(--destructive);
   --ef-danger-bg: var(--destructive-bg);
   --ef-scrim: rgb(22 22 22 / 36%);
@@ -99,6 +104,11 @@
   --warning: var(--foreground);
   --warning-bg: var(--ef-signal);
   --destructive: #ff8a7a;
+  --rapid-keyword: #cfabff;
+  --rapid-instruction: #8bc4ff;
+  --rapid-type: #69d6db;
+  --rapid-value: #ffc078;
+  --rapid-string: #83dc9c;
   --destructive-bg: var(--muted);
   --ef-scrim: rgb(0 0 0 / 62%);
   --ef-scrollbar-thumb: #5c5c5c;

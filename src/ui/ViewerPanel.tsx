@@ -1,11 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { ReplyBalloon } from "./ReplyBalloon";
+import type { CaptionTiming } from "./assistantLan";
 import { TurnHeading } from "./TurnHeading";
 import { LINE_API, STEPS } from "../sim/types";
 import type { AssistantTurn } from "./assistantHistory";
 import type { AssistantContext } from "./assistantLink";
 
 // Keep the read-only display independent of microphone, playback and command hooks.
-export function ViewerPanel({ context, revision }: { context: AssistantContext; revision?: number }) {
+export function ViewerPanel({ context, revision, replyId, timing, bubbleHost }: {
+  context: AssistantContext; revision?: number; replyId?: string; timing?: CaptionTiming; bubbleHost?: HTMLElement | null;
+}) {
   const { frame, conversationId } = context;
   const [turns, setTurns] = useState<AssistantTurn[]>([]);
   const list = useRef<HTMLDivElement>(null);
@@ -32,12 +37,16 @@ export function ViewerPanel({ context, revision }: { context: AssistantContext; 
     return () => controller.abort();
   }, [conversationId, revision]);
 
+  const reply = replyId ? turns.find(turn => turn.id === replyId)?.reply : undefined;
+  const bubbleText = reply?.text.trim() || reply?.title || "";
   const latestId = turns[0]?.id;
   useLayoutEffect(() => {
     if (list.current) list.current.scrollTop = 0;
   }, [latestId]);
 
   return <section className="digital-viewer" tabIndex={-1} aria-label="副屏同步查看">
+    {bubbleHost && bubbleText && createPortal(
+      <ReplyBalloon key={replyId} text={bubbleText} timing={timing?.id === replyId ? timing : undefined} />, bubbleHost)}
     <header>
       <div className="digital-viewer-title">
         <div><span className="ef-eyebrow">// CONVERSATION</span><h2>对话与质检</h2></div>

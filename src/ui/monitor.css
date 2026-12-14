@@ -1681,11 +1681,6 @@
   font-size: var(--ef-size-caption);
 }
 .monitor-card .program-lines {
-  --rapid-keyword: var(--ef-trace);
-  --rapid-instruction: color-mix(in srgb, var(--ef-trace) 72%, var(--ef-ink));
-  --rapid-type: var(--success);
-  --rapid-value: var(--warning);
-  --rapid-string: var(--success);
   background: var(--ef-panel);
   border: 0;
   border-radius: 8px;
@@ -1711,10 +1706,15 @@
   border: 0;
   border-radius: 6px;
 }
-.monitor-card .program-lines li[aria-current="true"] { background: var(--ef-mark); }
+.monitor-card .program-lines li[aria-current="true"] {
+  background: var(--ef-mark);
+  box-shadow: inset 3px 0 var(--rapid-instruction);
+}
 .monitor-card .program-lines li[aria-current="true"] :is(.program-line-no, code, code span) {
-  color: var(--ef-trace);
   font-weight: 650;
+}
+.monitor-card .program-lines li[aria-current="true"] .program-line-no {
+  color: var(--rapid-instruction);
 }
 .program-line-no {
   text-align: right;

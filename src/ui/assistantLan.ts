@@ -1,6 +1,8 @@
 import type { Gesture } from "../scene/xiaozhiGestures";
 import type { AssistantContext } from "./assistantLink";
 
+export type CaptionSegment = { id: string; offset: number; length: number; ms: number };
+export type CaptionTiming = CaptionSegment & { receivedAt: number };
 export type AvatarState = { gesture: Gesture; talking: boolean; restart?: boolean };
 export type LanRole = "workspace" | "companion";
 export type LanAction = { control: "voice" | "disconnect"; id: string };
@@ -9,6 +11,8 @@ export type LanStatus = {
   viewer?: AssistantContext;
   avatar?: AvatarState;
   revision?: number;
+  replyId?: string;
+  timing?: CaptionTiming;
   message: string;
   disconnected?: boolean;
 };
@@ -41,6 +45,7 @@ export function saveLan(enabled: boolean) {
 }
 
 export interface LinkChannel<T> {
+  caption?(segment: CaptionSegment): void;
   avatar?(state: AvatarState): void;
   manage?(action: LanAction): void;
   postMessage(packet: T): void;
@@ -63,6 +68,10 @@ export function openLan<T>(role: LanRole, status: (value: LanStatus) => void,
   const main = role === "workspace";
   const channel: LinkChannel<T> = {
     onmessage: null,
+    caption(segment) {
+      if (!main && !info.viewer && ready && socket?.readyState === WebSocket.OPEN)
+        socket.send(JSON.stringify({ control: "caption", ...segment }));
+    },
     avatar(state) {
       if (!main && !info.viewer && ready && socket?.readyState === WebSocket.OPEN)
         socket.send(JSON.stringify({ control: "avatar", ...state }));
@@ -115,23 +124,27 @@ export function openLan<T>(role: LanRole, status: (value: LanStatus) => void,
         case "voice":
           ready = true;
           delay = 1000;
-          update({ viewer: undefined, avatar: undefined, message: main ? "等待副屏连接" : "正在连接主屏…" });
+          update({ viewer: undefined, avatar: undefined, replyId: undefined, timing: undefined, message: main ? "等待副屏连接" : "正在连接主屏…" });
           discover();
           break;
         case "viewer":
           ready = true;
           delay = 1000;
           disconnect();
-          update({ viewer: packet.context, avatar: packet.avatar ?? undefined, message: "同步查看" });
+          update({ viewer: packet.context, replyId: undefined, timing: undefined, avatar: packet.avatar ?? undefined, message: "同步查看" });
+          break;
+        case "caption":
+          if (info.viewer) update({ timing: { ...packet, receivedAt: performance.now() } });
           break;
         case "avatar":
           if (info.viewer) update({ avatar: { ...packet.avatar, restart: packet.restart } });
           break;
         case "snapshot":
-          if (info.viewer) update({ viewer: packet.context });
+          if (info.viewer) update({ viewer: packet.context,
+            replyId: info.viewer.conversationId === packet.context.conversationId ? info.replyId : undefined });
           break;
         case "history":
-          if (info.viewer) update({ revision: (info.revision ?? 0) + 1 });
+          if (info.viewer) update({ revision: (info.revision ?? 0) + 1, replyId: packet.replyId ?? info.replyId });
           break;
         case "screens": update({ screens: packet.screens }); break;
         case "left":

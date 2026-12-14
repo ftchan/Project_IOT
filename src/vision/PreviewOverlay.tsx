@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { visionApi, type Pixel, type PreviewLocation } from "./api";
-import { trackPreview } from "./previewTracking";
+import { PreviewTracker, maxAgeMs } from "./previewTracking";
 
 const intervalMs = 80;
-const maxAgeMs = 450;
 
 function sampleVideo(video: HTMLVideoElement, canvas: HTMLCanvasElement) {
   const scale = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight));
@@ -52,9 +51,12 @@ function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElemen
     let next: number;
     let expiry: number;
     let lastTime = -1;
+    let retryMs = 200;
+    let tracker = new PreviewTracker();
 
     function clear(message: string) {
       window.clearTimeout(expiry);
+      tracker = new PreviewTracker();
       setFrame(undefined);
       setProblem(message);
     }
@@ -77,18 +79,28 @@ function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElemen
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(1500)]);
         const result = await visionApi.previewLocation(input, signal);
         if (controller.signal.aborted) return;
-        const remaining = maxAgeMs - result.frameAgeMs - (performance.now() - started);
-        if (remaining <= 0) {
-          clear("定位延迟，正在重试");
+        const until = started + maxAgeMs - result.frameAgeMs;
+        const now = performance.now();
+        if (until <= now) {
+          setProblem("定位延迟，正在重试");
           return;
         }
         window.clearTimeout(expiry);
         setProblem("");
-        setFrame(previous => trackPreview(result, previous));
-        expiry = window.setTimeout(() => clear("等待新画面"), remaining);
+        retryMs = 200;
+        tracker.update(result, until, now);
+        function render() {
+          const time = performance.now();
+          if (time >= until) return clear("等待新画面");
+          const view = tracker.display(result, time);
+          setFrame(view.frame);
+          expiry = window.setTimeout(render, Math.ceil(Math.min(until, view.nextExpiry) - time));
+        }
+        render();
       } catch {
-        if (!controller.signal.aborted) clear("定位暂不可用，正在重试");
-        delay = 1000;
+        if (!controller.signal.aborted) setProblem("定位暂不可用，正在重试");
+        delay = retryMs;
+        retryMs = Math.min(1000, retryMs * 2);
       } finally {
         // Schedule only after this sample is finished. Slow frames are skipped.
         if (!controller.signal.aborted) next = window.setTimeout(locate, Math.max(0, delay - (performance.now() - started)));
@@ -157,10 +169,9 @@ function Geometry({ frame }: { frame: PreviewLocation }) {
 
 function describe(frame: PreviewLocation) {
   if (!frame.boardCornersPx) return "未定位 PCB";
-  if (!frame.boardVisibleEdgesPx && !frame.capacitors.length) return "仅定位到板框";
-  if (frame.capacitors.length === 2) return "已定位 PCB 和两颗电容";
-  if (!frame.capacitors.length) return "已定位 PCB，电容未确认";
-  return (frame.capacitors[0].id === "blue_capacitor_front" ? "绿色" : "蓝色") + "电容未确认";
+  if (frame.capacitors.length === 2) return "PCB · 蓝色电容 · 绿色电容";
+  if (!frame.capacitors.length) return "PCB · 电容未确认";
+  return "PCB · " + (frame.capacitors[0].id === "blue_capacitor_front" ? "蓝色" : "绿色") + "电容";
 }
 
 export function PreviewOverlay({ source, token }: {
@@ -170,7 +181,7 @@ export function PreviewOverlay({ source, token }: {
   return <>
     {frame?.boardCornersPx && <Geometry frame={frame} />}
     <div className="preview-caption" role="status">
-      {frame ? describe(frame) : problem || "正在定位 PCB…"}
+      <div>{frame ? describe(frame) : problem || "正在定位 PCB…"}{frame?.boardCornersPx && " · 标记保留最长 0.45 秒"}</div>
       {Boolean(frame?.capacitors.length) && <span>预期胶路</span>}
     </div>
   </>;

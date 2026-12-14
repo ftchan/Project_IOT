@@ -641,13 +641,62 @@ test("silent displays separate user and assistant bubbles and keep inspection re
   ]));
   const root = createRoot(document.querySelector("main"));
   try {
-    await act(async () => root.render(createElement(ViewerPanel, { context: {} })));
+    const bubbleHost = document.createElement("div");
+    const render = (replyId, revision) => act(async () => root.render(createElement(ViewerPanel,
+      { context: {}, bubbleHost, replyId, revision })));
+    await render(undefined, 0);
+    assert.equal(bubbleHost.childElementCount, 0, "initial history stays in the panel");
+    assert.equal(document.querySelector(".digital-turn-heading time").textContent, "08:00:00");
     const [latest, inspection] = document.querySelectorAll(".assistant-turn");
     assert.equal(latest.getAttribute("aria-current"), "true");
     assert.match(latest.querySelector(".assistant-message.is-user").textContent, /检测结果怎么样/);
     assert.match(latest.querySelector(".assistant-message:not(.is-user)").textContent, /检测合格/);
     assert.equal(inspection.querySelector(".is-user"), null);
     assert.match(inspection.querySelector(".assistant-message").textContent, /工件 A.*合格/);
+    let expire;
+    t.mock.method(window, "setTimeout", callback => { expire = callback; return 1; });
+    await render("2", 1);
+    assert.equal(bubbleHost.querySelector(".digital-reply-page").textContent, "检测合格。");
+    await act(async () => expire());
+    await render("2", 2);
+    assert.equal(bubbleHost.childElementCount, 0, "an unrelated refresh does not reopen the bubble");
+    assert.match(document.querySelector(".digital-records").textContent, /检测合格/);
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+    restore();
+  }
+});
+
+test("robot captions prefer natural breaks, keep graphemes and show every page of a long answer", async t => {
+  const vite = await createServer({
+    configFile: false, appType: "custom", optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, ws: false, hmr: false, watch: null },
+  });
+  t.after(() => vite.close());
+  const { pageLength, ReplyBalloon } = await vite.ssrLoadModule("/src/ui/ReplyBalloon.tsx");
+  const first = "第一轮合格。";
+  assert.equal(pageLength(first + "第二轮待检。", s => s.length <= 9), first.length);
+  assert.equal(pageLength("你好👩‍🔧完成", s => s.length <= 4), 2);
+  const dom = new JSDOM("<main></main>", { url: "http://localhost/" });
+  const restore = installPlaybackDom(dom, async () => Response.json([]));
+  const root = createRoot(document.querySelector("main"));
+  try {
+    let advance, wait;
+    t.mock.method(window, "setTimeout", (callback, ms) => { advance = callback; wait = ms; return 1; });
+    const text = "传送带运行正常，机器人正在涂胶。".repeat(28) + "最后一块板已下线。";
+    const timing = { offset: 0, length: 0, ms: 50000, receivedAt: performance.now() };
+    await act(async () => root.render(createElement(ReplyBalloon, { text, timing })));
+    const pages = [];
+    while (document.querySelector(".digital-reply-page")) {
+      const page = document.querySelector(".digital-reply-page").textContent;
+      if (!pages.length) assert.ok(Math.abs(wait - timing.ms * page.length / text.length) < 1000);
+      pages.push(page);
+      assert.ok(pages.length < 10);
+      await act(async () => advance());
+    }
+    assert.ok(pages.length > 1);
+    assert.equal(pages.join(""), text);
   } finally {
     await act(async () => root.unmount());
     dom.window.close();

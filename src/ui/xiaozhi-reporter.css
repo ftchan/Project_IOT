@@ -518,3 +518,59 @@
   .digital-viewer-title .ef-eyebrow { display: none; }
   .digital-turn-heading { font-size: 14px; }
 }
+
+/* The balloon shares the robot's framing area without changing its camera bounds. */
+.digital-framing { position: relative; }
+.digital-bubble-host {
+  position: absolute;
+  inset: auto 3% 4%;
+  display: grid;
+  justify-items: center;
+  pointer-events: none;
+  container-type: inline-size;
+}
+.digital-reply-bubble {
+  position: relative;
+  width: fit-content;
+  max-width: min(100%, 30em);
+  min-width: 0;
+  padding: .55em .9em;
+  border: 2px solid var(--ef-ink);
+  border-radius: var(--radius);
+  background: var(--ef-panel);
+  color: var(--ef-ink);
+  font: 650 clamp(21px, 3.6cqw, 42px)/1.45 var(--ef-font-text);
+  overflow-wrap: anywhere;
+  text-align: start;
+  text-wrap: pretty;
+}
+.digital-reply-bubble::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: .65em;
+  height: .65em;
+  transform: translate(-50%, -55%) rotate(45deg);
+  background: var(--ef-panel);
+  border-block-start: 2px solid var(--ef-ink);
+  border-inline-start: 2px solid var(--ef-ink);
+}
+.digital-reply-measure {
+  position: absolute;
+  visibility: hidden;
+  width: 100%;
+  --caption-lines: 3;
+}
+@media (max-width: 720px), (max-aspect-ratio: 4/5), (max-height: 600px) {
+  .digital-bubble-host { bottom: 0; inset-inline: 1%; }
+  .digital-reply-bubble { font-size: clamp(16px, 3cqw, 22px); padding: .4em .75em; }
+  .digital-reply-measure { --caption-lines: 2; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .digital-reply-page { animation: digital-reply-in 200ms var(--ef-snap); }
+  @keyframes digital-reply-in {
+    from { transform: translateY(-14px); }
+    to { transform: translateY(0); }
+  }
+}

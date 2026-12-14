@@ -30,6 +30,27 @@ def locate_preview(data: bytes, custom: CapacitorReference | None = None):
     # The video shows raw pixels. Applying still-photo lens correction here
     # would put the overlay in a different coordinate system from the feed.
     frame = resized(image_from_bytes(data), 960)
+    result = _locate_frame(frame, custom)
+    corners = result["boardCornersPx"]
+    if corners is not None and ("boardVisibleEdgesPx" not in result or len(result["capacitors"]) == 2):
+        return result
+
+    # Retry only incomplete PCB detections. Suppress high-frequency sensor and
+    # JPEG noise on this same exposure, without borrowing any prior frame.
+    retry = _locate_frame(cv2.GaussianBlur(frame, (3, 3), 0.8), custom)
+    if "boardVisibleEdgesPx" not in retry:
+        return result
+    if corners is None:
+        return retry
+    # Keep a single coordinate system for the board and both glue paths.
+    found = {body["id"] for body in result["capacitors"]}
+    recovered = {body["id"] for body in retry["capacitors"]}
+    if found < recovered:
+        return retry
+    return result
+
+
+def _locate_frame(frame, custom):
     size = frame.shape[1::-1]
     result = {"imageSizePx": list(size), "boardCornersPx": None, "capacitors": []}
     config = capacitor_recipe()

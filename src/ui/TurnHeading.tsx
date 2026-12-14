@@ -1,6 +1,6 @@
 import type { AssistantTurn } from "./assistantHistory";
 
-const clock = new Intl.DateTimeFormat("zh-CN", { timeStyle: "medium", hourCycle: "h23" });
+const clock = new Intl.DateTimeFormat("zh-CN", { timeStyle: "medium", hourCycle: "h23", timeZone: "Asia/Shanghai" });
 
 export function TurnHeading({ turn, latest }: { turn: AssistantTurn; latest: boolean }) {
   return <div className="digital-turn-heading">

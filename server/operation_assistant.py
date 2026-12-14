@@ -896,6 +896,17 @@ def resolve_recency_cycle(archive, question, context_cycle_id=None):
     return recent[0]
 
 
+# Match standalone clock requests without intercepting questions about production timestamps.
+CLOCK_REQUEST = re.compile(
+    r"(?:你好)?(?:小智)?(?:请问|请|麻烦你|帮我|我想知道)?(?:告诉我|查一下|查询一下|查询|播报一下|播报|报一下)?"
+    r"(?:现在|当前|此刻)?的?是?"
+    r"(?:(?:北京|上海|中国标准|中国)时间(?:现在|当前)?(?:是|为)?(?:多少|什么时间|几点钟?(?:几分)?(?:几秒)?)?"
+    r"|(?:北京|上海)?(?:现在)?是?几点钟?(?:几分)?(?:几秒)?"
+    r"|(?:现在|当前)时间|时间是?(?:多少|几点)|什么时间|报时)"
+    r"(?:了|呢|啊|呀|吗|吧)?"
+)
+
+
 def assistant_router(archive, workcell):
     router = APIRouter(prefix=BASE, tags=["operations"], dependencies=[Depends(require_assistant)])
 
@@ -918,6 +929,10 @@ def assistant_router(archive, workcell):
         if rule and rule.mode == "fixed":
             return plain_result(rule.text, rule.voice)
         normalized_question = normalize("NFKC", body.question)
+        clock_text = re.sub(r"[\s,。.!?、:]", "", normalized_question)
+        if not (rule or body.resources or body.filters) and CLOCK_REQUEST.fullmatch(clock_text):
+            now = datetime.now(BEIJING)
+            return plain_result(f"现在是北京时间{now.hour}点{now.minute}分{now.second}秒。", None)
         if body.contextInspectionId and not (rule or body.resources or body.filters):
             if reply := announced_inspection_reply(workcell, body.contextInspectionId, normalized_question):
                 return reply

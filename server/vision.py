@@ -143,6 +143,23 @@ def locate(work, original_size, config, *, template=None):
     return location
 
 
+def _guided_preview_matches(pairs, good, template_keys, keys, matrix):
+    # Repetitive pads can fail the descriptor ratio test after JPEG compression.
+    # Only reconsider them near the seed fit, once per observed feature.
+    used = {m.trainIdx for m in good}
+    candidates = [m for m, n in pairs if m.trainIdx not in used and m.distance < 0.93 * n.distance]
+    if not candidates:
+        return good
+    source = np.float32([template_keys[m.queryIdx].pt for m in candidates])
+    observed = np.float32([keys[m.trainIdx].pt for m in candidates])
+    projected = cv2.perspectiveTransform(source[None], matrix)[0]
+    extra = {}
+    for match, error in zip(candidates, np.linalg.norm(projected - observed, axis=1)):
+        if error < 5:
+            extra.setdefault(match.trainIdx, match)
+    return good + list(extra.values())
+
+
 def match_reference(work, original_size, config, keys, descriptors, template=None, *, preview=False):
     corners, outline, template_keys, template_desc = reference(json.dumps(config, sort_keys=True), template, preview=preview)
     if descriptors is None or len(descriptors) < 20 or template_desc is None:
@@ -158,19 +175,26 @@ def match_reference(work, original_size, config, keys, descriptors, template=Non
     good = list(unique.values())
     if len(good) < 20:
         return None
-    start = np.float32([template_keys[m.queryIdx].pt for m in good])
-    end = np.float32([keys[m.trainIdx].pt for m in good])
-    matrix, inliers = cv2.findHomography(start, end, cv2.USAC_MAGSAC if preview else cv2.RANSAC, 3.0)
-    if matrix is None or inliers is None or not np.isfinite(matrix).all():
-        return None
-    matched = inliers.ravel().astype(bool)
-    count = int(np.count_nonzero(matched))
     width, height = config["boardSizePx"]
-    if count < 18 or count / len(good) < 0.35:
-        return None
-    coverage = np.ptp(start[matched], axis=0) / np.array([width, height])
-    if np.any(coverage < np.array([0.48, 0.44])):
-        return None
+    for attempt in range(2):
+        start = np.float32([template_keys[m.queryIdx].pt for m in good])
+        end = np.float32([keys[m.trainIdx].pt for m in good])
+        matrix, inliers = cv2.findHomography(start, end, cv2.USAC_MAGSAC if preview else cv2.RANSAC, 3.0)
+        if matrix is None or inliers is None or not np.isfinite(matrix).all():
+            return None
+        matched = inliers.ravel().astype(bool)
+        count = int(np.count_nonzero(matched))
+        if count < 12 or count / len(good) < 0.35:
+            return None
+        coverage = np.ptp(start[matched], axis=0) / np.array([width, height])
+        if count >= 18 and np.all(coverage >= [0.48, 0.44]):
+            break
+        if not preview or attempt:
+            return None
+        refined = _guided_preview_matches(pairs, good, template_keys, keys, matrix)
+        if len(refined) == len(good):
+            return None
+        good = refined
     board = cv2.perspectiveTransform(corners[None, :, :], matrix)[0]
     if not np.isfinite(board).all():
         return None
