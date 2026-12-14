@@ -1,8 +1,11 @@
 """DirectShow capture for the local USB camera service."""
 
 from hashlib import sha256
+import json
+import math
 import os
 import re
+from time import perf_counter
 
 import cv2
 
@@ -26,6 +29,14 @@ def discover():
     return result
 
 
+def _reported(camera, prop):
+    try:
+        value = camera.get(prop)
+        return value if math.isfinite(value) else None
+    except (cv2.error, TypeError, ValueError):
+        return None
+
+
 def capture(uid, output):
     """Use a separate process so a blocking driver read can be timed out."""
     cv2.setNumThreads(1)
@@ -38,21 +49,54 @@ def capture(uid, output):
         camera = cv2.VideoCapture(device["index"], cv2.CAP_DSHOW)
         if not camera.isOpened():
             return
-        camera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-        camera.set(cv2.CAP_PROP_FRAME_WIDTH, 1920)
-        camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 1080)
-        camera.set(cv2.CAP_PROP_FPS, 30)
+        accepted = {
+            "mjpg": bool(camera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))),
+            "width": bool(camera.set(cv2.CAP_PROP_FRAME_WIDTH, 1920)),
+            "height": bool(camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 1080)),
+            "fps": bool(camera.set(cv2.CAP_PROP_FPS, 30)),
+        }
         size = None
+        count = 0
+        read_time = encode_time = send_time = 0.0
+        started = perf_counter()
         while True:
+            before = perf_counter()
             ok, frame = camera.read()
+            read = perf_counter()
             if not ok or frame is None:
                 return
             if size != frame.shape[:2]:
                 size = frame.shape[:2]
                 output.send_bytes(b"size" + size[1].to_bytes(4) + size[0].to_bytes(4))
+                fourcc = int(_reported(camera, cv2.CAP_PROP_FOURCC) or 0)
+                settings = {
+                    "setAccepted": accepted, "width": size[1], "height": size[0],
+                    "driverFps": _reported(camera, cv2.CAP_PROP_FPS),
+                    "driverFourcc": (fourcc.to_bytes(4, "little").decode("ascii", "replace")
+                                     if 0 < fourcc <= 0xffffffff else None),
+                }
+            encoding = perf_counter()
             ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 92])
+            sending = perf_counter()
             if ok:
                 output.send_bytes(encoded)
+            now = perf_counter()
+            read_time += read - before
+            encode_time += sending - encoding
+            send_time += now - sending
+            count += 1
+            if now - started >= 2:
+                # One small report per window, never an extra image or a per-frame log.
+                report = {
+                    **settings, "frames": count,
+                    "readMs": round(1000 * read_time / count, 1),
+                    "encodeMs": round(1000 * encode_time / count, 1),
+                    "sendMs": round(1000 * send_time / count, 1),
+                }
+                output.send_bytes(b"perf" + json.dumps(report).encode())
+                started = now
+                count = 0
+                read_time = encode_time = send_time = 0.0
     except (OSError, cv2.error):
         return
     finally:

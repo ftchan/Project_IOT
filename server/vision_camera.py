@@ -147,6 +147,7 @@ class Camera:
         self.clients = {self.token: time.monotonic()}
         self.latest = None
         self.frame_times = deque(maxlen=61)
+        self.capture_timing = None
         self.sequence = 0
         self.preview_location = None
         self.preview_registration = PreviewRegistration()
@@ -229,6 +230,7 @@ class Camera:
                     if not self.sequence:
                         return
                     self.frame_times.clear()
+                    self.capture_timing = None
                     self.preview_location = None
                     self.preview_registration = PreviewRegistration()
                     had_frames = self.sequence != previous_sequence
@@ -265,6 +267,10 @@ class Camera:
                 data = reader.recv_bytes(MAX_JPEG_SIZE)
                 if data.startswith(b"size") and len(data) == 12:
                     self.device.update(width=int.from_bytes(data[4:8]), height=int.from_bytes(data[8:]))
+                elif data.startswith(b"perf"):
+                    report = json.loads(data[4:])
+                    with self.guard:
+                        self.capture_timing = report
                 elif data.startswith(b"\xff\xd8"):
                     self.publish(data)
                     deadline = time.monotonic() + FRAME_STALL_SECONDS
@@ -371,7 +377,11 @@ class Camera:
                 span = self.frame_times[-1] - self.frame_times[0]
                 if span > 0:
                     fps = round((len(self.frame_times) - 1) / span, 1)
-            return {"fps": fps, "fresh": fresh, "subscribers": len(self.clients), "recovering": self.latest is not None and not self.frame_times}
+            stats = {"fps": fps, "fresh": fresh, "subscribers": len(self.clients),
+                     "recovering": self.latest is not None and not self.frame_times}
+            if fresh and self.capture_timing is not None:
+                stats["captureTiming"] = self.capture_timing
+            return stats
 
     async def preview(self, token, fps):
         remote = token.startswith("annotation-")

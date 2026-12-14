@@ -2,6 +2,7 @@
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+import json
 import os
 from threading import Event
 from types import SimpleNamespace
@@ -212,6 +213,42 @@ class CameraTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as denied:
                 handler(arg, request)
             self.assertEqual(denied.exception.status_code, 403)
+
+    def test_windows_timing_separates_driver_wait_encoding_and_pipe(self):
+        driver = Mock()
+        driver.set.side_effect = [True, True, True, False]
+        driver.get.side_effect = [cv2.VideoWriter_fourcc(*"MJPG"), 4.0]
+        image = np.zeros((480, 640, 3), dtype=np.uint8)
+        driver.read.side_effect = [(True, image)] * 8 + [(False, None)]
+        ticks = [0]
+        for i in range(8):
+            ticks.extend(i * .25 + dt for dt in (0, .23, .23, .245, .25))
+        ticks.extend([2, 2])
+        output = Mock()
+        with (patch.object(windows_camera, "discover", return_value=[{**DEVICE, "index": 1}]),
+              patch.object(cv2, "VideoCapture", return_value=driver),
+              patch.object(cv2, "setNumThreads"),
+              patch.object(windows_camera, "perf_counter", side_effect=ticks)):
+            windows_camera.capture(DEVICE["uid"], output)
+        packets = [call.args[0] for call in output.send_bytes.call_args_list]
+        report, = [p for p in packets if isinstance(p, bytes) and p.startswith(b"perf")]
+        timing = json.loads(report[4:])
+        self.assertEqual((timing["driverFourcc"], timing["driverFps"]), ("MJPG", 4))
+        self.assertFalse(timing["setAccepted"]["fps"])
+        self.assertEqual((timing["width"], timing["height"], timing["frames"]), (640, 480, 8))
+        self.assertEqual((timing["readMs"], timing["encodeMs"], timing["sendMs"]), (230, 15, 5))
+
+        camera = api.Camera(None, DEVICE)
+        context = Mock()
+        reader = Mock()
+        reader.recv_bytes.side_effect = [report, self.photo, EOFError()]
+        context.Pipe.return_value = reader, Mock()
+        with patch.object(api.multiprocessing, "get_context", return_value=context):
+            camera.windows_capture(None)
+        self.assertEqual(camera.sequence, 1)
+        self.assertEqual(camera.stats()["captureTiming"], timing)
+        camera.frame_times.clear()
+        self.assertNotIn("captureTiming", camera.stats())
 
     def test_windows_selection_resolution_and_single_encoding(self):
         external = SimpleNamespace(name="USB Camera", path="external", index=2)

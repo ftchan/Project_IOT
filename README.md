@@ -147,6 +147,7 @@ npm.cmd ci
 
 - 质检预览最多 30 FPS，本机标注预览最多 15 FPS。局域网标注预览最多 8 FPS，按比例缩小至 1280 × 720 以内。主机按需生成一份预览图供远程页面共享，慢客户端跳过旧帧。拍照和质检始终读取相机原图，标注页可另选照片压缩。标注页切到后台会暂停预览下载和间隔拍摄。
 - Windows 已有环境先运行 `.venv\Scripts\python.exe -m pip install -r requirements.txt` 并重启服务。自动模式选用名称包含 USB、UVC、Industrial 或「工业」的第一台 DirectShow 相机。多台相机或名称不匹配时，启动前在 PowerShell 设置 `$env:IOT_USB_CAMERA_NAME = "设备完整名称"`。macOS 继续使用原生 USB 采集组件，首次需允许相机访问。
+- 在 Windows 的 Edge 开发者工具「网络」中筛选相机的 `/stats` 请求。相机运行约 2 秒后，响应中的 `captureTiming` 会按采样时段报告每帧平均耗时。`readMs` 包含等待相机和驱动返回画面的时间，`encodeMs` 是 JPEG 编码时间，`sendMs` 是写入本机进程间管道的时间。`setAccepted` 记录各项设置调用是否成功，`driverFps`、`driverFourcc` 是驱动回报值，可能为空或不准确。顶层 `fps` 按后端收到的完整 JPEG 帧计算。
 - 工作站采集不可用时可用浏览器直连。标注页也可手动选浏览器设备拍摄其他角度。「浏览器直连」表示未接入共享服务，同一相机能否多开取决于驱动和浏览器。
 
 ### 相机实时标注
