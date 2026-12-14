@@ -332,6 +332,7 @@ export class Runtime {
   private readonly orbit: OrbitControls;
   private readonly controls: TransformControls;
   private readonly observer: ResizeObserver;
+  private bufferResizeTimer?: number;
   private readonly selection = new Group();
   private readonly pointer = new Vector2();
   private readonly ray = new Raycaster();
@@ -546,7 +547,7 @@ export class Runtime {
     this.renderer.domElement.addEventListener("pointerup", this.up);
     this.renderer.domElement.addEventListener("dragover", this.dragover);
     this.renderer.domElement.addEventListener("drop", this.drop);
-    this.observer = new ResizeObserver(this.resize);
+    this.observer = new ResizeObserver(() => this.resize(this.framing === "monitor"));
     this.observer.observe(host);
     this.resetView();
     this.host.ownerDocument.addEventListener("visibilitychange", this.syncVisibility);
@@ -629,7 +630,7 @@ export class Runtime {
     this.resize();
   }
 
-  private resize = () => {
+  private resize(deferBuffer = false) {
     const width = Math.max(1, this.host.clientWidth);
     const height = Math.max(1, this.host.clientHeight);
     this.viewportSize.set(width, height);
@@ -648,15 +649,19 @@ export class Runtime {
     const limit = this.framing === "default" ? 1.5 : Math.sqrt(pixelBudget / (width * height));
     const ratio = Math.min(devicePixelRatio, this.framing === "default" ? 1.5 : 1.25, limit);
     const canvas = this.renderer.domElement;
+    window.clearTimeout(this.bufferResizeTimer);
     if (canvas.width !== Math.floor(width * ratio) || canvas.height !== Math.floor(height * ratio) || this.renderer.getPixelRatio() !== ratio) {
-      this.renderer.setDrawingBufferSize(width, height, ratio);
+      // CSS fits the existing canvas while dragging. Keep the projection and
+      // labels current without reallocating the WebGL buffer on every event.
+      if (deferBuffer) this.bufferResizeTimer = window.setTimeout(() => this.resize(), 120);
+      else this.renderer.setDrawingBufferSize(width, height, ratio);
     }
     if (this.monitorEffects) {
       const top = header?.offsetHeight ?? this.framingTop;
       this.monitorEffects.resize(width, height, canvas.width, canvas.height, this.framingRight, top);
     }
     this.invalidate();
-  };
+  }
 
   private updateCameraProjection() {
     const { x: width, y: height } = this.viewportSize;
@@ -2777,6 +2782,7 @@ export class Runtime {
     this.renderer.setAnimationLoop(null);
     this.cancelEditorDraw();
     this.observer.disconnect();
+    window.clearTimeout(this.bufferResizeTimer);
     this.renderer.domElement.removeEventListener("pointerdown", this.down);
     this.renderer.domElement.removeEventListener("pointerup", this.up);
     this.renderer.domElement.removeEventListener("dragover", this.dragover);

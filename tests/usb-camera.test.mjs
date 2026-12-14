@@ -388,6 +388,54 @@ test("browser annotations sample one JPEG at a time and ignore late responses af
   }, () => renderCamera(announcements, t.mock.timers));
 });
 
+test("window resizing coalesces location polls and drops drag-delayed results without a false warning", async t => {
+  let now = 0;
+  const pending = [];
+  t.mock.method(performance, "now", () => now);
+  const advance = ms => act(async () => { now += ms; t.mock.timers.tick(ms); });
+  const resize = () => window.dispatchEvent(new window.Event("resize"));
+  const resolve = index => act(async () => pending[index](Response.json(locatedBoard)));
+  await withCamera({}, async () => {
+    const image = document.querySelector(".camera-feed img");
+    Object.defineProperty(image, "naturalWidth", { value: 1920 });
+    await advance(200);
+    await resolve(0);
+    await advance(150);
+    resize();
+    await advance(50);
+    assert.equal(pending.length, 1);
+    resize();
+    await advance(180);
+    assert.equal(pending.length, 2);
+    for (const index of [1, 2]) {
+      await advance(500);
+      resize();
+      await resolve(index);
+      assert.doesNotMatch(document.body.textContent, /定位延迟/);
+      await advance(50);
+      assert.equal(pending.length, index + 2);
+    }
+    assert.equal(geometry(), null, "Old results still expire while dragging");
+    await resolve(3);
+    assert.ok(geometry());
+    for (let i = 0; i < 4; i++) {
+      resize();
+      await advance(100);
+    }
+    assert.equal(pending.length, 5, "Long drags keep sampling");
+    await resolve(4);
+    assert.ok(geometry());
+  }, async url => {
+    if (url.includes("/preview-location?")) return new Promise(resolve => pending.push(resolve));
+    if (url.endsWith("/devices")) return Response.json({ native: true, devices: [{ deviceId: "camera" }] });
+    if (url.endsWith("/open")) return Response.json({ token: "test-camera", label: "USB Camera" });
+    if (url.endsWith("/stats")) return Response.json({ fresh: true });
+    if (url.endsWith("/capture-context")) return Response.json({ mode: "standalone" });
+    if (url.endsWith("/close")) return new Response(null, { status: 204 });
+    assert.fail("Unexpected request " + url);
+  }, () => renderCamera([], t.mock.timers));
+});
+
 test("hosted annotations follow the live camera and clear on loss without affecting image capture", async t => {
   const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9]);
   const calls = [];

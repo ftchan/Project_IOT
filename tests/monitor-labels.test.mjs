@@ -166,3 +166,29 @@ test("a PLC-only workpiece shows its live step until the work session ends", t =
   runtime.updateMonitorStage();
   assert.deepEqual(visibleLabels(), []);
 });
+
+test("monitor drag updates framing immediately but reallocates the drawing buffer only after settling", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const previous = { window: globalThis.window, devicePixelRatio: globalThis.devicePixelRatio };
+  Object.assign(globalThis, { window: globalThis, devicePixelRatio: 1 });
+  t.after(() => Object.assign(globalThis, previous));
+  const buffers = [], projections = [];
+  const host = { clientWidth: 800, clientHeight: 600, getBoundingClientRect: () => ({}) };
+  const runtime = Object.assign(Object.create(Runtime.prototype), {
+    host, framing: "monitor", viewportSize: new Vector3(),
+    renderer: {
+      domElement: { width: 800, height: 600 }, getPixelRatio: () => 1,
+      setDrawingBufferSize: (...size) => buffers.push(size),
+    },
+    invalidate() {}, updateCameraProjection() { projections.push(this.viewportSize.x); },
+  });
+  for (const width of [850, 900, 1000]) {
+    host.clientWidth = width;
+    runtime.resize(true);
+    t.mock.timers.tick(60);
+  }
+  assert.deepEqual(projections, [850, 900, 1000]);
+  assert.deepEqual(buffers, []);
+  t.mock.timers.tick(60);
+  assert.deepEqual(buffers, [[1000, 600, 1]]);
+});

@@ -51,6 +51,14 @@ function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElemen
     let lastTime = -1;
     let retryMs = 200;
     let lateFrames = 0;
+    let resizingUntil = -Infinity;
+    let lastStarted = -Infinity;
+    function onResize() {
+      // Let layout and WebGL settle. A drag must not starve video sampling.
+      resizingUntil = performance.now() + 180;
+      lateFrames = 0;
+    }
+    window.addEventListener("resize", onResize);
     const cadence = new PreviewCadence();
     let tracker = new PreviewTracker();
 
@@ -63,6 +71,12 @@ function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElemen
 
     async function locate() {
       const started = performance.now();
+      const resume = Math.min(resizingUntil, lastStarted + 400);
+      if (started < resume) {
+        next = window.setTimeout(locate, Math.ceil(resume - started));
+        return;
+      }
+      lastStarted = started;
       let retryDelay = 0;
       try {
         let input: string | Blob;
@@ -85,6 +99,9 @@ function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElemen
         const beforeSample = typeof input === "string" ? response.beforeSampleMs ?? 0 : 0;
         const sampled = Math.min(now, started + beforeSample) - response.frameAgeMs;
         if (now - sampled >= maxAgeMs) {
+          // A resize can stall the main thread after the server has replied.
+          // Discard the expired frame without counting a camera failure.
+          if (started < resizingUntil) return;
           cadence.record(false);
           lateFrames++;
           if (lateFrames >= 2) clear("定位延迟，正在重试");
@@ -122,6 +139,7 @@ function usePreviewLocation(source: RefObject<HTMLVideoElement | HTMLImageElemen
     }
     void locate();
     return () => {
+      window.removeEventListener("resize", onResize);
       controller.abort();
       window.clearTimeout(next);
       clear("");
