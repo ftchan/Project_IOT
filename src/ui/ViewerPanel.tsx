@@ -52,14 +52,18 @@ export function ViewerPanel({ context, revision }: { context: AssistantContext; 
     <div className="digital-records" ref={list} tabIndex={0} role="region" aria-label="最近对话，最新在前">
       {error ? <p role="alert">暂时无法读取对话，请重新连接。</p>
         : !turns.length && <p>小智的对话和质检结果将在这里显示。</p>}
-      {turns.map((turn, index) => <article key={turn.id} className="digital-turn"
+      {turns.map((turn, index) => <article key={turn.id} className="assistant-turn digital-turn"
         aria-current={index === 0 || undefined} aria-live={index === 0 ? "polite" : undefined}>
         <TurnHeading turn={turn} latest={index === 0} />
-        <p className="digital-question">{turn.text}</p>
-        {turn.inspection && <img loading="lazy" src={turn.inspection.annotationUrl || turn.inspection.imageUrl}
-          alt={turn.inspection.result} />}
-        <div className="digital-answer">
-          <span className="sr-only">小智回答</span>
+        {turn.source !== "inspection" && <div className="assistant-message is-user">
+          <span className="sr-only">提问：</span>
+          <p>{turn.text}</p>
+        </div>}
+        <div className="assistant-message">
+          <span className="sr-only">小智：</span>
+          {turn.source === "inspection" && <p>{turn.text}</p>}
+          {turn.inspection && <img loading="lazy" src={turn.inspection.annotationUrl || turn.inspection.imageUrl}
+            alt={turn.inspection.result} />}
           {turn.reply?.title && <h3>{turn.reply.title}</h3>}
           <p>{turn.reply?.text || turn.inspection?.reason || (!turn.reply && "正在思考…")}</p>
         </div>

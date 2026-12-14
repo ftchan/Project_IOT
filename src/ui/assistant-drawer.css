@@ -1127,13 +1127,13 @@
 .assistant-message.is-user {
   align-self: flex-end;
   border: 0;
-  border-radius: var(--radius) var(--radius) 4px;
-  background: var(--accent);
-  color: var(--foreground);
+  border-radius: var(--radius) 4px var(--radius) var(--radius);
+  background: var(--ef-ink);
+  color: var(--ef-panel);
 }
 
 .assistant-message.is-user .assistant-voice-label {
-  color: var(--accent-foreground);
+  color: inherit;
 }
 
 .assistant-message.is-transcribing {
@@ -1220,10 +1220,9 @@
 }
 
 .assistant-message[data-structured="true"] {
-  width: 100%;
-  max-width: 100%;
+  width: fit-content;
+  max-width: 92%;
   padding: 15px 17px;
-  border-radius: var(--radius-md);
 }
 
 .assistant-message[data-structured="true"] h3 {

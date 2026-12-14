@@ -471,8 +471,6 @@
 .digital-chat .assistant-log { gap: 0; }
 .digital-chat .assistant-log > .is-welcome { padding: var(--record-pad); font-size: var(--record-text); }
 .digital-panel .digital-turn {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   padding: var(--record-pad);
   font: 450 var(--record-text)/1.55 var(--ef-font-text);
@@ -487,7 +485,7 @@
   font-size: var(--record-latest);
   font-weight: 550;
 }
-.digital-turn-heading { font-variant-numeric: tabular-nums; }
+.digital-turn-heading { align-self: stretch; font-variant-numeric: tabular-nums; }
 .digital-turn-heading time { margin-inline-start: auto; letter-spacing: .06em; }
 .digital-turn-heading strong {
   padding: 2px 10px;
@@ -495,22 +493,23 @@
   background: var(--ef-signal);
   font-weight: 800;
 }
-.digital-turn > img { width: 100%; max-height: 26dvh; object-fit: contain; }
+.digital-turn .assistant-message img { max-width: 100%; max-height: 26dvh; object-fit: contain; }
 .digital-panel .digital-turn .assistant-message {
-  width: 100%;
-  max-width: none;
-  padding: 0;
-  color: inherit;
-  border: none;
-  background: transparent;
+  min-width: 0;
+  max-width: 90%;
+  padding: .52em .72em;
   font: inherit;
 }
-.digital-panel .digital-turn :is(.digital-question, .assistant-message.is-user) {
-  font-size: max(.86em, 18px);
+.digital-panel .digital-turn .assistant-message.is-user {
+  max-width: 84%;
+  font-size: max(.9em, 18px);
   font-weight: 600;
-  color: var(--ef-ink-2);
 }
-.digital-turn .digital-answer, .digital-turn .digital-question { white-space: pre-wrap; }
+.digital-panel .digital-turn .assistant-pending { font-size: .9em; }
+.digital-chat .assistant-thread > .is-transcribing {
+  margin: 0 var(--record-pad) var(--record-pad) auto;
+  font-size: var(--record-text);
+}
 .digital-panel .digital-turn h3 { font-size: 1em; font-weight: 750; }
 .digital-panel .digital-turn :is(.assistant-facts, .assistant-notes) { font-size: .85em; }
 @media (max-width: 720px), (max-height: 550px) {

@@ -286,6 +286,9 @@ test("the digital human uses the inspection heard at wake, sends commands to the
     assert.equal(questions[0].contextCycleId, "A");
     assert.deepEqual(calls[0], { type: "evidence", shot: 2, inspectionId: "VIS-1" });
     assert.match(document.querySelector(".assistant-log").textContent, /断点长度超过上限/);
+    const latest = document.querySelector(".digital-chat .assistant-turn[aria-current]");
+    assert.match(latest.querySelector(".assistant-message.is-user").textContent, /刚才为什么不合格/);
+    assert.match(latest.querySelector(".assistant-message:not(.is-user)").textContent, /断点长度超过上限/);
     assert.equal(writes.at(-1).conversationId, "original");
     assert.equal(busy.at(-1), false);
     await act(async () => window.speech.say("打开视觉质检", "show_inspection"));
@@ -621,5 +624,33 @@ test("the monitor speaks the current stage and discards backlogged operation spe
     assert.equal(spoken.at(-1), diagnosis.text);
   } finally {
     await act(async () => root.unmount());
+  }
+});
+
+test("silent displays separate user and assistant bubbles and keep inspection reports on the assistant side", async t => {
+  const vite = await createServer({
+    configFile: false, appType: "custom", optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, ws: false, hmr: false, watch: null },
+  });
+  t.after(() => vite.close());
+  const { ViewerPanel } = await vite.ssrLoadModule("/src/ui/ViewerPanel.tsx");
+  const dom = new JSDOM("<main></main>", { url: "http://localhost/" });
+  const restore = installPlaybackDom(dom, async () => Response.json([
+    { id: "1", sentAt: 1, source: "inspection", text: "工件 A", reply: { text: "合格" } },
+    { id: "2", sentAt: 2, source: "voice", text: "检测结果怎么样？", reply: { text: "检测合格。" } },
+  ]));
+  const root = createRoot(document.querySelector("main"));
+  try {
+    await act(async () => root.render(createElement(ViewerPanel, { context: {} })));
+    const [latest, inspection] = document.querySelectorAll(".assistant-turn");
+    assert.equal(latest.getAttribute("aria-current"), "true");
+    assert.match(latest.querySelector(".assistant-message.is-user").textContent, /检测结果怎么样/);
+    assert.match(latest.querySelector(".assistant-message:not(.is-user)").textContent, /检测合格/);
+    assert.equal(inspection.querySelector(".is-user"), null);
+    assert.match(inspection.querySelector(".assistant-message").textContent, /工件 A.*合格/);
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+    restore();
   }
 });
