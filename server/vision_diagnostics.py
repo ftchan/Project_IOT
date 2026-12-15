@@ -173,8 +173,8 @@ def diagnose(data, *, model=None, custom=None):
         return round(100 * float(region[roi].mean()), 2)
 
     high, low, shiny, soft = map(percent, (over, under, glare, blur > 0))
-    bright = brightness > 210 or high > 8
-    dark = brightness < 52 or low > 22
+    bright = brightness > 220 or high > 12
+    dark = brightness < 42 or low > 28
     exposure = "明暗反差过大" if bright and dark else "过曝" if bright else "欠曝" if dark else "正常"
     on_board = corners is not None
     issues = []
@@ -185,30 +185,30 @@ def diagnose(data, *, model=None, custom=None):
     elif dark:
         issues.append("增加补光，画面静止时可适当延长曝光时间。")
     focus_status = ("边缘不足" if focus is None else "明显模糊" if focus < 40 else
-                    "偏软" if focus < 65 else "局部模糊" if soft > 20 else "清晰")
+                    "偏软" if focus < 58 else "局部模糊" if soft > 30 else "清晰")
     if focus is None:
         issues.append("可辨识边缘不足，请让板上文字或焊盘进入画面。" if on_board else
                       "画面缺少清晰边缘，可选取有纹理的区域检查对焦。")
     elif focus_status != "清晰":
         issues.append("对准板上文字重新对焦，待画面稳定后采集。" if on_board else
                       "对准画面中轮廓明显的区域重新对焦，待画面稳定后采集。")
-    if shiny > 4:
+    if shiny > 6:
         issues.append("调整光源角度或加柔光罩，减少反光。")
-    if uniformity is not None and uniformity < 58:
+    if uniformity is not None and uniformity < 50:
         issues.append("检查局部阴影，调平两侧补光强度。")
-    if contrast < 18 and not (bright or dark):
+    if contrast < 14 and not (bright or dark):
         issues.append("调整照明角度，提高焊盘与背景的对比度。" if on_board else
                       "调整照明角度，提高画面对比度。")
-    if noise is not None and noise > 8:
+    if noise is not None and noise > 12:
         issues.append("增加稳定补光并降低增益或 ISO，减少噪声。")
 
     # Heuristic score for capture guidance only. A failed check always wins
     # over the weighted average, including insufficient evidence of focus.
-    exposure_score = max(0, 100 - 2 * high - low - max(0, abs(brightness - 128) - 65))
+    exposure_score = max(0, 100 - 1.5 * high - .75 * low - max(0, abs(brightness - 128) - 75))
     score = round(.4 * (focus or 0) + .25 * exposure_score + .15 * (uniformity or 0)
-                  + .1 * min(100, contrast * 3) + .1 * max(0, 100 - 5 * (noise or 0))
-                  - min(15, shiny) - min(10, soft / 3))
-    score = max(0, score - 8 * len(issues))
+                  + .1 * min(100, contrast * 4) + .1 * max(0, 100 - 3 * (noise or 0))
+                  - min(10, shiny / 2) - min(10, soft / 5))
+    score = max(0, score - 4 * len(issues))
     # Good lighting cannot compensate for unreadable details.
     if focus_status != "清晰":
         score = min(score, 59, (focus or 0) + 20)

@@ -58,6 +58,15 @@ class AcquisitionDiagnosticsTests(unittest.TestCase):
         self.assertEqual(result["metadata"], {})
         json.dumps(result, allow_nan=False)
 
+    def test_mild_blur_keeps_weighted_score_without_retake(self):
+        result = diagnose(photo(cv2.GaussianBlur(self.frame, (0, 0), 1)))
+        self.assertGreaterEqual(result["focus"], 58)
+        self.assertLess(result["focus"], 65)
+        self.assertGreater(result["blurPct"], 20)
+        self.assertLessEqual(result["blurPct"], 30)
+        self.assertGreaterEqual(result["score"], 70)
+        self.assertFalse(result["retake"], result["suggestions"])
+
     def test_blur_reduces_focus_and_recommends_retake(self):
         clear = diagnose(photo(self.frame))
         soft = diagnose(photo(cv2.GaussianBlur(self.frame, (0, 0), 4)))
@@ -88,7 +97,7 @@ class AcquisitionDiagnosticsTests(unittest.TestCase):
         image[:, :cut] = cv2.GaussianBlur(image, (0, 0), 3)[:, :cut]
         result = diagnose(photo(image))
         self.assertGreaterEqual(result["focus"], 65)
-        self.assertGreater(result["blurPct"], 20)
+        self.assertGreater(result["blurPct"], 30)
         self.assertEqual(result["focusStatus"], "局部模糊")
         self.assertLess(result["score"], 60)
         self.assertTrue(result["retake"])
@@ -118,15 +127,22 @@ class AcquisitionDiagnosticsTests(unittest.TestCase):
         self.assertFalse(result["retake"], result["suggestions"])
         self.assertEqual(result["suggestions"], [])
 
+    def test_moderate_noise_does_not_require_retake(self):
+        noise = np.random.default_rng(10).normal(0, 10, (*self.frame.shape[:2], 1))
+        result = diagnose(photo(np.clip(self.frame + noise, 0, 255).astype(np.uint8)))
+        self.assertGreater(result["noise"], 8)
+        self.assertLessEqual(result["noise"], 12)
+        self.assertFalse(result["retake"], result["suggestions"])
+
     def test_noise_and_uneven_light(self):
         noise = np.random.default_rng(10).normal(0, 24, (*self.frame.shape[:2], 1))
         noisy = diagnose(photo(np.clip(self.frame + noise, 0, 255).astype(np.uint8)))
-        self.assertGreater(noisy["noise"], 8)
+        self.assertGreater(noisy["noise"], 12)
         self.assertIn("ISO", "".join(noisy["suggestions"]))
         image = np.full((320, 480, 3), 50, np.uint8)
         image[:, 240:] = 200
         uneven = diagnose(photo(image))
-        self.assertLess(uneven["uniformity"], 58)
+        self.assertLess(uneven["uniformity"], 50)
         self.assertIn("阴影", "".join(uneven["suggestions"]))
 
     def test_api_reads_exif_without_recording_inspection(self):
