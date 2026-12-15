@@ -158,6 +158,40 @@ class RealOperationTest(unittest.TestCase):
         self.assertTrue(self.cell.status()["liveRunning"])
         self.assertEqual(self.robot_state(1)["liveEnd"]["status"], "ok")
 
+    def test_auto_ready_during_uv_waits_for_post_cure_gantry_release(self):
+        self.start_live()
+        self.robot_state(5)
+
+        def sample(lamp, grip):
+            self.cell.observe("plc", self.plc.model_copy(update={"io": {"Q8.4": lamp, "Q1.7": grip}}))
+
+        sample(1, 1)
+        for lamp, grip in ((1, 0), (1, 1), (0, 1), (0, 0)):
+            status = self.robot_state(1)
+            self.assertTrue(status["liveRunning"])
+            self.assertIsNone(status["liveEnd"])
+            sample(lamp, grip)
+        self.assertEqual(self.cell.status()["liveStage"], "gantry")
+        self.assertFalse(any("作业完成" in e["text"] for e in self.cell.snapshot()["operationAnnouncements"]))
+        sample(0, 1)
+        sample(0, 1)
+        status = self.robot_state(1)
+        self.assertFalse(status["liveRunning"])
+        self.assertEqual(status["liveEnd"]["status"], "ok")
+        self.assertEqual(status["liveEnd"]["cycleId"], "LIVE-101")
+        self.assertEqual(sum("作业完成" in e["text"] for e in self.cell.snapshot()["operationAnnouncements"]), 1)
+
+    def test_stop_cancels_pending_uv_completion(self):
+        self.start_live()
+        self.robot_state(5)
+        self.cell.observe("plc", PlcObservation(running=False, io={"Q8.4": 1}))
+        self.assertEqual(self.robot_state(1)["liveStage"], "cure")
+        self.cell.observe("plc", PlcObservation(running=False, io={stop_signal: stop_active_level}))
+        for grip in (0, 1):
+            self.cell.observe("plc", PlcObservation(running=False, io={stop_signal: stop_off, "Q8.4": 0, "Q1.7": grip}))
+        self.assertEqual(self.cell.status()["liveEnd"]["status"], "stopped")
+        self.assertTrue(self.robot_state(2)["liveRunning"])
+
     def test_group_output_finishes_the_automatic_board_with_plc_still_running(self):
         self.start_live()
         self.robot_state(4)

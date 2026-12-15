@@ -542,6 +542,7 @@ class Workcell:
         self._last_cycle_stamp = -1
         self._auto_started_at = None
         self._auto_cycle_id = None
+        self._pending_uv_finish = None
         self._auto_blocked_state = None
         self._auto_source_id = None
         self._auto_source_stage = None
@@ -1045,6 +1046,7 @@ class Workcell:
         self._live_start_latched = False
         self._auto_started_at = None
         self._auto_cycle_id = None
+        self._pending_uv_finish = None
         self._auto_source_stage = None
         self._production_run = None
         self._production_started_ms = None
@@ -1350,6 +1352,20 @@ class Workcell:
         plc, observed_at = self.plc
         return round(plc.elapsed + now - observed_at, 2)
 
+    def _advance_uv_finish(self, plc, now, stamp):
+        # ABB is already ready. Only a post-cure grip followed by release ends this board.
+        lamp = plc.io.get("Q8.4")
+        grip = plc.io.get("Q1.7")
+        if lamp == 1:
+            self._pending_uv_finish = "cure"
+        elif lamp == 0 and grip == 0:
+            self._pending_uv_finish = "gantry"
+        elif lamp == 0 and grip == 1 and self._pending_uv_finish == "gantry":
+            self._auto_blocked_state = self._robot_level
+            self._finish_live_board(plc, now, stamp, "ok")
+            return
+        self.plc = (plc.model_copy(update={"stage": self._pending_uv_finish}), now)
+
     def _finish_live_board(self, observation, now, stamp, status):
         previous = self.plc[0]
         elapsed = self._live_elapsed(now)
@@ -1361,6 +1377,7 @@ class Workcell:
         self._archive_live("plc", terminal, terminal, now, stamp, elapsed, end_status=status)
         self._live_end = {"cycleId": previous.cycleId, "status": status, "elapsed": elapsed, "observedAtMs": stamp}
         self._announce_operation(workpiece_end_speech[status], stamp)
+        self._pending_uv_finish = None
         self._auto_cycle_id = self._auto_started_at = None
         self.inspection_token = None
         self._clear_bound_camera_trigger()
@@ -1455,6 +1472,8 @@ class Workcell:
                     self.inspection_token = None
                     self._clear_bound_camera_trigger()
                 self.plc = (observation, now)
+                if self._pending_uv_finish:
+                    self._advance_uv_finish(observation, now, stamp)
             else:
                 if (
                     observation.statement is None
@@ -1506,11 +1525,14 @@ class Workcell:
                         plc, plc_at = self.plc
                         if self._live_active(now):
                             result = ROBOT_ENDS.get(previous_robot_state) if robot_state == 1 else None
-                            if result:
+                            if result == "ok" and plc.io.get("Q8.4") == 1:
+                                self._pending_uv_finish = "cure"
+                                self.plc = (plc.model_copy(update={"stage": "cure"}), plc_at)
+                            elif result and not self._pending_uv_finish:
                                 self._auto_blocked_state = self._robot_level
                                 self._archive_live("abb", plc, observation, now, stamp, self._live_elapsed(now))
                                 self._finish_live_board(plc, now, stamp, result)
-                            else:
+                            elif not self._pending_uv_finish:
                                 stage = infer_stage(plc.io, observation.io or {}, plc.stage, plc.io, prev_robot_io,
                                                     robot_state=robot_state)
                                 if stage != plc.stage:
