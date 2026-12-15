@@ -63,6 +63,27 @@ const directionChoices: readonly { value: ConveyorDirection; label: string }[] =
   { value: "reverse", label: "反向" },
 ];
 
+const robotEventTime = new Intl.DateTimeFormat("zh-CN", {
+  month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  fractionalSecondDigits: 3, hourCycle: "h23",
+});
+
+function RobotEventLog({ events = [] }: Pick<AbbCollectorStatus, "events">) {
+  const rows = events.map(event => [robotEventTime.format(event.at), event.source, event.text]);
+  const log = rows.map(row => row.join("\t")).join("\n");
+  return (
+    <details className="operation-webplc">
+      <summary>机器人联动记录 <span>最近 {rows.length} 条</span></summary>
+      <p className="operation-note">
+        按主机采样时间倒序排列。首条采样仅作基准，短于采样间隔的脉冲可能漏记。
+        {log && <a className="operation-monitor-link" download="机器人联动记录.txt"
+          href={`data:text/plain;charset=utf-8,${encodeURIComponent("\uFEFF" + log)}`}>导出记录</a>}
+      </p>
+      {log && <pre className="operation-robot-log">{log}</pre>}
+    </details>
+  );
+}
+
 function AbbCollectorPanel({ feed }: { feed: TelemetryFeed }) {
   const abbLive = useSyncExternalStore(feed.subscribe, feed.getAbbLive);
   const [collector, setCollector] = useState<AbbCollectorStatus | null>(null);
@@ -175,13 +196,16 @@ function AbbCollectorPanel({ feed }: { feed: TelemetryFeed }) {
         program?: string;
         line?: number;
         programLines: number;
+        shared?: boolean;
+        warning?: string;
       };
       const mode = abbOpModeInfo(result.opMode);
       const ctrl = abbCtrlStateInfo(result.ctrlState);
       setFeedback(
-        `连接成功（${result.latencyMs} ms）│ ${mode.label} │ ${ctrl.label} │ DI/DO ${result.signalCount} 路 │ 程序 ${result.program || "—"}` +
+        `${result.shared ? "主机采集正常" : "连接成功"}（${result.latencyMs} ms）│ ${mode.label} │ ${ctrl.label} │ DI/DO ${result.signalCount} 路 │ 程序 ${result.program || "—"}` +
         (result.line ? ` LN ${result.line}` : "") +
-        (result.programLines ? `（${result.programLines} 行源码）` : ""),
+        (result.programLines ? `（${result.programLines} 行源码）` : "") +
+        (!result.shared && result.warning ? ` · ${result.warning}` : ""),
       );
     } catch (cause) {
       setProblem(cause instanceof Error ? cause.message : "连接机器人控制器失败。");
@@ -203,7 +227,7 @@ function AbbCollectorPanel({ feed }: { feed: TelemetryFeed }) {
         <div>
           <h2 id="abb-collector-heading">机器人实时接入</h2>
           <p className="operation-note">
-            通过 Robot Web Services 1.0 同步六轴角度至三维模型，并读取运行模式、DI / DO 变量及 RAPID 当前执行行。
+            主机通过 RWS 1.0 统一只读采集，所有监控页面共享数据。RAPID 任务留空可暂停读取程序指针和源码。
           </p>
         </div>
         <div className="operation-abb-status-col">
@@ -266,7 +290,7 @@ function AbbCollectorPanel({ feed }: { feed: TelemetryFeed }) {
         </div>
         <div>
           <Label htmlFor="abb-rws-task">RAPID 任务</Label>
-          <Input id="abb-rws-task" value={task} onChange={(e) => setTask(e.target.value)} disabled={busy} spellCheck={false} />
+          <Input id="abb-rws-task" placeholder="留空关闭程序读取" value={task} onChange={(e) => setTask(e.target.value)} disabled={busy} spellCheck={false} />
         </div>
         <div>
           <Label htmlFor="abb-rws-tool">持板工具</Label>
@@ -291,9 +315,11 @@ function AbbCollectorPanel({ feed }: { feed: TelemetryFeed }) {
         </div>
       </form>
       {feedback && <p className="operation-abb-feedback ef-field" role="status">{feedback}</p>}
+      {collector?.enabled && collector.warning && <Notice>{collector.warning}</Notice>}
       {(problem || (collector?.enabled && !collector.connected && collector.error)) && (
         <Notice>{problem || collector?.error}</Notice>
       )}
+      {collector && <RobotEventLog events={collector.events} />}
     </Panel>
   );
 }

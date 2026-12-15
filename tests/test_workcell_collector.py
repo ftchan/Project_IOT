@@ -150,6 +150,16 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(publish.call_count, 2)
         self.assertEqual([call.args[0] for call in wait.call_args_list], [0.05, 1.2])
 
+    def test_builtin_abb_collector_pauses_the_external_poller_before_device_access(self):
+        args = SimpleNamespace(device="abb", url="http://abb.example", once=True, interval=0.25)
+        gate = json.dumps({"enabled": True, "token": "a" * 32, "abbCollectorActive": True})
+        with patch("iot_program.collect_workcell.get", return_value=gate), patch(
+            "iot_program.collect_workcell.abb_sample",
+        ) as sample, patch("iot_program.collect_workcell.post") as publish:
+            poll(args, None, None, "http://localhost/live/", None, None)
+        sample.assert_not_called()
+        publish.assert_not_called()
+
     def test_debug_pauses_external_collectors_before_device_access(self):
         requests = []
 

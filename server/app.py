@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Response
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -26,6 +26,7 @@ from .plc_collector import PlcCollectorManager, plc_router
 from .speech_api import router as speech_router
 from .speech_replies import router as reply_router
 from .speech_synthesis import router as synthesis_router
+from .telemetry import SnapshotStream
 from .vision_api import announce_simulated_capture, router as vision_router
 from .annotation_api import close_previews, router as annotation_router
 from .defect_api import router as defect_router
@@ -223,7 +224,7 @@ def remove_io_point(address: str, scope: Literal["live", "blueprint"] = "live"):
 
 @app.get(f"/api/v1/lines/{LINE}/live/access", dependencies=[Depends(require_local)])
 def live_access():
-    return workcell.live_access()
+    return {**workcell.live_access(), "abbCollectorActive": abb_collector.active()}
 
 
 @app.post(f"/api/v1/lines/{LINE}/live/plc", status_code=204, dependencies=[Depends(require_local)])
@@ -241,15 +242,8 @@ def observe_abb(body: AbbObservation, access: str | None = None):
         raise HTTPException(409, "实时接入已暂停或采集会话已切换。")
 
 
-@app.websocket(f"/ws/v1/lines/{LINE}")
-async def stream(websocket: WebSocket):
-    await websocket.accept()
-    try:
-        while True:
-            await websocket.send_json(workcell.snapshot())
-            await asyncio.sleep(1 / PROCESS["sampleHz"])
-    except (WebSocketDisconnect, RuntimeError):
-        return
+telemetry = SnapshotStream(workcell, PROCESS["sampleHz"])
+app.websocket(f"/ws/v1/lines/{LINE}")(telemetry.stream)
 
 
 app.mount("/models", StaticFiles(directory=ROOT / "models"), name="models")

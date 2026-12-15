@@ -4,16 +4,18 @@ from hashlib import sha256
 from http.client import HTTPException as HTTPProtocolError
 from http.cookiejar import CookieJar
 import json
+import logging
 import math
 import os
 from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
-from threading import Event, Lock, Thread
+from threading import Condition, Event, Lock, Thread
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import (
+    BaseHandler,
     HTTPCookieProcessor,
     HTTPDigestAuthHandler,
     HTTPPasswordMgrWithDefaultRealm,
@@ -51,6 +53,8 @@ MAX_RWS_BYTES = 2 * 1024 * 1024
 MIN_MOTION_INTERVAL = 0.4
 IDLE_MOTION_INTERVAL = 1.2
 TRACE_MOTION_INTERVAL = 0.05
+# ABB RWS SYS_CTRL_E_{UAS_REJECT,DENIED,RESOURCE_HELD,MODE_REJECT,MASTER_REJECT}.
+RWS_DENIAL = re.compile(rb"(?<!\d)(?:20051|-10734458(?:67|63|62|60|59))(?!\d)")
 
 
 class AbbCollectorConfig(BaseModel):
@@ -98,11 +102,25 @@ def default_base_transform():
     return rotation, origin
 
 
+class RwsRequestTrace(BaseHandler):
+    """Opt-in correlation with the pendant event log. Exclude credentials and payloads."""
+
+    def http_request(self, request):
+        logging.getLogger(__name__).warning(
+            "%s RWS %s %s", time.strftime("%Y-%m-%d %H:%M:%S"), request.get_method(), urlsplit(request.full_url).path,
+        )
+        return request
+
+    https_request = http_request
+
+
 def build_rws_client(url: str, user: str = "", password: str = ""):
     parts = urlsplit(url)
     if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username:
         raise ValueError("机器人地址须为合法的 HTTP(S) URL，账号密码请在对应字段填写")
     handlers = [ProxyHandler({}), HTTPCookieProcessor(CookieJar())]
+    if os.environ.get("IOT_ABB_TRACE_READS") == "1":
+        handlers.append(RwsRequestTrace())
     if user:
         manager = HTTPPasswordMgrWithDefaultRealm()
         manager.add_password(None, url, user, password)
@@ -126,15 +144,40 @@ def rws_get(client, url: str, timeout: float = RWS_TIMEOUT) -> bytes:
 
 
 class RwsReadBudget:
-    def __init__(self, client, deadline):
+    def __init__(self, client, deadline, denied, *, source=False):
         self.client = client
         self.deadline = deadline
+        self.denied = denied
+        self.source = source
 
     def open(self, request, timeout):
+        path = urlsplit(request.full_url).path
+        # A permission refusal also applies to alternate URLs for the same read.
+        key = path
+        if self.source:
+            key = "source"
+        elif "/rw/rapid/tasks/" in path or "/rw/rapid/modules" in path:
+            key = "program"
+        if key in self.denied:
+            raise PermissionError(self.denied[key])
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("RWS optional reads reached the sample deadline")
-        return self.client.open(request, timeout=min(timeout, RWS_OPTIONAL_TIMEOUT, remaining))
+        try:
+            return self.client.open(request, timeout=min(timeout, RWS_OPTIONAL_TIMEOUT, remaining))
+        except HTTPError as error:
+            try:
+                code = RWS_DENIAL.search(error.read(8192))
+            except (OSError, HTTPProtocolError):
+                code = None
+            if error.code != 403 and not code:
+                raise
+            error.close()
+            detail = f"HTTP {error.code}" + (f"，ABB {code[0].decode()}" if code else "")
+            message = f"{time.strftime('%Y-%m-%d %H:%M:%S')} 控制器拒绝 GET {path}（{detail}），本次连接已暂停该项读取。"
+            self.denied[key] = message
+            logging.getLogger(__name__).warning("%s", message)
+            raise PermissionError(message) from error
 
 
 def _parse_rws_items(raw: bytes, kind: str | None = None, title: str | None = None) -> list[dict[str, str]]:
@@ -370,6 +413,7 @@ class RwsPollingCache:
 
     def __init__(self):
         self.resources = {}
+        self.denied = {}
         self.running = False
         self.use_default_tcp = False
         self.group_path = None
@@ -397,7 +441,7 @@ def poll_abb_once(
     include_signals: bool = True,
     cache: RwsPollingCache | None = None,
 ) -> AbbObservation:
-    optional = RwsReadBudget(client, time.monotonic() + RWS_SAMPLE_BUDGET)
+    optional = RwsReadBudget(client, time.monotonic() + RWS_SAMPLE_BUDGET, cache.denied if cache else {})
     base = base_url.rstrip("/")
     unit_url = f"{base}/rw/motionsystem/mechunits/{quote(unit, safe='')}"
     joints_row = rws_state(client, unit_url + "/jointtarget", "ms-jointtarget")
@@ -413,7 +457,7 @@ def poll_abb_once(
             tcp_row = rws_state(optional, unit_url + "/robtarget?" + urlencode({"coordinate": "Base", "tool": tool}),
                                 "ms-robtargets")
         except HTTPError as error:
-            use_default_tcp = error.code in (400, 403, 404, 405, 501)
+            use_default_tcp = error.code in (400, 404, 405, 501)
         except (ValueError, ElementTree.ParseError):
             use_default_tcp = True
         except OSError:
@@ -454,8 +498,8 @@ def poll_abb_once(
     op_mode = (opmode_row.get("opmode") or "").strip().upper() if opmode_row else None
     if cache and op_mode and cache.op_mode != op_mode:
         cache.op_mode = op_mode
-        cache.resources.pop("signals", None)
-        cache.resources.pop("manual-outputs", None)
+        for key in ("signals", "manual-outputs", "pointer", "fallback-pointer", "active-program", "primary-module"):
+            cache.resources.pop(key, None)
         cache.manual_outputs.clear()
 
     signals, robot_io, group_state, fresh_outputs = (None, None, None, None)
@@ -608,6 +652,9 @@ class AbbCollectorManager:
         self.workcell = workcell
         self.path = Path(config_path)
         self.lock = Lock()
+        self._sample_ready = Condition(self.lock)
+        self._last_result = None
+        self.warning = ""
         self.config = self._load_config()
         self._stop = Event()
         self._wake = Event()
@@ -649,6 +696,8 @@ class AbbCollectorManager:
     def stop(self):
         self._stop.set()
         self._wake.set()
+        with self._sample_ready:
+            self._sample_ready.notify_all()
         thread = self._thread
         if thread and thread.is_alive():
             thread.join(timeout=2.5)
@@ -657,7 +706,16 @@ class AbbCollectorManager:
         with self.lock:
             self.connected = False
             self.error = ""
+            self.warning = ""
+            self._sample_ready.notify_all()
         self._wake.set()
+
+    def _active(self):
+        return self.config.enabled and not self._stop.is_set() and self._thread is not None and self._thread.is_alive()
+
+    def active(self):
+        with self.lock:
+            return self._active()
 
     def status(self) -> dict:
         with self.lock:
@@ -672,11 +730,12 @@ class AbbCollectorManager:
                 "task": cfg.task,
                 "tool": cfg.tool,
                 "interval": max(MIN_MOTION_INTERVAL, cfg.interval),
-                "connected": self.connected and not paused and self._thread is not None and self._thread.is_alive(),
+                "connected": self.connected and not paused and self._active(),
                 "paused": paused,
                 "lastSampleAtMs": self.last_sample_ms,
                 "latencyMs": self.latency_ms,
                 "error": "" if paused else self.error,
+                "warning": "" if paused else self.warning,
                 "sampleCount": self.sample_count,
             }
 
@@ -692,11 +751,9 @@ class AbbCollectorManager:
             build_rws_client(next_cfg.url, next_cfg.user, next_cfg.password)
             self.config = next_cfg
             self._save_config(next_cfg)
-            self._program_key = None
-            self._program_fetched_at = 0.0
-            if not next_cfg.enabled:
-                self.connected = False
-                self.error = ""
+            self.connected = False
+            self.error = self.warning = ""
+            self._sample_ready.notify_all()
         self._wake.set()
         self.start()
         return self.status()
@@ -705,27 +762,50 @@ class AbbCollectorManager:
         access = self.workcell.live_access_token()
         if access is None:
             raise HTTPException(409, "IO 调试期间暂停机器人连接测试。")
-        with self.lock:
-            cfg = self.config
+        with self._sample_ready:
+            current = cfg = self.config
             if patch is not None:
                 updates = patch.model_dump(exclude_unset=True)
                 if not updates.get("password"):
                     updates.pop("password", None)
                 cfg = cfg.model_copy(update=updates)
+            if self._active() and cfg == current:
+                # Wait for a new sample instead of starting a parallel RWS session
+                # or reporting success based on a potentially stale cached value.
+                count = self.sample_count
+                self._sample_ready.wait_for(
+                    lambda: self.sample_count != count or self.config is not current or self._stop.is_set()
+                    or access != self.workcell.live_access_token() or self.error,
+                    timeout=cfg.interval + RWS_TIMEOUT + RWS_SAMPLE_BUDGET,
+                )
+                if self.config is not current or self._stop.is_set() or access != self.workcell.live_access_token():
+                    raise HTTPException(409, "实时接入已切换，请重试。")
+                if self.sample_count == count or not self.connected:
+                    raise HTTPException(502, self.error or "等待机器人采集器返回新数据超时。")
+                return {**self._last_result, "shared": True}
         started = time.monotonic()
         client = build_rws_client(cfg.url, cfg.user, cfg.password)
-        obs = poll_abb_once(client, cfg.url, cfg.unit, cfg.task, cfg.tool, include_signals=True)
+        cache = RwsPollingCache()
+        obs = poll_abb_once(client, cfg.url, cfg.unit, cfg.task, cfg.tool, cache=cache)
         if access != self.workcell.live_access_token():
             raise HTTPException(409, "实时接入已切换，请重试。")
         program_source = None
-        if obs.task and obs.module:
-            prog_name = rws_active_program_name(client, cfg.url.rstrip("/"), obs.task)
+        if obs.task and obs.module and obs.opMode == "AUTO":
+            source_client = RwsReadBudget(client, started + RWS_SAMPLE_BUDGET, cache.denied, source=True)
+            prog_name = rws_active_program_name(source_client, cfg.url.rstrip("/"), obs.task)
             program_source = fetch_rapid_module(
-                client, cfg.url.rstrip("/"), obs.task, obs.module, obs.routine or "", program_name=prog_name,
+                source_client, cfg.url.rstrip("/"), obs.task, obs.module, obs.routine or "", program_name=prog_name,
             )
+        if access != self.workcell.live_access_token():
+            raise HTTPException(409, "实时接入已切换，请重试。")
         latency_ms = round((time.monotonic() - started) * 1000)
+        return self._test_result(obs, latency_ms, program_source, cache)
+
+    @staticmethod
+    def _test_result(obs, latency_ms, program_source, cache):
         return {
             "ok": True,
+            "warning": " ".join(cache.denied.values()),
             "latencyMs": latency_ms,
             "opMode": obs.opMode,
             "ctrlState": obs.ctrlState,
@@ -741,7 +821,8 @@ class AbbCollectorManager:
 
     def _loop(self):
         client = None
-        client_sig = None
+        client_config = None
+        client_access = None
         cache = None
         programs = {}
         failures = 0
@@ -754,14 +835,12 @@ class AbbCollectorManager:
                 client = None
                 self._wake.wait(0.5)
                 continue
-            sig = (cfg.url, cfg.user, cfg.password, cfg.unit, cfg.task, cfg.tool, access)
-            if client is None or sig != client_sig:
+            if client is None or cfg is not client_config or access != client_access:
                 try:
                     client = build_rws_client(cfg.url, cfg.user, cfg.password)
-                    client_sig = sig
+                    client_config, client_access = cfg, access
                     cache = RwsPollingCache()
                     programs.clear()
-                    self._program_key = None
                     self._program_fetched_at = 0.0
                 except ValueError as err:
                     with self.lock:
@@ -776,18 +855,24 @@ class AbbCollectorManager:
                 if cfg is not self.config or access != self.workcell.live_access_token():
                     continue
 
-                if obs.task and obs.module:
+                source = None
+                # Keep the live pointer, but do not probe module/file services
+                # during teaching or attach pre-edit code to new line numbers.
+                if obs.opMode != "AUTO":
+                    programs.clear()
+                elif obs.task and obs.module:
                     mod_key = (obs.task, obs.module)
                     fetched_at, source = programs.get(mod_key, (0.0, None))
                     refresh = (not fetched_at or (source is None and now - fetched_at >= 60.0) or
                                (not obs.running and now - fetched_at >= 300.0))
                     deadline = started + RWS_SAMPLE_BUDGET
-                    if (refresh and deadline - time.monotonic() >= RWS_OPTIONAL_TIMEOUT and
+                    if ("source" not in cache.denied and refresh
+                            and deadline - time.monotonic() >= RWS_OPTIONAL_TIMEOUT and
                             (not self._program_fetched_at or now - self._program_fetched_at >= 10.0)):
                         self._program_fetched_at = now
                         try:
                             base = cfg.url.rstrip("/")
-                            program_client = RwsReadBudget(client, deadline)
+                            program_client = RwsReadBudget(client, deadline, cache.denied, source=True)
                             prog_name = rws_active_program_name(program_client, base, obs.task)
                             source = fetch_rapid_module(program_client, base, obs.task, obs.module, obs.routine or "",
                                                        program_name=prog_name)
@@ -797,6 +882,8 @@ class AbbCollectorManager:
                         if len(programs) >= 8:
                             programs.pop(next(iter(programs)))
                         programs[mod_key] = now, source
+                    if cfg is not self.config or access != self.workcell.live_access_token():
+                        continue
                     if source:
                         if self._program_key != (mod_key, source.revision):
                             if self.workcell.set_abb_program(source, access=access) is None:
@@ -804,15 +891,23 @@ class AbbCollectorManager:
                             self._program_key = mod_key, source.revision
                         obs = obs.model_copy(update={"programRevision": source.revision})
 
+                if source is None and self._program_key is not None:
+                    self.workcell.clear_abb_program(self._program_key[1], access=access)
+                    self._program_key = None
                 if not self.workcell.observe("abb", obs, access=access):
                     continue
                 elapsed_ms = round((time.monotonic() - started) * 1000)
                 with self.lock:
+                    if cfg is not self.config or access != self.workcell.live_access_token():
+                        continue
                     self.connected = True
                     self.last_sample_ms = round(time.time() * 1000)
                     self.latency_ms = elapsed_ms
                     self.error = ""
+                    self._last_result = self._test_result(obs, elapsed_ms, source, cache)
+                    self.warning = self._last_result["warning"]
                     self.sample_count += 1
+                    self._sample_ready.notify_all()
                 failures = 0
                 motion_active = obs.running or obs.goShuchu is not None or obs.opMode in manual_robot_modes
                 recording = self.workcell.trace_recording_active()
@@ -839,6 +934,8 @@ class AbbCollectorManager:
                     self.connected = False
                     self.error = "机器人数据解析失败：" + str(err).splitlines()[0]
             failures += 1
+            with self._sample_ready:
+                self._sample_ready.notify_all()
             self._wake.wait(min(30.0, 1.5 * 2 ** min(failures - 1, 5)))
 
 
@@ -857,7 +954,7 @@ def abb_router(workcell, manager: AbbCollectorManager):
 
     @router.get("/abb/collector", dependencies=[Depends(require_local)])
     def get_collector():
-        return manager.status()
+        return {**manager.status(), "events": workcell.robot_events()}
 
     @router.put("/abb/collector", dependencies=[Depends(require_local)])
     def update_collector(body: AbbCollectorUpdate):

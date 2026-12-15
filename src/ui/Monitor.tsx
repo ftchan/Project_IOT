@@ -1160,29 +1160,30 @@ const highlightedRapidPreview = RAPID_PREVIEW.map(highlightRapid);
 
 function ProgramPanel({ frame, abbLive }: { frame: Frame | null; abbLive: AbbLiveData | null }) {
   const simulated = frame?.source === "simulation";
-  const [source, setSource] = useState<AbbProgramSource | null>(null);
+  const [loadedSource, setSource] = useState<AbbProgramSource | null>(null);
   const [followLine, setFollowLine] = useState(true);
   const activeLineRef = useRef<HTMLLIElement | null>(null);
   const revision = abbLive?.programRevision ?? frame?.abb.programRevision;
+  const source = loadedSource?.revision === revision ? loadedSource : null;
   const activeAbb = frame?.source === "live" ? frame.abb : abbLive;
   const position = frame ? rapidPosition(frame) : abbLive ? { line: abbLive.line, statement: abbLive.statement } : undefined;
   const line = position?.line;
   const highlightedSource = useMemo(() => source?.lines.map(rawLine => highlightRapid(rawLine || " ")), [source]);
 
   useEffect(() => {
-    if (simulated || (!revision && !activeAbb?.module && !activeAbb?.program)) {
-      if (!activeAbb) setSource(null);
+    if (simulated || !revision) {
+      setSource(null);
       return;
     }
     const controller = new AbortController();
     fetch(LINE_API + "/abb/program", { signal: controller.signal, cache: "no-store" })
       .then(res => (res.ok ? res.json() as Promise<{ program: AbbProgramSource | null }> : null))
       .then(data => {
-        if (!controller.signal.aborted && data) setSource(data.program);
+        if (!controller.signal.aborted) setSource(data?.program ?? null);
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [simulated, revision, activeAbb?.module, activeAbb?.program]);
+  }, [simulated, revision]);
 
   useEffect(() => {
     if (!followLine || line === undefined) return;
@@ -1288,14 +1289,14 @@ function ProgramPanel({ frame, abbLive }: { frame: Frame | null; abbLive: AbbLiv
           <ol className="program-lines" aria-label="RAPID 当前程序行">
             <li aria-current="true">
               <span className="program-line-no">▶ {line}</span>
-              <code>{position?.statement ? highlightRapid(position.statement) : "（已读取当前行号，控制器未开放整模块文本）"}</code>
+              <code>{position?.statement ? highlightRapid(position.statement) : "（已读取当前行号，未同步模块源码）"}</code>
             </li>
           </ol>
         )}
 
         {!simulated && (!source || source.lines.length === 0) && line === undefined && (
           <div className="abb-empty-state">
-            <p>连接机器人控制器后，将在此载入当前运行的 RAPID 模块源码并实时高亮当前执行行。</p>
+            <p>配置 RAPID 任务后可查看程序行号。主机仅在自动模式下同步模块源码。</p>
           </div>
         )}
       </div>

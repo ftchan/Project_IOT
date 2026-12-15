@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 import time
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
@@ -22,7 +23,7 @@ from server.operation import Workcell
 
 
 @contextmanager
-def mock_abb_rws(group=None, *, gripper=None, dispense=None, mode="AUTO", joint=None, faults=None):
+def mock_abb_rws(group=None, *, gripper=None, dispense=None, mode="AUTO", joint=None, faults=None, requests=None):
     rapid_source = "\n".join([
         "MODULE MainModule",
         "  PROC main()",
@@ -40,9 +41,11 @@ def mock_abb_rws(group=None, *, gripper=None, dispense=None, mode="AUTO", joint=
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            if requests is not None:
+                requests.append(self.path)
             parts = urlsplit(self.path)
             path = parts.path
-            status, delay = (faults or {}).get(path, (200, 0))
+            status, delay, *detail = (faults or {}).get(path, (200, 0))
             if delay:
                 time.sleep(delay)
             if status is None:
@@ -50,7 +53,7 @@ def mock_abb_rws(group=None, *, gripper=None, dispense=None, mode="AUTO", joint=
                 self.close_connection = True
                 return
             if status != 200:
-                self.send_error(status)
+                self.send_error(status, *detail)
                 return
             if path.endswith("/jointtarget"):
                 body = xml_state("ms-jointtarget", rax_1=joint[0] if joint else 15.5, rax_2=-20.0,
@@ -60,7 +63,7 @@ def mock_abb_rws(group=None, *, gripper=None, dispense=None, mode="AUTO", joint=
             elif path.endswith("/execution"):
                 body = xml_state("rap-execution", ctrlexecstate="running")
             elif path.endswith("/opmode"):
-                body = xml_state("pnl-opmode", opmode=mode)
+                body = xml_state("pnl-opmode", opmode=mode[0] if isinstance(mode, list) else mode)
             elif path.endswith("/ctrlstate"):
                 body = xml_state("pnl-ctrlstate", ctrlstate="motoron")
             elif path.endswith("/speedratio"):
@@ -118,6 +121,99 @@ def mock_abb_rws(group=None, *, gripper=None, dispense=None, mode="AUTO", joint=
 
 
 class AbbLiveIntegrationTests(unittest.TestCase):
+    def test_request_trace_records_only_read_paths_and_skips_program_details_for_empty_task(self):
+        with mock_abb_rws() as url, patch.dict("os.environ", {"IOT_ABB_TRACE_READS": "1"}):
+            with self.assertLogs("server.abb_collector", level="WARNING") as log:
+                client = build_rws_client(url, "private-user", "private-password")
+                poll_abb_once(client, url, task="", tool="private-tool")
+            self.assertTrue(all(" RWS GET /rw/" in entry for entry in log.output))
+            self.assertFalse(any("private-" in entry or "/rw/rapid/tasks/" in entry for entry in log.output))
+
+    def test_refused_optional_reads_stop_including_fallbacks_and_do_not_hide_joint_data(self):
+        requests = []
+        tcp = "/rw/motionsystem/mechunits/ROB_1/robtarget"
+        pointer = "/rw/rapid/tasks/T_ROB1/execution"
+        faults = {tcp: (403, 0), pointer: (409, 0, "SYS_CTRL_E_MASTER_REJECT -1073445859")}
+        with TemporaryDirectory() as tmp, mock_abb_rws(mode="MANR", requests=requests, faults=faults) as url:
+            client = build_rws_client(url)
+            cache = RwsPollingCache()
+            with self.assertLogs("server.abb_collector", level="WARNING") as log:
+                for _ in range(3):
+                    cache.resources.clear()
+                    obs = poll_abb_once(client, url, cache=cache)
+                    self.assertFalse(obs.tcpValid)
+                    self.assertIsNone(obs.line)
+                    self.assertEqual(obs.joints[0], 15.5)
+                    self.assertEqual(obs.io["DO10_3"], 0)
+            self.assertEqual(len(log.output), 2)
+            self.assertIn("HTTP 403", log.output[0])
+            self.assertIn("-1073445859", log.output[1])
+            self.assertEqual(sum(path.startswith(tcp) for path in requests), 1)
+            self.assertEqual([p for p in requests if p.startswith("/rw/rapid/tasks/")], [pointer])
+            cell = Workcell(Path(tmp) / "workcell.json")
+            cell.observe("abb", obs)
+            self.assertIsNone(cell.snapshot()["abbTcp"])
+            faults.clear()
+            self.assertTrue(poll_abb_once(client, url, cache=RwsPollingCache()).tcpValid)
+
+    def test_manual_mode_and_connection_test_share_the_collector_without_reading_source(self):
+        requests = []
+        with TemporaryDirectory() as tmp, mock_abb_rws(mode="MANR", requests=requests) as url:
+            cell = Workcell(Path(tmp) / "workcell.json")
+            manager = AbbCollectorManager(cell, Path(tmp) / "abb.json")
+            cfg = AbbCollectorUpdate(url=url, user="", password="")
+            try:
+                manager.update(cfg)
+                self.assertTrue(manager.active())
+                self.assertEqual(manager.test(cfg)["line"], 4)
+                with patch("server.abb_collector.build_rws_client", side_effect=AssertionError("extra session")):
+                    result = manager.test(cfg)
+                    self.assertTrue(result["shared"])
+                    self.assertEqual(result["programLines"], 0)
+                    self.assertEqual(cell.snapshot()["abbLive"]["line"], 4)
+                self.assertFalse(any("/modules" in path or "/fileservice" in path or "/program" in path
+                                     for path in requests))
+                manager.update(AbbCollectorUpdate(enabled=False))
+                self.assertFalse(manager.active())
+                self.assertEqual(manager.test()["programLines"], 0)
+            finally:
+                manager.stop()
+
+    def test_teaching_drops_cached_program_but_keeps_the_live_line(self):
+        mode = ["AUTO"]
+        with TemporaryDirectory() as tmp, mock_abb_rws(mode=mode) as url:
+            cell = Workcell(Path(tmp) / "workcell.json")
+            manager = AbbCollectorManager(cell, Path(tmp) / "abb.json")
+            cache = RwsPollingCache()
+            with patch("server.abb_collector.RwsPollingCache", return_value=cache):
+                try:
+                    manager.update(AbbCollectorUpdate(url=url, user="", password=""))
+                    self.assertEqual(manager.test()["programLines"], 7)
+                    self.assertIn("statement", cell.snapshot()["abbLive"])
+                    mode[0] = "MANR"
+                    cache.resources.pop("opmode")
+                    self.assertEqual(manager.test()["programLines"], 0)
+                    live = cell.snapshot()["abbLive"]
+                    self.assertEqual(live["line"], 4)
+                    self.assertNotIn("statement", live)
+                    self.assertIsNone(cell.get_abb_program())
+                finally:
+                    manager.stop()
+
+    def test_module_denial_stops_file_probes_without_disabling_the_pointer(self):
+        requests = []
+        path = "/rw/rapid/modules/MainModule"
+        with TemporaryDirectory() as tmp, mock_abb_rws(requests=requests, faults={path: (400, 0, "20051")}) as url:
+            cell = Workcell(Path(tmp) / "workcell.json")
+            manager = AbbCollectorManager(cell, Path(tmp) / "abb.json")
+            with self.assertLogs("server.abb_collector", level="WARNING"):
+                result = manager.test(AbbCollectorUpdate(url=url, user="", password=""))
+            self.assertEqual(result["line"], 4)
+            self.assertEqual(result["programLines"], 0)
+            self.assertIn("20051", result["warning"])
+            self.assertIn(path, result["warning"])
+            self.assertEqual(requests[-1].split("?")[0], path)
+
     def test_collector_reconnects_after_a_blank_http_status_line(self):
         joint = [15.5]
         faults = {}

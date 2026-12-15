@@ -492,6 +492,8 @@ class PlcCollectorTests(unittest.TestCase):
             self.assertTrue(cell.status()["liveRunning"])
             service()
             self.assertEqual(writes, [cleared])
+            self.assertEqual(cell.robot_events()[0]["source"], "主机")
+            self.assertIn("go_shuchu=5", cell.robot_events()[1]["text"])
             report(1)
             cycle, visit = pcb()
             manager.offer_vision_result(cycle, visit, "NG", "ng")

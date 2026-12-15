@@ -69,6 +69,11 @@ plc_register_pattern = re.compile(r"[MV][BWD]\d{1,5}")
 robot_signal_pattern = re.compile(r"D[IO]\d{1,3}_\d{1,2}")
 robot_io_points = json.loads((Path(__file__).resolve().parents[1] / "shared/robot-io-map.json").read_text(encoding="utf-8"))
 robot_io_aliases = {point["alias"]: point["address"] for point in robot_io_points if "alias" in point}
+robot_plc_trace = {
+    "Q8.0": "指针回 Main", "Q8.1": "电机上电", "Q8.2": "启动", "Q8.3": "停止", "Q12.7": "电机下电",
+    "I3.3": "自动反馈", "I3.6": "放板反馈", "Q2.0": "视觉完成", "Q2.1": "视觉结果",
+    vision_signals["done"]: "质检完成", vision_signals["ok"]: "OK", vision_signals["ng"]: "NG",
+}
 sample_timeout = 2.5
 Signal = StrictBool | Annotated[StrictInt, Field(ge=0, le=1)]
 ConveyorDirection = Literal["forward", "reverse"]
@@ -523,6 +528,7 @@ class Workcell:
         self._vision_reset_marker = None
         self._quality_events = {}
         self._operation_announcements = deque(maxlen=64)
+        self._robot_events = deque(maxlen=80)
         self._simulated_inspections = deque(maxlen=32)
         self._simulation_photos = {}
         self.sequence = 0
@@ -643,6 +649,7 @@ class Workcell:
             self._vision_reset_marker = None
             self._quality_events.clear()
             self._operation_announcements.clear()
+            self._robot_events.clear()
             self._simulated_inspections.clear()
             self._simulation_photos.clear()
 
@@ -674,6 +681,7 @@ class Workcell:
             self._auto_blocked_state = None
             self._vision_reset_marker = None
             self._operation_announcements.clear()
+            self._robot_events.clear()
             self.manual_overrides.clear()
             self._live_end = None
             self.plc = self.abb = None
@@ -1380,6 +1388,37 @@ class Workcell:
             self._camera_visit = self.inspection_token
             self._camera_manual_review = self._robot_mode(now) == "manual"
 
+    def robot_events(self):
+        with self.lock:
+            return list(reversed(self._robot_events))
+
+    def record_vision_reset(self):
+        with self.lock:
+            if not self.io_debug_enabled:
+                self._robot_events.append({"at": round(time.time() * 1000), "source": "主机",
+                                           "text": "WebPLC 已确认清零 M10.4、M10.5、M10.6"})
+
+    def _trace_robot_changes(self, device, sample, previous, stamp):
+        # Record what each device actually reported. Never infer a pulse across a gap.
+        changes = []
+        if device == "plc":
+            for address, label in robot_plc_trace.items():
+                value = sample.io.get(address)
+                if value is not None and (previous is None or previous.io.get(address) != value):
+                    changes.append(f"{address} {label}={int(value)}")
+        else:
+            for field in ("opMode", "execState", "ctrlState", "goShuchu"):
+                value = getattr(sample, field)
+                if value is None or (previous is not None and getattr(previous, field) == value):
+                    continue
+                if field == "goShuchu":
+                    changes.append(f"{ROBOT_STATE_SIGNAL}={value} {ROBOT_STATES[value]['label']}")
+                else:
+                    changes.append(f"{field}={value}")
+        if changes:
+            prefix = "采样基准 · " if previous is None else ""
+            self._robot_events.append({"at": stamp, "source": device.upper(), "text": prefix + " · ".join(changes)})
+
     def observe(self, device, observation, *, access=None):
         accepted, _ = self.observe_with_production_run(device, observation, access=access)
         return accepted
@@ -1393,6 +1432,7 @@ class Workcell:
             self._expire_live(now)
             was_active = self._live_active(now)
             former = self.plc if device == "plc" else self.abb
+            self._trace_robot_changes(device, observation, former[0] if device_state(former, now) == "online" else None, stamp)
             if device_state(former, now) == "stale":
                 episode = self.interruptions.get(device)
                 if episode is None or episode["recoveredAtMs"] is not None:
@@ -1504,6 +1544,12 @@ class Workcell:
                 return None
             self.abb_program = program.model_dump()
             return dict(self.abb_program)
+
+    def clear_abb_program(self, revision, *, access):
+        with self.lock:
+            if (access == self._live_access_token and self.abb_program
+                    and self.abb_program["revision"] == revision):
+                self.abb_program = None
 
     def get_abb_program(self):
         with self.lock:
@@ -1714,7 +1760,8 @@ class Workcell:
                 "plcIO": self.plc[0].io if status["plc"] == "online" else None,
                 "plcRegisters": self.plc[0].registers if status["plc"] == "online" else None,
                 "abbTcp": {"tcpM": self.abb[0].tcpM, "observedAtMs": self.last_packet_ms["abb"]}
-                if status["abb"] == "online" and not status["ioDebugEnabled"] and "abb" in self.last_packet_ms else None,
+                if (status["abb"] == "online" and self.abb[0].tcpValid is not False
+                    and not status["ioDebugEnabled"] and "abb" in self.last_packet_ms) else None,
                 "robotIO": (self.abb[0].io if status["abb"] == "online" and self.abb[0].io is not None else None),
                 "abbLive": abb_live,
             }

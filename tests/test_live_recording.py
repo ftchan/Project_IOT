@@ -34,6 +34,29 @@ class LiveRecordingTests(unittest.TestCase):
     def plc(self, **io):
         self.cell.observe("plc", PlcObservation(io=io, running=False))
 
+    def test_routing_diagnostics_keep_sampled_changes_separate_from_the_baseline(self):
+        bits = {"Q8.0": 0, "Q8.2": 0, "I3.6": 0, "M10.4": 1, "I0.0": 1}
+        self.plc(**bits)
+        self.robot(.1, state=6)
+        self.robot(.2, state=6)
+        self.plc(**bits)
+        self.plc(**{**bits, "Q8.0": 1, "M10.4": 0})
+        self.robot(.3, state=1)
+        events = self.cell.robot_events()
+        self.assertEqual(len(events), 4)
+        self.assertIn("go_shuchu=1", events[0]["text"])
+        self.assertIn("Q8.0 指针回 Main=1", events[1]["text"])
+        self.assertIn("M10.4 质检完成=0", events[1]["text"])
+        self.assertNotIn("Q8.2", events[1]["text"])
+        self.assertIn("go_shuchu=6", events[2]["text"])
+        self.assertIn("采样基准", events[3]["text"])
+        self.assertNotIn("events", self.cell.snapshot())
+        for i in range(90):
+            self.plc(**{**bits, "Q8.2": i % 2})
+        self.assertEqual(len(self.cell.robot_events()), 80)
+        self.cell.set_io_debug(True)
+        self.assertEqual(self.cell.robot_events(), [])
+
     def test_a_new_robot_cycle_records_without_a_monitor_command(self):
         self.plc(**{"M0.0": 1, "I0.2": 0})
         self.robot(.1)

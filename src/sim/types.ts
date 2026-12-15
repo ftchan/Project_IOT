@@ -90,6 +90,8 @@ export interface AbbCollectorStatus {
   lastSampleAtMs: number | null;
   latencyMs: number | null;
   error: string;
+  warning?: string;
+  events?: { at: number; source: "PLC" | "ABB" | "主机"; text: string }[];
   sampleCount: number;
 }
 

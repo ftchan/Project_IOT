@@ -626,6 +626,7 @@ class PlcCollectorManager:
                     return
                 if reset_write:
                     sampler.client.write_vision_bits({done: 0, ok: 0, ng: 0})
+                    self.workcell.record_vision_reset()
                     self._vision_reset = reset
                     self._vision_prepared = None
                 if not preparing:

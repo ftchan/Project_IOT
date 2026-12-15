@@ -317,6 +317,20 @@
 .operation-webplc summary { cursor: pointer; font-size: var(--ef-size-secondary); font-weight: 650; }
 .operation-webplc summary span, .operation-webplc small { color: var(--ef-ink-2); font-size: var(--ef-size-caption); }
 .operation-webplc summary span { margin-inline-start: 6px; }
+.operation-robot-log {
+  max-height: 18rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  font-size: var(--ef-size-caption);
+  line-height: 1.8;
+  color: var(--ef-ink);
+  background: var(--ef-paper);
+  border-radius: 7px;
+  tab-size: 6;
+}
 .operation-webplc-fingerprint { grid-column: 1 / -1; }
 .operation-abb-form > div:not(.operation-abb-actions) {
   display: grid;

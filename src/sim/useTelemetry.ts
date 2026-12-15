@@ -176,9 +176,14 @@ export function useTelemetry(): TelemetryFeed {
     let attempts = 0;
     let lastReception = 0;
     const controller = new AbortController();
+    let initialSnapshotAt = 0;
 
     function receive(message: Snapshot, fromSocket = false) {
       if (closed || message.type !== "snapshot" || message.source !== "live" || message.frame === undefined) return;
+      // A shared WebSocket frame can predate this tab's initial HTTP snapshot.
+      const olderThanInitial = fromSocket && message.sentAt < initialSnapshotAt;
+      initialSnapshotAt = fromSocket ? 0 : message.sentAt;
+      if (olderThanInitial) return;
       lastReception = performance.now();
       feed.receive(message, fromSocket);
     }

@@ -191,8 +191,10 @@ def poll(args, client, workstation, base, transform, queue):
             gate = json.loads(get(workstation, base + "access"))
             if not isinstance(gate, dict) or not isinstance(gate.get("enabled"), bool):
                 raise ValueError("工作站未返回有效的实时接入状态")
-            if not gate["enabled"]:
-                status = "IO 调试已开启，暂停现场采集"
+            internal_abb = args.device == "abb" and gate.get("abbCollectorActive") is True
+            if not gate["enabled"] or internal_abb:
+                status = "IO 调试已开启，暂停现场采集" if not gate["enabled"] else "主机已启用机器人采集，暂停独立 ABB 采集"
+                previous_access = None
                 if previous_status != status:
                     print(status, file=sys.stderr, flush=True)
                     previous_status = status
