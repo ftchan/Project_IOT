@@ -21,7 +21,7 @@ test("the reporter starts at the current stage, tracks each workcell transition 
   const report = createLineReporter();
   const old = { id: "old", text: "上次涂胶", observedAtMs: 99000 };
   const read = (...args) => report("online", snapshot(...args)).map(item => item.text);
-  assert.deepEqual(read({}, [old]), ["PLC已连接。机器人已连接。", "普通传送带进料。"]);
+  assert.deepEqual(read({}, [old]), ["普通传送带进料。"]);
   assert.deepEqual(read({}, [old]), []);
   const picking = { liveStage: "dispense", robotWorkState: 2 };
   const pick = { id: "pick", text: "正在取料。", kind: "stage", observedAtMs: 100000 };
@@ -78,7 +78,7 @@ test("the main narrator switches detail level without replaying an earlier stage
   const event = { id: "shot", text: "上一块板合格。", completedAtMs: 99999 };
   const current = snapshot({}, [stage], [event]);
   assert.deepEqual(report("online", current, false).map(item => item.text), ["普通传送带进料。"]);
-  assert.deepEqual(report("online", current, true).map(item => item.text), ["PLC已连接。机器人已连接。", "普通传送带进料。"]);
+  assert.deepEqual(report("online", current, true).map(item => item.text), ["普通传送带进料。"]);
   assert.deepEqual(report("online", current, true), []);
   assert.deepEqual(report("online", current, false), []);
   assert.deepEqual(report("offline", null, false), []);
@@ -99,7 +99,22 @@ test("a paired display receives current status, not old events, while the main k
   const report = createLineReporter();
   const snap = snapshot({}, [{ id: "old", text: "旧工序", observedAtMs: 99000 }]);
   report("online", snap, true);
-  assert.deepEqual(report("online", snap, true, true).map(item => item.text), ["PLC已连接。机器人已连接。", "普通传送带进料。"]);
+  assert.deepEqual(report("online", snap, true, true).map(item => item.text), ["普通传送带进料。"]);
   assert.deepEqual(report("online", snap, true), []);
   assert.deepEqual(report("online", snapshot({ liveStopped: true }), true).map(item => item.text), ["产线已停止。"]);
+});
+
+test("opening and reopening an idle display is silent while later changes still speak", () => {
+  const report = createLineReporter();
+  const idle = snapshot({ liveRunning: false, robotWorkState: 7 });
+  const disconnected = snapshot({ liveRunning: false, plc: "offline", abb: "offline" });
+  assert.deepEqual(report("online", disconnected, false), []);
+  assert.deepEqual(report("online", disconnected, true, true), []);
+  assert.deepEqual(report("online", disconnected), []);
+  assert.deepEqual(report("online", idle), [{ text: "PLC已连接。机器人已连接。" }]);
+  assert.deepEqual(report("online", idle, true, true), []);
+  assert.deepEqual(report("online", idle), []);
+  assert.deepEqual(report("online", disconnected), [{ text: "PLC未连接。机器人未连接。" }]);
+  assert.deepEqual(report("online", snapshot(), true, true).map(item => item.text), ["普通传送带进料。"]);
+  assert.deepEqual(report("online", idle).map(item => item.text), ["等待产线作业。"]);
 });

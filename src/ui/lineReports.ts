@@ -5,6 +5,8 @@ import type { Connection } from "../sim/useTelemetry";
 export type LineReport = { text: string; id?: string; stage?: boolean };
 type ReportSnapshot = Pick<Snapshot, "workcell" | "sentAt" | "operationAnnouncements" | "qualityAnnouncements">;
 
+const idleSpeech = "等待产线作业。";
+
 function stageSpeech(cell: WorkcellStatus) {
   const run = cell.blueprintRun;
   if (cell.ioDebugEnabled) {
@@ -33,7 +35,7 @@ function stageSpeech(cell: WorkcellStatus) {
     ok: "合格电路板已放到成品托盘。", ng: "不合格电路板已放到废料托盘。",
     completed: "作业完成。", stopped: "作业已停止。",
   }[cell.liveEnd.status];
-  return robot || (cell.liveRunning ? "产线运行中。" : "等待产线作业。");
+  return robot || (cell.liveRunning ? "产线运行中。" : idleSpeech);
 }
 
 function devices(cell: WorkcellStatus, previous?: WorkcellStatus) {
@@ -78,7 +80,9 @@ export function createLineReporter() {
     }
     const startingLive = !previous && cell.liveRunning && !cell.ioDebugEnabled;
     const startAtCurrent = !previous && (detailed || startingLive);
-    const deviceChange = detailed && devices(cell, joined ? undefined : previous);
+    // Seed the display silently so only subsequent device changes are spoken.
+    const opening = joined || !previous;
+    const deviceChange = detailed && !opening && devices(cell, previous);
     if (deviceChange) reports.push({ text: deviceChange });
     for (const event of snapshot.operationAnnouncements ?? []) {
       if (seen.has(event.id) || event.observedAtMs <= cutoff) continue;
@@ -88,7 +92,8 @@ export function createLineReporter() {
     }
     if (detailed) {
       const stage = stageSpeech(cell);
-      if ((!previous || joined || stage !== lastStage) && !reports.some(item => item.stage)) {
+      const announceStage = opening ? stage !== idleSpeech : stage !== lastStage;
+      if (announceStage && !reports.some(item => item.stage)) {
         reports.push({ text: stage, stage: true });
       }
       lastStage = stage;
