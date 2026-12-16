@@ -134,7 +134,7 @@
     "maxWidthPx": 26,
     "maxWidthSpreadPx": 14,
     "minComponentPixels": 27,
-    "minCoveragePct": 92,
+    "minCoveragePct": 85,
     "minRedDifference": 32,
     "minSaturation": 85,
     "minWidthPx": 6,
@@ -275,7 +275,7 @@
         1
       ]
     ],
-    "revision": 2,
+    "revision": 3,
     "targets": [
       {
         "colorAnchorPx": [
@@ -877,7 +877,7 @@
             "label": "胶路覆盖率",
             "value": 80.9,
             "unit": "%",
-            "minimum": 92,
+            "minimum": 85,
             "maximum": null,
             "state": "fail"
           },
@@ -991,7 +991,7 @@
                 "label": "胶路覆盖率",
                 "value": 80.9,
                 "unit": "%",
-                "minimum": 92,
+                "minimum": 85,
                 "maximum": null,
                 "state": "fail"
               },
@@ -1095,7 +1095,7 @@
                 "label": "胶路覆盖率",
                 "value": 99.2,
                 "unit": "%",
-                "minimum": 92,
+                "minimum": 85,
                 "maximum": null,
                 "state": "pass"
               },
@@ -1548,7 +1548,7 @@
             "label": "胶路覆盖率",
             "value": 61.7,
             "unit": "%",
-            "minimum": 92,
+            "minimum": 85,
             "maximum": null,
             "state": "fail"
           },
@@ -1659,7 +1659,7 @@
                 "label": "胶路覆盖率",
                 "value": 100.0,
                 "unit": "%",
-                "minimum": 92,
+                "minimum": 85,
                 "maximum": null,
                 "state": "pass"
               },
@@ -1763,7 +1763,7 @@
                 "label": "胶路覆盖率",
                 "value": 61.7,
                 "unit": "%",
-                "minimum": 92,
+                "minimum": 85,
                 "maximum": null,
                 "state": "fail"
               },
@@ -2213,7 +2213,7 @@
             "label": "胶路覆盖率",
             "value": 100.0,
             "unit": "%",
-            "minimum": 92,
+            "minimum": 85,
             "maximum": null,
             "state": "pass"
           },
@@ -2324,7 +2324,7 @@
                 "label": "胶路覆盖率",
                 "value": 100.0,
                 "unit": "%",
-                "minimum": 92,
+                "minimum": 85,
                 "maximum": null,
                 "state": "pass"
               },
@@ -2425,7 +2425,7 @@
                 "label": "胶路覆盖率",
                 "value": 100.0,
                 "unit": "%",
-                "minimum": 92,
+                "minimum": 85,
                 "maximum": null,
                 "state": "pass"
               },
@@ -2875,7 +2875,7 @@
             "label": "胶路覆盖率",
             "value": 100.0,
             "unit": "%",
-            "minimum": 92,
+            "minimum": 85,
             "maximum": null,
             "state": "pass"
           },
@@ -2986,7 +2986,7 @@
                 "label": "胶路覆盖率",
                 "value": 100.0,
                 "unit": "%",
-                "minimum": 92,
+                "minimum": 85,
                 "maximum": null,
                 "state": "pass"
               },
@@ -3087,7 +3087,7 @@
                 "label": "胶路覆盖率",
                 "value": 100.0,
                 "unit": "%",
-                "minimum": 92,
+                "minimum": 85,
                 "maximum": null,
                 "state": "pass"
               },
@@ -3540,7 +3540,7 @@
             "label": "胶路覆盖率",
             "value": 99.2,
             "unit": "%",
-            "minimum": 92,
+            "minimum": 85,
             "maximum": null,
             "state": "pass"
           },
@@ -3651,7 +3651,7 @@
                 "label": "胶路覆盖率",
                 "value": 100.0,
                 "unit": "%",
-                "minimum": 92,
+                "minimum": 85,
                 "maximum": null,
                 "state": "pass"
               },
@@ -3755,7 +3755,7 @@
                 "label": "胶路覆盖率",
                 "value": 99.2,
                 "unit": "%",
-                "minimum": 92,
+                "minimum": 85,
                 "maximum": null,
                 "state": "pass"
               },
@@ -4208,7 +4208,7 @@
             "label": "胶路覆盖率",
             "value": 97.7,
             "unit": "%",
-            "minimum": 92,
+            "minimum": 85,
             "maximum": null,
             "state": "pass"
           },
@@ -4319,7 +4319,7 @@
                 "label": "胶路覆盖率",
                 "value": 100.0,
                 "unit": "%",
-                "minimum": 92,
+                "minimum": 85,
                 "maximum": null,
                 "state": "pass"
               },
@@ -4423,7 +4423,7 @@
                 "label": "胶路覆盖率",
                 "value": 97.7,
                 "unit": "%",
-                "minimum": 92,
+                "minimum": 85,
                 "maximum": null,
                 "state": "pass"
               },
@@ -4873,7 +4873,7 @@
             "label": "胶路覆盖率",
             "value": 100.0,
             "unit": "%",
-            "minimum": 92,
+            "minimum": 85,
             "maximum": null,
             "state": "pass"
           },
@@ -4984,7 +4984,7 @@
                 "label": "胶路覆盖率",
                 "value": 100.0,
                 "unit": "%",
-                "minimum": 92,
+                "minimum": 85,
                 "maximum": null,
                 "state": "pass"
               },
@@ -5085,7 +5085,7 @@
                 "label": "胶路覆盖率",
                 "value": 100.0,
                 "unit": "%",
-                "minimum": 92,
+                "minimum": 85,
                 "maximum": null,
                 "state": "pass"
               },
@@ -5535,7 +5535,7 @@
             "label": "胶路覆盖率",
             "value": 100.0,
             "unit": "%",
-            "minimum": 92,
+            "minimum": 85,
             "maximum": null,
             "state": "pass"
           },
@@ -5646,7 +5646,7 @@
                 "label": "胶路覆盖率",
                 "value": 100.0,
                 "unit": "%",
-                "minimum": 92,
+                "minimum": 85,
                 "maximum": null,
                 "state": "pass"
               },
@@ -5747,7 +5747,7 @@
                 "label": "胶路覆盖率",
                 "value": 100.0,
                 "unit": "%",
-                "minimum": 92,
+                "minimum": 85,
                 "maximum": null,
                 "state": "pass"
               },

@@ -65,6 +65,9 @@ class CapacitorVisionTests(unittest.TestCase):
                         self.assertEqual(photo.image, (SHARED_PRESET_GALLERY / filename).read_bytes())
                         self.assertEqual(photo.result["status"], verdict)
                         self.assertEqual(len(photo.result["regions"]), 2)
+                        for scope in [photo.result, *photo.result["regions"]]:
+                            coverage = next(c for c in scope["checks"] if c["key"] == "coverage")
+                            self.assertEqual(coverage["minimum"], self.config["minCoveragePct"])
                         self.assertEqual(photo.overlay, (SHARED_PRESET_GALLERY / "overlays" /
                                                        Path(filename).with_suffix(".jpg")).read_bytes())
 
@@ -73,6 +76,40 @@ class CapacitorVisionTests(unittest.TestCase):
                                    "client": ("127.0.0.1", 41000)})
                 self.assertEqual(preset_photo_evidence(request, "reference", "image", "builtin").body,
                                  COATED_CAPACITOR_REFERENCE.read_bytes())
+
+    def test_recipe_refresh_updates_only_preset_analysis_once(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "vision.sqlite3"
+            initialize(path)
+            old = {**self.config, "minCoveragePct": 100}
+            image = next(SHARED_PRESET_GALLERY.glob("OK-02-*.png")).read_bytes()
+            original = evaluate(image, 2, old)
+            self.assertEqual(original.result["status"], "ng")
+            with open_db(path) as db:
+                write_preset_photo(db, "ng", old, original, "local.png")
+                db.execute("UPDATE inspection_preset_photos SET position=7, overlay=x'00'")
+                before = db.execute("SELECT revision, verdict, position, filename, image FROM inspection_preset_photos").fetchone()
+                db.execute("INSERT INTO inspection_preset_photo_cursor VALUES ('automatic','ng',?)", (before[0],))
+                db.execute("INSERT INTO sessions VALUES ('history','pcb','files','now',?,0)", (json.dumps(old),))
+                db.execute("INSERT INTO captures VALUES ('history',2,'now',?,?,?)",
+                           (json.dumps(original.result), image, original.overlay))
+
+            initialize.cache_clear()
+            initialize(path)
+            with open_db(path) as db:
+                self.assertEqual(db.execute("SELECT revision, verdict, position, filename, image FROM inspection_preset_photos").fetchone(), before)
+                self.assertEqual(db.execute("SELECT last_revision FROM inspection_preset_photo_cursor").fetchone()[0], before[0])
+                photo = preset_photo(db, "ng", before[0])
+                self.assertEqual(photo.matched_recipe, self.config)
+                self.assertEqual(photo.result["status"], "ok")
+                self.assertNotEqual(photo.overlay, bytes(1))
+                self.assertEqual(json.loads(db.execute("SELECT recipe FROM sessions").fetchone()[0]), old)
+                self.assertEqual(tuple(db.execute("SELECT result,image,overlay FROM captures").fetchone()),
+                                 (json.dumps(original.result), image, original.overlay))
+            initialize.cache_clear()
+            with patch("server.vision_api.evaluate") as analyze:
+                initialize(path)
+                analyze.assert_not_called()
 
     def test_shared_setting_updates_existing_database_once(self):
         with TemporaryDirectory() as directory:
@@ -252,6 +289,13 @@ class CapacitorVisionTests(unittest.TestCase):
             reference_id = settings["reference"]["imageUrl"].split("?v=")[1]
             self.assertEqual(read_presets(request()), settings)
             self.assertEqual(preset_photo_evidence(request(), "reference", "image", reference_id).body, reference)
+
+            with patch("server.vision_api.capacitor_recipe", return_value={**self.config, "minCoveragePct": 88}):
+                initialize.cache_clear()
+                updated = read_presets(request())["reference"]
+                self.assertEqual(updated["imageUrl"], settings["reference"]["imageUrl"])
+                self.assertEqual(next(c["minimum"] for c in updated["checks"] if c["key"] == "coverage"), 88)
+            initialize.cache_clear()
 
             blank = encode(np.zeros_like(self.image))
             with self.assertRaises(HTTPException) as rejected:

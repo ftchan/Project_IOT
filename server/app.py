@@ -27,7 +27,7 @@ from .speech_api import router as speech_router
 from .speech_replies import router as reply_router
 from .speech_synthesis import router as synthesis_router
 from .telemetry import SnapshotStream
-from .vision_api import announce_simulated_capture, router as vision_router
+from .vision_api import announce_simulated_capture, initialize_vision_database, router as vision_router
 from .annotation_api import close_previews, router as annotation_router
 from .defect_api import router as defect_router
 from .production_review import review_router
@@ -66,6 +66,7 @@ async def process_simulated_inspections(stop):
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    await asyncio.to_thread(initialize_vision_database)
     stop = asyncio.Event()
     simulated = asyncio.create_task(process_simulated_inspections(stop))
     if os.environ.get("IOT_DISABLE_ABB_COLLECTOR") != "1":

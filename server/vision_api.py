@@ -19,6 +19,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, R
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
+import cv2
 import numpy as np
 
 from .operation_archive import utc_stamp
@@ -164,6 +165,7 @@ def initialize(path: Path, *, seed_presets=False):
             install_shared_presets(connection)
             import_shared_preset_gallery(connection)
             synchronize_shared_preset_setting(connection)
+        refresh_preset_recipes(connection)
 
 
 def migrate_preset_photos(connection):
@@ -220,12 +222,17 @@ def open_db(path: Path):
         connection.close()
 
 
-@contextmanager
-def database():
+def initialize_vision_database():
     override = os.environ.get("IOT_VISION_DB")
     path = Path(override) if override is not None else DEFAULT_DB
     with _schema_lock:
         initialize(path, seed_presets=override is None)
+    return path
+
+
+@contextmanager
+def database():
+    path = initialize_vision_database()
     with open_db(path) as connection:
         # A workstation may open the live camera without ever opening the annotation studio.
         annotation_sharing.refresh_if_changed(connection, path)
@@ -543,6 +550,7 @@ def save_capacitor_reference(data):
     evaluation = analyze(data, config, capacitor_reference=custom)
     if evaluation.result["glue"] is None:
         raise HTTPException(422, "基准图的胶路区域未能稳定对齐，请换一张清晰的同款 PCB 照片。")
+    evaluation.result["recipeDigest"] = recipe_digest(config)
     with database() as connection:
         connection.execute("BEGIN IMMEDIATE")
         connection.execute("UPDATE capacitor_references SET active = 0 WHERE active = 1")
@@ -706,6 +714,59 @@ def import_shared_preset_gallery(connection):
             evaluation = Evaluation(photo["result"], image, overlay_path.read_bytes())
             write_preset_photo(connection, verdict, gallery["recipe"], evaluation, filename)
         connection.execute("INSERT INTO inspection_preset_shared_photos VALUES (?)", (filename,))
+
+
+def refresh_preset_recipes(connection):
+    """Refresh mutable presets in place, leaving capture evidence and playback cursors intact."""
+    capacitors, u6 = capacitor_recipe(), recipe()
+    logger = logging.getLogger(__name__)
+    rows = connection.execute("SELECT revision, recipe FROM inspection_preset_photos").fetchall()
+    for row in rows:
+        try:
+            saved = json.loads(row["recipe"])
+            if not isinstance(saved, dict):
+                raise ValueError("预设配方格式错误")
+            if "targets" in saved:
+                config = capacitors
+            elif "referenceCorners" in saved:
+                config = u6
+            else:
+                continue  # No board geometry in legacy records.
+            # Keep the alignment template originally selected for this photo.
+            reference_id = saved.pop("referenceId", None)
+            if saved == config:
+                continue
+            reference = read_capacitor_reference(connection, reference_id) if reference_id else None
+            image = connection.execute("SELECT image FROM inspection_preset_photos WHERE revision = ?",
+                                       (row["revision"],)).fetchone()["image"]
+            evaluation = evaluate(image, 2, config, allow_alternate=False, capacitor_reference=reference)
+            if evaluation.matched_recipe is None or evaluation.result["glue"] is None:
+                raise ValueError("无法按原板型定位胶路")
+        except (ValueError, HTTPException, cv2.error):
+            logger.warning("预设照片 %s 重算失败，保留原结果", row["revision"], exc_info=True)
+            continue
+        connection.execute("""
+            UPDATE inspection_preset_photos SET recipe = ?, result = ?, overlay = ? WHERE revision = ?
+        """, (json.dumps(evaluation.matched_recipe, ensure_ascii=False),
+              json.dumps(evaluation.result, ensure_ascii=False), evaluation.overlay, row["revision"]))
+
+    # Custom reference previews store their analysis separately from the preset gallery.
+    row = connection.execute("SELECT id, result, image, template FROM capacitor_references WHERE active = 1").fetchone()
+    digest = recipe_digest(capacitors)
+    if row:
+        try:
+            if json.loads(row["result"]).get("recipeDigest") == digest:
+                return
+            reference = CapacitorReference(row["id"], row["template"])
+            evaluation = evaluate(row["image"], 2, capacitors, capacitor_reference=reference)
+            if evaluation.result["glue"] is None:
+                raise ValueError("基准图无法定位胶路")
+        except (ValueError, cv2.error):
+            logger.warning("基准图 %s 重算失败，保留原结果", row["id"], exc_info=True)
+            return
+        evaluation.result["recipeDigest"] = digest
+        connection.execute("UPDATE capacitor_references SET result = ?, overlay = ? WHERE id = ?",
+                           (json.dumps(evaluation.result, ensure_ascii=False), evaluation.overlay, row["id"]))
 
 
 def save_preset_photo(verdict, data, filename="", *, replace=False):
