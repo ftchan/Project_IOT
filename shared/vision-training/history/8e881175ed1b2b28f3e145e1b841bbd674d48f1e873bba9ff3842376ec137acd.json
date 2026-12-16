@@ -1,0 +1,61 @@
+{
+  "created": "2026-12-14T09:06:05.131+00:00",
+  "model": "fce1f02046a403561e978a61a5e08d5d3c289ac840b47b04af012fe3e939cc1b",
+  "results": [
+    {
+      "blue": true,
+      "board": true,
+      "green": true,
+      "id": "c6f1cebab2ec4e6e925e4f37a00984dc",
+      "name": "PCB_20261214050124293.jpg",
+      "prediction": {
+        "blue": {
+          "r": 69.2,
+          "x": 613.2,
+          "y": 296.8
+        },
+        "board": [
+          [
+            264.7,
+            182.3
+          ],
+          [
+            1455.4,
+            265.3
+          ],
+          [
+            1496.4,
+            883.2
+          ],
+          [
+            188.0,
+            832.9
+          ]
+        ],
+        "green": {
+          "r": 89.3,
+          "x": 1316.9,
+          "y": 333.4
+        }
+      }
+    }
+  ],
+  "snapshot": [
+    [
+      "0c27fe41730d4aa29e848488d20d6c1d",
+      2,
+      "train"
+    ],
+    [
+      "9d0a617599cb41a69661f8e3598a338b",
+      1,
+      "train"
+    ],
+    [
+      "c6f1cebab2ec4e6e925e4f37a00984dc",
+      1,
+      "validation"
+    ]
+  ],
+  "version": 9
+}

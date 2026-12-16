@@ -1,7 +1,8 @@
 {
   "id": "pcb-capacitors-front",
   "name": "双电容前半圈胶路",
-  "revision": 2,
+  "revision": 3,
+  "minCoveragePct": 85,
   "referenceProjection": [
     [0.88093363, -0.02072844, 4.81518429],
     [0.03911918, 0.90427343, -45.75623174],

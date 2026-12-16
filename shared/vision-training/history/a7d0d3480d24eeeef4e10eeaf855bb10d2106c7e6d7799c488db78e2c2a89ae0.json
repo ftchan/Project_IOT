@@ -1,0 +1,52 @@
+{
+  "created": "2026-12-14T09:07:08.341+00:00",
+  "experiment": {
+    "bytes": 42566,
+    "centerError": null,
+    "detected": 0,
+    "features": 300,
+    "options": {
+      "blur": 0,
+      "brightness": 0,
+      "contrast": 20,
+      "margin": 1,
+      "maxFeatures": 300,
+      "threshold": 40
+    },
+    "predictionMs": 91.77,
+    "trainingMs": 230.87,
+    "used": [
+      "0c27fe41730d4aa29e848488d20d6c1d",
+      "9d0a617599cb41a69661f8e3598a338b"
+    ]
+  },
+  "model": "0d84b0e33351d077c8f7025b6e9205a149a8d08dffa63c8b7aeedbed4dba0316",
+  "results": [
+    {
+      "blue": false,
+      "board": false,
+      "green": false,
+      "id": "c6f1cebab2ec4e6e925e4f37a00984dc",
+      "name": "PCB_20261214050124293.jpg",
+      "prediction": {}
+    }
+  ],
+  "snapshot": [
+    [
+      "0c27fe41730d4aa29e848488d20d6c1d",
+      2,
+      "train"
+    ],
+    [
+      "9d0a617599cb41a69661f8e3598a338b",
+      1,
+      "train"
+    ],
+    [
+      "c6f1cebab2ec4e6e925e4f37a00984dc",
+      1,
+      "validation"
+    ]
+  ],
+  "version": 11
+}

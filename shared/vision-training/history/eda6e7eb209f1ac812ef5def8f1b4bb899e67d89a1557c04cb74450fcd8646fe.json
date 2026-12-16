@@ -1,0 +1,93 @@
+{
+  "created": "2026-12-14T09:33:09.243+00:00",
+  "experiment": {
+    "bytes": 218055,
+    "centerError": 6.18,
+    "detected": 2,
+    "features": 2000,
+    "options": {
+      "blur": 0,
+      "brightness": 0,
+      "contrast": 20,
+      "margin": 1,
+      "maxFeatures": 2000,
+      "threshold": 40
+    },
+    "predictionMs": 123.51,
+    "trainingMs": 417.76,
+    "used": [
+      "0c27fe41730d4aa29e848488d20d6c1d",
+      "9d0a617599cb41a69661f8e3598a338b",
+      "c6f1cebab2ec4e6e925e4f37a00984dc",
+      "1d44e1f368054c23b459467c77ac00e6"
+    ]
+  },
+  "model": "a998f1d85a7adebac776bc4f7509e3431f8d709121282ec27b7a4656f90f03f1",
+  "results": [
+    {
+      "blue": true,
+      "board": true,
+      "green": true,
+      "id": "319be27c3a3045ac93479a375a0dcf05",
+      "name": "PCB_20261214050910160.jpg",
+      "prediction": {
+        "blue": {
+          "r": 58.9,
+          "x": 623.9,
+          "y": 315.0
+        },
+        "board": [
+          [
+            291.2,
+            202.2
+          ],
+          [
+            1434.0,
+            285.2
+          ],
+          [
+            1459.8,
+            868.8
+          ],
+          [
+            221.8,
+            817.4
+          ]
+        ],
+        "green": {
+          "r": 82.6,
+          "x": 1289.1,
+          "y": 354.3
+        }
+      }
+    }
+  ],
+  "snapshot": [
+    [
+      "0c27fe41730d4aa29e848488d20d6c1d",
+      2,
+      "train"
+    ],
+    [
+      "9d0a617599cb41a69661f8e3598a338b",
+      1,
+      "train"
+    ],
+    [
+      "c6f1cebab2ec4e6e925e4f37a00984dc",
+      1,
+      "train"
+    ],
+    [
+      "1d44e1f368054c23b459467c77ac00e6",
+      1,
+      "train"
+    ],
+    [
+      "319be27c3a3045ac93479a375a0dcf05",
+      1,
+      "validation"
+    ]
+  ],
+  "version": 15
+}

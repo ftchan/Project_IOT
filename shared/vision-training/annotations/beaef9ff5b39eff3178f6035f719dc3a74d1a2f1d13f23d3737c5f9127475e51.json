@@ -1,0 +1,42 @@
+{
+  "digest": "a2e02266fb2e29ed3bbff04f7999ff6b2f1a0c9f8c98e3c9138b7b0283e5c7db",
+  "format": "jpg",
+  "height": 1080,
+  "id": "319be27c3a3045ac93479a375a0dcf05",
+  "marks": {
+    "blue": {
+      "occluded": false,
+      "r": 62.7,
+      "x": 622.0,
+      "y": 316.2
+    },
+    "board": [
+      [
+        295.6,
+        204.8
+      ],
+      [
+        1436.4,
+        282.4
+      ],
+      [
+        1473.0,
+        873.4
+      ],
+      [
+        220.6,
+        819.4
+      ]
+    ],
+    "green": {
+      "occluded": false,
+      "r": 91.5,
+      "x": 1288.7,
+      "y": 344.2
+    }
+  },
+  "name": "PCB_20261214050910160.jpg",
+  "revision": 1,
+  "source": "camera",
+  "width": 1920
+}
