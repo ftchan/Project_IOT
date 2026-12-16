@@ -198,6 +198,8 @@ class AssistantLinkTests(unittest.IsolatedAsyncioTestCase):
 
         base = "/api/v1/lines/cell-01"
         for path in (base + "/snapshot", base + "/cycles", base + "/trace/a/b",
+                     "/hmi/original/b182c2b6-4c7a-4518-a344-f13d3881c4c9-200x256.png",
+                     "/assets/夹爪-CLpqe6H2.glb",
                      base + "/operations/plc", "/api/v1/workspace", "/models/monitor/夹爪.glb",
                      "/api/v1/workspace/models/" + "0" * 64, "/api/v1/vision/monitor"):
             self.assertEqual((await check(path))["type"], "passed")

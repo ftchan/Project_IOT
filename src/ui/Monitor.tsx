@@ -5,6 +5,8 @@ import {
   Square, SquareTerminal, Timer, Workflow,
 } from "lucide-react";
 import {
+  lazy,
+  Suspense,
   useEffect,
   useMemo,
   useRef,
@@ -59,12 +61,13 @@ import {
   workpieceEndLabel,
   type MonitorReadings,
 } from "./common";
-import { InspectionPanel, type InspectionSelection } from "./InspectionPanel";
-import { HmiMonitor } from "./HmiMonitor";
-import { MonitorAssistant } from "./MonitorAssistant";
-import { MonitorIoDebug } from "./MonitorIoDebug";
-import type { SpeechCommandHandler } from "./useLocalSpeech";
+import type { InspectionSelection } from "./InspectionPanel";
+import { LoadBoundary, LoadingPanel } from "./Loading";
 import "./monitor.css";
+
+const InspectionPanel = lazy(() => import("./InspectionPanel").then(module => ({ default: module.InspectionPanel })));
+const HmiMonitor = lazy(() => import("./HmiMonitor").then(module => ({ default: module.HmiMonitor })));
+const MonitorIoDebug = lazy(() => import("./MonitorIoDebug").then(module => ({ default: module.MonitorIoDebug })));
 
 const monitorTabs = [
   { id: "production", label: "产品监控", icon: Box },
@@ -1348,33 +1351,37 @@ function MonitorCard({ props }: { props: Props }) {
           >
             <ProductPanel {...props} />
           </TabsContent>
-          <TabsContent value="inspection" className="monitor-panel">
-            <InspectionPanel
-              selection={props.inspectionSelection}
-              onSelect={props.setInspectionSelection}
-              frame={props.frame}
-              playbackCycle={props.playbackCycle}
-              simulation={Boolean(props.workcell?.ioDebugEnabled)}
-              simulatedInspection={props.simulatedInspection}
-              onReplay={props.onReplay}
-            />
-          </TabsContent>
-          <TabsContent value="program" className="monitor-panel">
-            <ProgramPanel frame={props.frame} abbLive={props.abbLive} />
-          </TabsContent>
-          <TabsContent value="hmi" className="monitor-panel">
-            <HmiMonitor io={props.plcIO} registers={props.plcRegisters} lastReadings={props.lastPlcReadings}
-              workcell={props.workcell} frame={props.frame} />
-          </TabsContent>
-          {debugEnabled && <TabsContent value={ioDebugTab.id} className="monitor-panel monitor-io">
-            <MonitorIoDebug
-              points={props.workcell?.blueprintIoPoints ?? []}
-              io={props.blueprintTelemetry?.io}
-              onOpenBlueprint={props.onOpenBlueprint}
-              blueprintRunning={props.workcell?.blueprintRun?.state === "running" || props.workcell?.blueprintRun?.state === "paused"}
-              blueprintWaiting={props.workcell?.blueprintRun?.state === "waiting"}
-            />
-          </TabsContent>}
+          <LoadBoundary key={activeTab}>
+            <Suspense fallback={<LoadingPanel message="正在加载监控面板…" />}>
+              <TabsContent value="inspection" className="monitor-panel">
+                <InspectionPanel
+                  selection={props.inspectionSelection}
+                  onSelect={props.setInspectionSelection}
+                  frame={props.frame}
+                  playbackCycle={props.playbackCycle}
+                  simulation={Boolean(props.workcell?.ioDebugEnabled)}
+                  simulatedInspection={props.simulatedInspection}
+                  onReplay={props.onReplay}
+                />
+              </TabsContent>
+              <TabsContent value="program" className="monitor-panel">
+                <ProgramPanel frame={props.frame} abbLive={props.abbLive} />
+              </TabsContent>
+              <TabsContent value="hmi" className="monitor-panel">
+                <HmiMonitor io={props.plcIO} registers={props.plcRegisters} lastReadings={props.lastPlcReadings}
+                  workcell={props.workcell} frame={props.frame} />
+              </TabsContent>
+              {debugEnabled && <TabsContent value={ioDebugTab.id} className="monitor-panel monitor-io">
+                <MonitorIoDebug
+                  points={props.workcell?.blueprintIoPoints ?? []}
+                  io={props.blueprintTelemetry?.io}
+                  onOpenBlueprint={props.onOpenBlueprint}
+                  blueprintRunning={props.workcell?.blueprintRun?.state === "running" || props.workcell?.blueprintRun?.state === "paused"}
+                  blueprintWaiting={props.workcell?.blueprintRun?.state === "waiting"}
+                />
+              </TabsContent>}
+            </Suspense>
+          </LoadBoundary>
         </div>
       </Tabs>
     </Panel>
@@ -1465,28 +1472,5 @@ export function Monitor(props: Props) {
         <MonitorCard props={props} />
       </aside>
     </div>
-  );
-}
-
-type VoiceProps = Pick<Props, "frame" | "showCapture"> & {
-  animate: boolean;
-  onCommand: SpeechCommandHandler;
-};
-
-export function MonitorVoice({
-  visible,
-  frame,
-  showCapture,
-  onCommand,
-}: VoiceProps & { visible: boolean }) {
-  if (!visible) return null;
-  return (
-    <MonitorAssistant
-      active
-      frame={frame}
-      workcell={null}
-      onEvidence={showCapture}
-      onCommand={onCommand}
-    />
   );
 }

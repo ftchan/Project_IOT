@@ -20,7 +20,7 @@ Resource = Literal["trajectory", "duration", "program", "robot", "plc", "quality
 BASE = f'/api/v1/lines/{PROCESS["line"]}/operations'
 RESOURCES = {
     "trajectory": ("机器人作业轨迹", "机器人 TCP 的 X/Y/Z 场景坐标，Y 向上，单位 m。"),
-    "duration": ("作业时长", "PLC 工件累计秒数、首末采样跨度及配对的工序开始和结束事件耗时。"),
+    "duration": ("作业时长", "工件累计秒数、PLC 工序计时、工序切换估时和首末采样跨度。"),
     "program": ("机器人程序", "机器人上报的程序名称、当前 RAPID 行号和语句。"),
     "robot": ("机器人六轴", "机器人 J1–J6 角度（°）、负载（%）、夹爪开度比例和运行状态。"),
     "plc": ("PLC 点位", "PLC 实际上报的位值和运行状态。可按 address 查询单个位。"),
@@ -98,17 +98,20 @@ def sample_fields(resource, row, query):
     return {**result, "io": io, "running": sample["running"]}
 
 
-def duration_rows(db, where, values, limit):
+def duration_rows(db, where, values, limit, visit_cycle):
     # Apply identical scope to edge and sample evidence. A clipped pair stays incomplete.
     return db.execute(f"""
         WITH evidence AS (
-            SELECT device, cycle_id, stage, observed_ms, elapsed, NULL AS phase, NULL AS visit FROM operation_samples
-            UNION ALL SELECT 'plc', cycle_id, stage, observed_ms, elapsed, phase, visit FROM stage_edges
+            SELECT device, cycle_id, stage, observed_ms, elapsed, NULL AS phase, NULL AS visit, NULL AS span FROM operation_samples
+            UNION ALL SELECT 'plc', cycle_id, stage, observed_ms, elapsed, phase, visit, NULL FROM stage_edges
+            UNION ALL SELECT 'plc', cycle_id, stage, start_ms, COALESCE(end_elapsed, start_elapsed), 'transition', NULL,
+                CASE WHEN end_elapsed >= start_elapsed THEN end_elapsed - start_elapsed END
+                FROM operation_trace_visits WHERE cycle_id = ?
         ), scoped AS (SELECT * FROM evidence WHERE {where}),
         visits AS (
             SELECT cycle_id, stage, visit, MAX(CASE WHEN phase='end' THEN elapsed END)
                 - MAX(CASE WHEN phase='start' THEN elapsed END) AS seconds
-            FROM scoped WHERE phase IS NOT NULL GROUP BY cycle_id, stage, visit
+            FROM scoped WHERE phase IN ('start', 'end') GROUP BY cycle_id, stage, visit
         ), timing AS (
             SELECT cycle_id, stage, COUNT(*) AS visits, COUNT(seconds) AS pairs,
                    CASE WHEN COUNT(seconds)=COUNT(*) THEN SUM(seconds) END AS measured
@@ -119,12 +122,13 @@ def duration_rows(db, where, values, limit):
                    MIN(elapsed) FILTER (WHERE phase IS NULL) AS first_elapsed,
                    MAX(elapsed) FILTER (WHERE phase IS NULL) AS last_elapsed,
                    COUNT(*) FILTER (WHERE phase IS NULL) AS samples, MAX(observed_ms) AS stamp,
+                   CASE WHEN COUNT(span) = COUNT(*) FILTER (WHERE phase='transition') THEN SUM(span) END AS transition_span,
                    MAX(MAX(elapsed)) OVER (PARTITION BY cycle_id) AS cycle_elapsed
             FROM scoped GROUP BY cycle_id, stage
         )
         SELECT stages.*, timing.visits, timing.pairs, timing.measured FROM stages
         LEFT JOIN timing USING(cycle_id, stage) ORDER BY stamp DESC, cycle_id, stage LIMIT ?
-    """, [*values, limit]).fetchall()
+    """, [visit_cycle, *values, limit]).fetchall()
 
 
 class StageEdge(BaseModel):
@@ -162,6 +166,7 @@ def cycle_range(row):
         "lastObservedAt": utc_stamp(row["last_ms"]) if row["samples"] else None, "firstElapsedSeconds": row["first_elapsed"],
         "lastElapsedSeconds": row["last_elapsed"],
         "observedSpanSeconds": round(row["last_elapsed"] - row["first_elapsed"], 3) if row["samples"] else None,
+        "transitionDurationSeconds": round(row["transition_span"], 3) if row["transition_span"] is not None else None,
         "measuredDurationSeconds": round(row["measured"], 3) if row["measured"] is not None else None,
         "completeVisits": row["pairs"] or 0, "reportedVisits": row["visits"] or 0,
         "maxObservedCycleElapsedSeconds": row["cycle_elapsed"],
@@ -235,7 +240,9 @@ def read_operation(archive, workcell, resource, scope, *, full_trajectory=False)
         where, values = filter_samples(device, query)
         if resource == "duration":
             with archive.database() as db:
-                raw = duration_rows(db, where, values, query.limit + 1)
+                # Visits have no absolute exit timestamp. Never import a whole visit into a time slice.
+                sliced = any(v is not None for v in (query.start, query.end, query.startElapsed, query.endElapsed))
+                raw = duration_rows(db, where, values, query.limit + 1, None if sliced else query.cycleId)
             rows = [cycle_range(row) for row in raw]
         elif resource == "trajectory":
             trace_where, trace_values = filter_samples(None, query)

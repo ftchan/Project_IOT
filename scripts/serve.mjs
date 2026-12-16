@@ -47,10 +47,16 @@ process.on("SIGTERM", () => stop());
 
 const host = production ? process.env.IOT_HOST || (lan ? "0.0.0.0" : "127.0.0.1") : devHost;
 const port = production ? process.env.IOT_PORT || "8000" : devPort;
-const addresses = Object.values(networkInterfaces()).flat()
+const lanUrls = Object.values(networkInterfaces()).flat()
   .filter(item => item && item.family === "IPv4" && !item.internal && (host === "0.0.0.0" || host === item.address))
-  .map(item => `http://${item.address}:${port}/#xiaozhi?lan`);
-if (lan) console.log(`主屏 http://127.0.0.1:${port}/    副屏 ${addresses.join(" ")}`);
+  .map(item => `http://${item.address}:${port}/`);
+const addresses = lanUrls.map(url => url + "#xiaozhi?lan");
+if (lan) {
+  if (host === "0.0.0.0" || host === "127.0.0.1") console.log(`本机主屏  http://127.0.0.1:${port}/`);
+  for (const url of lanUrls) console.log(`局域网监控  ${url}`);
+  for (const url of addresses) console.log(`小智副屏  ${url}`);
+  if (!lanUrls.length) console.log("未检测到可用的局域网 IPv4 地址，请检查网络连接和监听地址。");
+}
 
 run(pythonPath, [
   "-m", "uvicorn", "server.app:app", "--host",

@@ -13,6 +13,7 @@ from .abb_collector import AbbCollectorManager, abb_router
 from .assistant_history import history_router
 from .assistant_link import DisplayOnly, router as link_router
 from .cycle_history import history_router as cycle_history_router
+from .frontend import FrontendFiles
 from .local_access import require_local
 from .operation import (
     PROCESS, AbbObservation, BlueprintRunRequest, BlueprintSaveRequest, ConveyorDirectionRequest,
@@ -105,7 +106,7 @@ app.state.plc_collector = plc_collector
 app.include_router(abb_router(workcell, abb_collector))
 app.include_router(plc_router(workcell, plc_collector))
 app.include_router(operation_router(archive, workcell))
-app.include_router(assistant_router(archive, workcell))
+app.include_router(assistant_router(archive, workcell, abb_collector))
 app.include_router(history_router(archive))
 app.include_router(cycle_history_router(archive, workcell))
 app.include_router(workspace_router(WorkspaceStore(
@@ -250,4 +251,4 @@ app.websocket(f"/ws/v1/lines/{LINE}")(telemetry.stream)
 app.mount("/models", StaticFiles(directory=ROOT / "models"), name="models")
 app.mount("/samples", StaticFiles(directory=ROOT / "public/samples"), name="samples")
 if (ROOT / "dist/index.html").exists():
-    app.mount("/", StaticFiles(directory=ROOT / "dist", html=True), name="app")
+    app.mount("/", FrontendFiles(directory=ROOT / "dist", html=True), name="app")

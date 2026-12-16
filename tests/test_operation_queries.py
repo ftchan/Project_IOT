@@ -15,7 +15,7 @@ from server.reply_audio import ReplyAudio
 from server.operation import AbbObservation, PlcObservation, Workcell
 from server.operation_archive import OperationArchive
 from server.operation_assistant import (
-    OperationQuestion, ai_input, assistant_router, operation_text_prefix, requested_data, stream_operation_answer, stream_plain_answer,
+    OperationQuestion, ai_input, assistant_router, cycle_request, operation_text_prefix, requested_data, stream_operation_answer, stream_plain_answer,
     structured_answer,
 )
 from server.operation_queries import OperationQuery, read_operation, source_summary
@@ -72,6 +72,128 @@ class OperationQueriesTest(TestCase):
         self.assertEqual([row["elapsedSeconds"] for row in result["rows"]], [3, 7])
         self.assertTrue(result["truncated"])
         self.assertEqual(source_summary(result), {"label": "机器人作业轨迹", "rowCount": 2, "truncated": True})
+
+    def test_latest_overview_sends_comparisons_to_ai_and_keeps_offline_results_factual(self):
+        stamp = round(self.when.timestamp() * 1000) + 60000
+        with self.archive.database() as db:
+            for n in range(11):
+                cycle = f"LIVE-{200+n}"
+                observed = stamp + n * 60000
+                status = "ng" if n % 2 else "ok"
+                elapsed = 20 if n == 10 else 10 if status == "ok" else 5
+                if n == 8:
+                    elapsed = 50  # Same outcome but different route.
+                db.execute("INSERT INTO operation_cycle_rollup VALUES (?,?,?)", (cycle, elapsed, observed))
+                db.execute("INSERT INTO operation_cycle_ends VALUES (?,?,?,?)", (cycle, status, elapsed, observed))
+                db.execute("INSERT INTO operation_trace_visits VALUES (?,?,?,0,4)", (cycle, "dispense", observed-55000))
+                db.execute("INSERT INTO operation_trace_visits VALUES (?,?,?,4,?)",
+                           (cycle, "inspect" if n != 8 else "cure", observed-51000, elapsed))
+        ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+        config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="test-model"))
+        body = OperationQuestion(question="分析最新的作业情况")
+        with patch.dict(os.environ, {"IOT_VISION_DB": str(self.archive.path.parent / "vision.sqlite3")}), patch(
+            "server.operation_assistant.read_config", return_value=config
+        ), patch("server.operation_assistant.request_completion", return_value=('{"text":"已核对。"}', "stop")) as ai:
+            result = ask(body)
+            ai.assert_called_once()
+            self.assertEqual(result["answer"]["text"], "已核对。")
+            self.assertFalse(result.get("local"))
+            system, payload = ai.call_args.args[1:3]
+            self.assertIn("优化建议", system)
+            self.assertIn("180～240 字", system)
+            self.assertIn("简单查询用一两句", system)
+            self.assertNotIn("最多 3 句", system)
+            self.assertIn("验证方法写在正文", system)
+            self.assertNotRegex(payload, "建议|复核|逐次交替|超过对照组")
+            self.assertLessEqual(len(payload.encode()), 12000)
+
+            def statistics(encoded):
+                return next(item["historicalComparison"] for item in json.loads(encoded)["localData"]
+                            if item["resource"] == "duration")
+
+            stats = statistics(payload)
+            self.assertEqual(stats["peerCount"], 4)
+            self.assertEqual(stats["total"]["medianSeconds"], 10)
+            self.assertEqual(stats["stages"]["inspect"]["deltaSeconds"], 10)
+            self.assertEqual(stats["outcomesNewestFirst"], ["ok", "ng"] * 5)
+            self.assertEqual(stats["outcomeCounts"], {"ok": 5, "ng": 5})
+
+            async def collect(response):
+                return [json.loads(event[5:]) async for event in response.body_iterator]
+
+            reply = json.dumps({"text": "相差 0.11 秒。", "title": "耗时对照", "facts": [{"label": "差值", "value": "110ms"}]})
+            with patch("server.operation_assistant.stream_completion", return_value=iter([(reply, "stop")])) as stream:
+                events = asyncio.run(collect(ask(body, stream=True)))
+                self.assertIn("180～240 字", stream.call_args.args[1])
+                self.assertEqual(statistics(stream.call_args.args[2]), stats)
+                self.assertEqual(events[-1]["result"]["answer"]["text"], "相差 0.11 秒。")
+                self.assertEqual(events[-1]["result"]["answer"]["facts"][0]["value"], "0.11 秒")
+                self.assertEqual("".join(event["text"] for event in events[:-1]), "相差 0.11 秒。")
+
+            ai.reset_mock()
+            local = ask(body, localOnly=True)
+            ai.assert_not_called()
+            self.assertTrue(local["local"])
+            self.assertIn("中位数", str(local["answer"]["facts"]))
+            self.assertNotRegex(str(local["answer"]), "建议|复核|交替测试|预设")
+            with patch("server.operation_assistant.request_completion", side_effect=HTTPException(503, "超时")):
+                fallback = ask(body)
+                self.assertTrue(fallback["local"])
+                self.assertIn("AI 分析未完成", fallback["answer"]["notes"][0])
+                self.assertNotIn("建议", str(fallback["answer"]))
+
+            with self.archive.database() as db:
+                db.execute("UPDATE operation_trace_visits SET end_elapsed=NULL WHERE cycle_id='LIVE-210'")
+            ask(body)
+            ai.assert_called_once()
+            partial = statistics(ai.call_args.args[2])
+            self.assertEqual(partial["peerCount"], 0)
+            self.assertNotIn("total", partial)
+
+    def test_overview_uses_closed_visits_without_counting_gaps_or_overriding_plc(self):
+        with self.archive.database() as db:
+            db.execute("DELETE FROM operation_trace_visits")
+            db.executemany("INSERT INTO operation_trace_visits VALUES ('LIVE-101', ?, ?, ?, ?)", [
+                ("infeed", 1, 0, 2.5), ("dispense", 2, 2.5, 4), ("dispense", 3, 5, 7),
+            ])
+        body = OperationQuestion(question="分析最新的作业情况")
+        ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+        config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="test-model"))
+        with patch.dict(os.environ, {"IOT_VISION_DB": str(self.archive.path.parent / "vision.sqlite3")}), patch(
+            "server.operation_assistant.read_config", return_value=config
+        ), patch("server.operation_assistant.request_completion", return_value=('{"text":"已核对。"}', "stop")) as ai:
+            ask(body)
+            system, payload = ai.call_args.args[1:3]
+            self.assertNotIn("sentPointCount", system + payload)
+            self.assertNotIn("tcpM", payload)
+            duration = next(item for item in json.loads(payload)["localData"] if item["resource"] == "duration")
+            timings = {row["stage"]: row["timing"] for row in duration["rows"]}
+            self.assertEqual(timings["dispense"], {"seconds": 3.5, "source": "切换估时", "sharePercent": 50})
+            text = ask(body, localOnly=True)["answer"]["text"]
+            self.assertIn("约 3.5 秒", text)
+            self.assertIn("50%", text)
+            self.assertNotRegex(text, "事件未齐|点集|采样跨度|没有质检")
+            with self.archive.database() as db:
+                db.executemany("INSERT INTO stage_edges VALUES ('LIVE-101','dispense',1,?,?,?)",
+                               [("start", 3, 3), ("end", 6, 6)])
+            ask(body)
+            self.assertIn('"source":"PLC实测"', ai.call_args.args[2])
+            self.assertIn("耗时 3 秒", ask(body, localOnly=True)["answer"]["text"])
+
+    def test_open_visits_and_time_slices_do_not_claim_complete_stage_durations(self):
+        with self.archive.database() as db:
+            db.execute("DELETE FROM operation_trace_visits")
+            db.executemany("INSERT INTO operation_trace_visits VALUES ('LIVE-101','dispense',?,?,?)",
+                           [(1, 2, 4), (2, 5, None)])
+        row = self.query("duration", stage=["dispense"])["rows"][0]
+        self.assertIsNone(row["transitionDurationSeconds"])
+        self.assertEqual(ai_input(self.query("duration", stage=["dispense"]), "点胶耗时")["rows"][0]["timing"],
+                         {"seconds": 4, "source": "采样跨度"})
+        with self.archive.database() as db:
+            db.execute("UPDATE operation_trace_visits SET end_elapsed=7 WHERE start_ms=2")
+        for scope in ({"startElapsed": 3}, {"start": self.when + timedelta(seconds=3)}):
+            sliced = self.query("duration", stage=["dispense"], **scope)["rows"][0]
+            self.assertIsNone(sliced["transitionDurationSeconds"])
 
     def test_duration_program_and_plc_use_real_reported_fields(self):
         durations = {row["stage"]: row for row in self.query("duration")["rows"]}
@@ -618,6 +740,166 @@ class OperationQueriesTest(TestCase):
         self.assertIsNone(trajectory["sumAdjacentDistanceM"])
         self.assertEqual(prompt["localWorkpieceCoverage"]["sampledCoverage"][0]["rowsBySource"]["quality"], 1)
 
+    def test_cycle_end_verdicts_survive_missing_photos_and_context_reduction(self):
+        stamp = round(self.when.timestamp() * 1000) + 10000
+        plc = self.plc.model_copy(update={"cycleId": "LIVE-102", "elapsed": 12})
+        self.archive.record("plc", plc, plc, 12, stamp)
+        with self.archive.database() as db:
+            db.executemany("INSERT INTO operation_cycle_ends VALUES (?, ?, ?, ?)", [
+                ("LIVE-101", "ng", 7, stamp - 3000), ("LIVE-102", "ok", 12, stamp),
+            ])
+        ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+        config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="test-model"))
+        body = OperationQuestion(question="分析前两次作业对比")
+        with patch.dict(os.environ, {"IOT_VISION_DB": str(self.archive.path.parent / "vision.sqlite3")}), patch(
+            "server.operation_assistant.read_config", return_value=config
+        ), patch("server.operation_assistant.request_completion", return_value=('{"text":"已核对。"}', "stop")) as ai:
+            result = ask(body)
+            sources = {s["label"]: s["rowCount"] for s in result["sources"]}
+            self.assertEqual((sources["作业结束记录"], sources["视觉质检"]), (2, 0))
+            for budget in (12000, 1400):
+                with patch("server.operation_assistant.OPERATION_CONTEXT_BYTES", budget):
+                    ai.reset_mock()
+                    ask(body)
+                    payload = json.loads(ai.call_args.args[2])
+                    cycles = payload["cycleComparison"]["cycles"]
+                    self.assertEqual([(r["cycleId"], r["cycleEnd"]["status"], r["captureStatusCounts"]) for r in cycles],
+                                     [("LIVE-102", "ok", {}), ("LIVE-101", "ng", {})])
+                    if budget == 1400:
+                        self.assertEqual(payload["localData"], [])
+            ai.side_effect = HTTPException(503, "超时")
+            answer = ask(body)["answer"]
+            self.assertLess(answer["text"].index("作业判定 OK"), answer["text"].index("作业判定 NG"))
+            self.assertNotIn("未查到关联的视觉质检明细。", answer["notes"])
+            quality = ask(OperationQuestion(question="上一次作业质检结果"), localOnly=True)["answer"]
+            self.assertIn("未查到关联的视觉质检明细。", quality["notes"])
+            for question in ("分析上一次作业情况", "上一次作业质检结果"):
+                self.assertIn("作业判定 OK", ask(OperationQuestion(question=question), localOnly=True)["answer"]["text"])
+            with self.archive.database() as db:
+                db.execute("UPDATE operation_cycle_ends SET status='stopped' WHERE cycle_id='LIVE-102'")
+                db.execute("UPDATE operation_cycle_ends SET status='completed' WHERE cycle_id='LIVE-101'")
+            text = ask(body, localOnly=True)["answer"]["text"]
+            self.assertIn("已停止", text)
+            self.assertIn("已完成", text)
+            self.assertNotRegex(text, "OK|NG")
+
+    def test_unqualified_job_counts_select_latest_cycles_but_not_ordinals_or_repetitions(self):
+        for question, count in (("分析两次作业轨迹", 2), ("帮我分析一下 2 次的作业轨迹", 2),
+                                ("比较三轮作业情况", 3), ("两次轨迹点云", 2), ("对比两个工件的轨迹", 2)):
+            with self.subTest(question=question):
+                self.assertEqual(cycle_request(question), (count, False))
+        for question in ("分析第二次作业轨迹", "分析第 2 次作业轨迹", "分析倒数第二次作业轨迹",
+                         "分析一次作业轨迹", "分析两次视觉质检", "本次作业重复两次抓取", "分析每次作业轨迹"):
+            with self.subTest(question=question):
+                self.assertIsNone(cycle_request(question))
+        self.assertEqual(cycle_request("分析前两次作业轨迹"), (2, True))
+        self.assertEqual(cycle_request("分析最近两次作业轨迹"), (2, False))
+        self.assertEqual(cycle_request("分析最近的几轮作业"), (5, False))
+        self.assertEqual(cycle_request("分析前几次作业"), (5, True))
+        self.assertIsNone(cycle_request("最近一次作业用了多久"))
+        self.assertIsNone(cycle_request("最近有几次作业判定 NG？"))
+
+    def test_recent_few_jobs_passes_five_latest_cycles_to_efficiency_analysis(self):
+        for index in range(2, 7):
+            cycle = f"LIVE-10{index}"
+            stamp = round(self.when.timestamp() * 1000) + index * 100_000
+            plc = self.plc.model_copy(update={"cycleId": cycle, "elapsed": index * 10})
+            self.archive.record("plc", plc, plc, index * 10, stamp)
+            with self.archive.database() as db:
+                db.execute("INSERT INTO operation_cycle_ends VALUES (?, ?, ?, ?)",
+                           (cycle, "ok" if index % 2 else "ng", plc.elapsed, stamp))
+        ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+        body = OperationQuestion(question="根据最近几次作业，告诉我如何生产效率？",
+                                 contextCycleId="LIVE-106", contextStage="inspect")
+        config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="test-model"))
+        with patch("server.operation_assistant.read_config", return_value=config), patch(
+            "server.operation_assistant.request_completion", return_value=('{"text":"已核对。"}', "stop"),
+        ) as ai:
+            result = ask(body)
+            comparison = json.loads(ai.call_args.args[2])["cycleComparison"]
+            self.assertEqual(comparison["requested"], 5)
+            self.assertEqual([row["cycleEnd"]["elapsed"] for row in comparison["cycles"]], [60, 50, 40, 30, 20])
+            self.assertEqual(next(s["rowCount"] for s in result["sources"] if s["label"] == "作业结束记录"), 5)
+            self.assertIn("5 次作业", ask(body, localOnly=True)["answer"]["text"])
+
+    def test_bare_two_trajectory_request_sends_both_cycles_despite_current_screen_context(self):
+        for index in (2, 3):
+            stamp = round(self.when.timestamp() * 1000) + index * 100000
+            plc = self.plc.model_copy(update={"cycleId": f"LIVE-10{index}", "stage": "dispense"})
+            self.archive.record("plc", plc, plc, index * 100, stamp)
+            self.archive.record("abb", plc, self.abb, index * 100, stamp)
+        ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+        config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="test-model"))
+        body = OperationQuestion(question="分析两次作业轨迹", contextCycleId="LIVE-101", contextStage="inspect")
+        with patch("server.operation_assistant.read_config", return_value=config), patch(
+            "server.operation_assistant.request_completion", return_value=('{"text":"已对比。"}', "stop"),
+        ) as ai:
+            for question, expected in (("分析两次作业轨迹", ["LIVE-103", "LIVE-102"]),
+                                       ("分析最近两次作业轨迹", ["LIVE-103", "LIVE-102"]),
+                                       ("分析前两次作业轨迹", ["LIVE-102", "LIVE-101"])):
+                context = "LIVE-101" if question == body.question else "LIVE-103"
+                ask(body.model_copy(update={"question": question, "contextCycleId": context}))
+                payload = json.loads(ai.call_args.args[2])
+                self.assertEqual([row["cycleId"] for row in payload["cycleComparison"]["cycles"]], expected)
+                self.assertEqual([item["rows"][0]["cycleId"] for item in payload["localData"]], expected)
+            explicit = body.model_copy(update={"filters": OperationQuery(cycleId="LIVE-102")})
+            ask(explicit)
+            self.assertEqual([item["filters"]["cycleId"] for item in json.loads(ai.call_args.args[2])["localData"]],
+                             ["LIVE-102"])
+
+    def test_previous_two_cycles_compare_full_local_traces_without_sending_points(self):
+        for index in range(2, 5):
+            cycle = f"LIVE-10{index}"
+            stamp = round(self.when.timestamp() * 1000) + index * 100_000
+            plc = self.plc.model_copy(update={"cycleId": cycle, "elapsed": index * 10})
+            self.archive.record("plc", plc, plc, index * 10, stamp)
+            with self.archive.database() as db:
+                db.executemany("""
+                    INSERT INTO operation_trace(cycle_id, stage, elapsed, observed_ms, x_um, y_um, z_um)
+                    VALUES (?, 'dispense', ?, ?, ?, 0, 0)
+                """, [(cycle, i / 20, stamp + i * 50, i) for i in range(1200)])
+        ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+        config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="test-model"))
+        body = OperationQuestion(question="分析前两次作业情况", contextCycleId="LIVE-104", contextStage="inspect")
+        with patch("server.operation_assistant.read_config", return_value=config), patch(
+            "server.operation_assistant.request_completion", return_value=('{"text":"已核对。"}', "stop"),
+        ) as upstream:
+            result = ask(body)
+            payload = upstream.call_args.args[2]
+            prompt = json.loads(payload)
+            cycles = prompt["cycleComparison"]["cycles"]
+            self.assertEqual([row["cycleId"] for row in cycles], ["LIVE-103", "LIVE-102"])
+            self.assertEqual(cycles[0]["deltaSeconds"], 10)
+            self.assertNotIn("tcpM", payload)
+            traces = [row for row in prompt["localData"] if row["resource"] == "trajectory"]
+            self.assertEqual(len(traces), 2)
+            for trace in traces:
+                self.assertNotIn("rows", trace)
+                self.assertNotIn("sentPointCount", trace)
+                self.assertEqual(trace["localTrajectorySummary"][0]["sampleCount"], 1200)
+            self.assertEqual(next(s["rowCount"] for s in result["sources"] if "轨迹" in s["label"]), 2400)
+            latest = OperationQuestion(question="对比最近3次作业情况", contextCycleId="LIVE-104",
+                                       history=[{"question": "作业报告", "answer": "旧记录" * 5000}])
+            ask(latest)
+            payload = upstream.call_args.args[2]
+            self.assertLessEqual(len(payload.encode()), 12000)
+            self.assertNotIn("旧记录", payload)
+            self.assertEqual([row["cycleId"] for row in json.loads(payload)["cycleComparison"]["cycles"]],
+                             ["LIVE-104", "LIVE-103", "LIVE-102"])
+            upstream.side_effect = HTTPException(503, "超时")
+            fallback = ask(body)
+            self.assertIn("增加 10 秒", fallback["answer"]["text"])
+            self.assertTrue(fallback["local"])
+
+    def test_previous_cycles_never_fill_missing_history_with_active_cycle(self):
+        ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+        result = ask(OperationQuestion(question="分析前两次作业情况"), localOnly=True)
+        self.assertIn("只查到 1 次", result["answer"]["text"])
+        result = ask(OperationQuestion(question="分析前两次作业情况", contextCycleId="LIVE-101"), localOnly=True)
+        self.assertIn("没有查到", result["answer"]["text"])
+        result = ask(OperationQuestion(question="分析最近11次作业情况"), localOnly=True)
+        self.assertIn("最多对比 10 次", result["answer"]["text"])
+
     def test_operations_ask_analyzes_all_trajectory_points_for_named_cycle(self):
         cycle = "LIVE-1796446695914-202612051258"
         points_by_stage = {"infeed": 30, "dispense": 220, "inspect": 275}
@@ -646,8 +928,8 @@ class OperationQueriesTest(TestCase):
         trajectory, = json.loads(payload)["localData"]
         self.assertIn("queriedRowCount", system)
         self.assertEqual({row["stage"]: row["sampleCount"] for row in trajectory["localTrajectorySummary"]}, points_by_stage)
-        self.assertEqual((trajectory["queriedRowCount"], trajectory["sentPointCount"]), (525, 525))
-        self.assertFalse(trajectory["pointsTruncated"])
+        self.assertEqual((trajectory["queriedRowCount"], trajectory["sentPointCount"]), (525, 40))
+        self.assertTrue(trajectory["pointsTruncated"])
         self.assertFalse(trajectory["truncated"])
         self.assertEqual({row["stage"] for row in trajectory["rows"]}, set(points_by_stage))
         self.assertEqual({row["line"] for row in trajectory["rows"]}, {42})
@@ -674,7 +956,7 @@ class OperationQueriesTest(TestCase):
             db.executemany("""
                 INSERT INTO operation_trace(cycle_id, stage, elapsed, observed_ms, x_um, y_um, z_um)
                 VALUES (?, ?, ?, ?, ?, 0, 0)
-            """, [(cycle, "dispense" if index < 600 else "inspect", index / 20, stamp + index * 50, index)
+            """, [(cycle, "dispense" if index < 600 else "inspect", index / 20, stamp + index * 50, 500000 if index == 333 else index)
                   for index in range(1200)])
 
         ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
@@ -686,13 +968,14 @@ class OperationQueriesTest(TestCase):
 
         trajectory, = json.loads(upstream.call_args.args[2])["localData"]
         self.assertEqual(trajectory["filters"]["cycleId"], cycle)
-        self.assertEqual((trajectory["queriedRowCount"], trajectory["sentPointCount"]), (1200, 1024))
+        self.assertEqual((trajectory["queriedRowCount"], trajectory["sentPointCount"]), (1200, 40))
         self.assertTrue(trajectory["pointsTruncated"])
         self.assertFalse(trajectory["truncated"])
         times = [row["elapsedSeconds"] for row in trajectory["rows"]]
         self.assertEqual(times, sorted(set(times)))
         self.assertEqual((times[0], times[-1]), (0, 59.95))
         self.assertTrue({29.95, 30}.issubset(times))
+        self.assertTrue({332 / 20, 333 / 20}.issubset(times))
 
     def test_json_mode_retries_blank_then_parses_data_and_documents(self):
         data = [self.query("duration", stage=["dispense"])]
@@ -712,7 +995,7 @@ class OperationQueriesTest(TestCase):
         sent = json.loads(first.args[2])
         self.assertEqual(sent["question"], "点胶耗时")
         duration_row = sent["localData"][0]["rows"][0]
-        self.assertEqual(duration_row["observedSpanSeconds"], 4)
+        self.assertEqual(duration_row["timing"], {"seconds": 4, "source": "采样跨度"})
         self.assertNotIn("firstObservedAt", duration_row)
         self.assertNotIn("lastObservedAt", duration_row)
         self.assertEqual(ai_input(data[0], "开始时间"), data[0])

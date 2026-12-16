@@ -53,7 +53,7 @@ ANALYSES = {
             "综合分析", "汇总", "对比",
         ),
         ("duration", "trajectory", "program", "quality"),
-        "按工件编号关联各结果，同一工件内按工序核对；视觉记录用 workpiece 关联。说明各来源覆盖的工件和缺失项。不能关联的记录单列，数据截断时不要把样本统计当成全量。",
+        "按工件编号关联各结果，同一工件内按工序核对；视觉记录用 workpiece 关联。仅说明影响本次结论的缺失项。不能关联的记录单列，数据截断时不要把样本统计当成全量。",
     ),
 }
 TERM_INTENTS = defaultdict(list)
@@ -108,7 +108,7 @@ def trajectory_summary(rows):
     return results[-16:]
 
 
-def select_trajectory_points(rows, limit):
+def select_trajectory_points(rows, limit, *, summaries=()):
     """Keep measured points at stage boundaries and spread the rest across the recording."""
     if len(rows) <= limit:
         return rows
@@ -122,6 +122,18 @@ def select_trajectory_points(rows, limit):
     for index, (previous, current) in enumerate(zip(rows, rows[1:]), 1):
         if previous["cycleId"] != current["cycleId"] or previous["stage"] != current["stage"]:
             boundaries.update((index - 1, index))
+    # Preserve both sides of the largest locally verified step per stage when space permits.
+    peaks = {(row["cycleId"], row["stage"]): row["maxAdjacentStepEnd"]
+             for row in summaries if row.get("maxAdjacentStepEnd")}
+    if peaks and len(boundaries) + 2 <= limit:
+        for index, point in enumerate(rows):
+            key = point["cycleId"], point["stage"]
+            peak = peaks.get(key)
+            if index and peak and all(point.get(field) == value for field, value in peak.items()):
+                boundaries.update((index - 1, index))
+                del peaks[key]
+                if not peaks or len(boundaries) + 2 > limit:
+                    break
     if len(boundaries) >= limit:
         selected = evenly(sorted(boundaries), limit)
     else:
@@ -141,6 +153,58 @@ def quality_summary(rows):
             for row in rows)),
         "findingCounts": [{"key": key, "level": level, "count": count} for (key, level), count in findings.most_common(12)],
     }
+
+
+def benchmark_cycles(db, end):
+    """Compare prior outcomes with the same ordered stage visits, including repeat visits."""
+    recent = db.execute("""
+        SELECT cycle_id, status, elapsed FROM operation_cycle_ends
+        WHERE observed_ms < ? AND cycle_id <> ?
+          AND cycle_id NOT IN (SELECT cycle_id FROM trace_excluded_cycles WHERE deleted=1)
+        ORDER BY observed_ms DESC, cycle_id DESC LIMIT 50
+    """, (end["observedAtMs"], end["cycleId"])).fetchall()
+    ids = [end["cycleId"], *(row["cycle_id"] for row in recent)]
+    routes = defaultdict(list)
+    for row in db.execute(f"""
+        SELECT cycle_id, stage, start_elapsed, end_elapsed FROM operation_trace_visits
+        WHERE cycle_id IN ({','.join('?' for _ in ids)}) ORDER BY cycle_id, start_ms, start_elapsed
+    """, ids):
+        routes[row["cycle_id"]].append(row)
+
+    def route(cycle):
+        visits = routes[cycle]
+        if any(v["end_elapsed"] is None or v["end_elapsed"] < v["start_elapsed"] for v in visits):
+            return ()
+        return tuple(v["stage"] for v in visits)
+
+    path = route(end["cycleId"])
+    peers = [row for row in recent if path and row["status"] == end["status"] and row["elapsed"] > 0
+             and route(row["cycle_id"]) == path][:5]
+    outcomes = [end["status"], *(row["status"] for row in recent[:9])]
+    return peers, outcomes
+
+
+def benchmark_statistics(end, timings, peers, history, outcomes):
+    """Only aggregate measurements. Keep the recent outcome window separate from matched peers."""
+    stats = {"peerCount": len(peers), "outcomesNewestFirst": outcomes, "outcomeCounts": dict(Counter(outcomes))}
+    if len(peers) < 3:
+        return stats
+
+    def comparison(value, samples):
+        reference = median(samples)
+        return {"minSeconds": min(samples), "maxSeconds": max(samples), "medianSeconds": round(reference, 3),
+                "deltaSeconds": round(value - reference, 3)}
+
+    stats["total"] = comparison(end["elapsed"], [row["elapsed"] for row in peers])
+    stats["stages"] = {}
+    for stage, current in timings.items():
+        if not current or current["source"] == "采样跨度":
+            continue
+        values = [other[stage]["seconds"] for other in history
+                  if other.get(stage) and other[stage]["source"] == current["source"]]
+        if len(values) == len(peers):
+            stats["stages"][stage] = comparison(current["seconds"], values)
+    return stats
 
 
 def integration_summary(data):

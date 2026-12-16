@@ -144,7 +144,8 @@ def rws_get(client, url: str, timeout: float = RWS_TIMEOUT) -> bytes:
 
 
 class RwsReadBudget:
-    def __init__(self, client, deadline, denied, *, source=False):
+    def __init__(self, client, deadline, denied, *, source=False, timeout_cap=RWS_OPTIONAL_TIMEOUT):
+        self.timeout_cap = timeout_cap
         self.client = client
         self.deadline = deadline
         self.denied = denied
@@ -164,7 +165,7 @@ class RwsReadBudget:
         if remaining <= 0:
             raise TimeoutError("RWS optional reads reached the sample deadline")
         try:
-            return self.client.open(request, timeout=min(timeout, RWS_OPTIONAL_TIMEOUT, remaining))
+            return self.client.open(request, timeout=min(timeout, self.timeout_cap, remaining))
         except HTTPError as error:
             try:
                 code = RWS_DENIAL.search(error.read(8192))
@@ -331,6 +332,14 @@ def _extract_rapid_text(raw: bytes) -> str | None:
     return None
 
 
+def complete_module(module, lines):
+    # A range response can be a valid RAPID fragment even if its tail is missing.
+    code = [line.lstrip("\ufeff").strip() for line in lines if line.strip() and not line.lstrip().startswith("!")]
+    return bool(code and re.match(r"MODULE\s+" + re.escape(module) + r"(?=\s|\(|!|$)", code[0], re.I)
+                and re.fullmatch(r"ENDMODULE\s*(?:!.*)?", code[-1], re.I)
+                and not any("\ufffd" in line for line in lines))
+
+
 def fetch_rapid_module(
     client,
     base_url: str,
@@ -338,6 +347,7 @@ def fetch_rapid_module(
     module: str,
     routine: str = "",
     program_name: str = "",
+    *, live_complete=False,
 ) -> AbbProgramSource | None:
     if not task or not module:
         return None
@@ -351,16 +361,19 @@ def fetch_rapid_module(
         f"{base_url}/rw/rapid/tasks/{q_task}/program/modules/{q_mod}?resource=module-text&json=1",
         f"{base_url}/rw/rapid/modules/{q_mod}?task={q_task}&resource=module-text",
     ]
-    if program_name:
+    if live_complete:
+        candidates.append(candidates[0].replace("endrow=9999", "endrow=20000"))
+    elif program_name:
         q_prog = quote(program_name, safe="")
         candidates.extend([
             f"{base_url}/fileservice/$home/{q_prog}/{q_mod}.mod",
             f"{base_url}/fileservice/$home/{q_prog}/{q_mod}.sys",
         ])
-    candidates.extend([
-        f"{base_url}/fileservice/$home/{q_mod}.mod",
-        f"{base_url}/fileservice/$home/{q_mod}.sys",
-    ])
+    if not live_complete:
+        candidates.extend([
+            f"{base_url}/fileservice/$home/{q_mod}.mod",
+            f"{base_url}/fileservice/$home/{q_mod}.sys",
+        ])
     for candidate in candidates:
         try:
             raw = rws_get(client, candidate, timeout=3.0)
@@ -369,6 +382,8 @@ def fetch_rapid_module(
         source_text = _extract_rapid_text(raw)
         if source_text:
             lines = source_text.splitlines()
+            if live_complete and not complete_module(module, lines):
+                continue
             if lines:
                 revision = sha256(f"{program_name}/{module}\n{source_text}".encode("utf-8")).hexdigest()[:16]
                 return AbbProgramSource(
@@ -376,7 +391,7 @@ def fetch_rapid_module(
                     module=module,
                     routine=routine,
                     revision=revision,
-                    lines=lines[:20000],
+                    lines=lines if live_complete else lines[:20000],
                 )
     return None
 
@@ -392,14 +407,18 @@ def rws_active_program_name(client, base_url: str, task: str) -> str:
     return (row.get("name") or "").strip() if row else ""
 
 
+def rws_modules(client, base_url, task):
+    return _parse_rws_items(
+        rws_get(client, f"{base_url}/rw/rapid/modules?task={quote(task, safe='')}&json=1"),
+        kind="rap-module-info-li",
+    )
+
+
 def rws_primary_module_name(client, base_url: str, task: str) -> str:
     if not task:
         return ""
     try:
-        items = _parse_rws_items(
-            rws_get(client, f"{base_url}/rw/rapid/modules?task={quote(task, safe='')}&json=1"),
-            kind="rap-module-info-li",
-        )
+        items = rws_modules(client, base_url, task)
     except (HTTPError, URLError, OSError, ValueError, ElementTree.ParseError, json.JSONDecodeError):
         return ""
     prog_mods = [item.get("name", "").strip() for item in items if item.get("type") == "ProgMod" and item.get("name")]
@@ -653,6 +672,8 @@ class AbbCollectorManager:
         self.path = Path(config_path)
         self.lock = Lock()
         self._sample_ready = Condition(self.lock)
+        self._review_lock = Lock()
+        self._review_session = None
         self._last_result = None
         self.warning = ""
         self.config = self._load_config()
@@ -757,6 +778,81 @@ class AbbCollectorManager:
         self._wake.set()
         self.start()
         return self.status()
+
+    def review_sources(self):
+        """Read live modules on demand, outside the polling loop. Never use saved HOME copies."""
+        if not self._review_lock.acquire(blocking=False):
+            raise HTTPException(409, "正在读取机器人程序，请稍后重试。")
+        try:
+            return self._review_sources()
+        except (OSError, ValueError, ElementTree.ParseError) as error:
+            raise HTTPException(503, "无法读取实时 RAPID 模块，请检查 ABB 连接及源码读取权限。") from error
+        finally:
+            self._review_lock.release()
+
+    def _review_sources(self):
+        with self.lock:
+            session = self._review_session
+            if not session or not self.connected or not self._active():
+                raise HTTPException(409, "ABB 采集器未连接，无法读取 RAPID 源码。")
+            cfg, access, cache = session
+            if not cfg.task or self._last_result.get("opMode") != "AUTO":
+                raise HTTPException(409, "仅在已配置 RAPID 任务且控制器处于自动模式时读取源码。")
+        if {"source", "program"} & cache.denied.keys():
+            raise HTTPException(403, "控制器已拒绝程序读取，请核对 RWS 权限。")
+
+        base = cfg.url.rstrip("/")
+        deadline = time.monotonic() + 12
+        raw = build_rws_client(cfg.url, cfg.user, cfg.password)
+        client = RwsReadBudget(raw, deadline, cache.denied, source=True, timeout_cap=2.0)
+        panel = RwsReadBudget(raw, deadline, cache.denied)
+
+        def check_session():
+            if (cfg is not self.config or access != self.workcell.live_access_token() or not self.connected
+                    or session[2] is not self._review_session[2] or not self._active()
+                    or self._last_result.get("opMode") != "AUTO"):
+                raise HTTPException(409, "机器人连接或模式已改变，本次源码评审取消。")
+
+        def check_mode():
+            check_session()
+            mode = rws_optional_state(panel, base + "/rw/panel/opmode", "pnl-opmode")
+            if not mode or mode.get("opmode", "").strip().upper() != "AUTO":
+                raise HTTPException(409, "未确认机器人处于自动模式，已停止读取源码。")
+
+        check_mode()
+        modules = rws_modules(client, base, cfg.task)
+        # Read application logic first if a protected system module ends the session's source access.
+        modules.sort(key=lambda row: row.get("type") != "ProgMod")
+        names = list(dict.fromkeys(row["name"].strip() for row in modules if row.get("name", "").strip()))
+        if not names or len(names) != len(modules):
+            raise HTTPException(503, "未取得有效的 RAPID 模块清单，请检查任务名及读取权限。")
+        check_session()
+        program = rws_active_program_name(client, base, cfg.task)
+        sources, missing = [], []
+        size = 0
+        for name in names:
+            check_session()
+            if time.monotonic() >= deadline or "source" in cache.denied:
+                missing.append(name)
+                continue
+            check_mode()
+            try:
+                source = fetch_rapid_module(client, base, cfg.task, name, program_name=program, live_complete=True)
+            except ValueError:
+                source = None
+            if source:
+                size += sum(len(line.encode()) + 1 for line in source.lines)
+                if size > MAX_RWS_BYTES:
+                    raise HTTPException(413, "任务源码超过 2 MiB，本次未发送给 AI。")
+                sources.append(source)
+            else:
+                missing.append(name)
+        check_session()
+        if program and "source" not in cache.denied and time.monotonic() < deadline:
+            if program != rws_active_program_name(client, base, cfg.task):
+                raise HTTPException(409, "评审期间无法确认程序一致，请重新提问。")
+        check_session()
+        return sources, missing
 
     def test(self, patch: AbbCollectorUpdate | None = None) -> dict:
         access = self.workcell.live_access_token()
@@ -904,6 +1000,7 @@ class AbbCollectorManager:
                     self.last_sample_ms = round(time.time() * 1000)
                     self.latency_ms = elapsed_ms
                     self.error = ""
+                    self._review_session = (cfg, access, cache)
                     self._last_result = self._test_result(obs, elapsed_ms, source, cache)
                     self.warning = self._last_result["warning"]
                     self.sample_count += 1

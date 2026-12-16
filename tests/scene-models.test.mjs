@@ -371,6 +371,17 @@ for (const folder of ["", "monitor/"]) {
   });
 }
 
+test("monitor preloading includes the wrist tool and skips custom model files", async () => {
+  const { previewUrls } = await vite.ssrLoadModule("/src/scene/previewModels.ts");
+  const { DEFAULT_SCENE } = catalog;
+  const instances = DEFAULT_SCENE.instances.filter(item => ["robot-01", "cell-01-workbench"].includes(item.id));
+  const urls = await previewUrls({
+    document: { ...DEFAULT_SCENE, instances },
+    files: { workbench: new Blob(["replacement"]) },
+  });
+  assert.deepEqual(urls.map(decodeURI).sort(), ["/models/monitor/六轴机器人.glb", "/models/monitor/夹爪.glb"].sort());
+});
+
 test("portable scene includes the robot tool, PCB, waste tray and finished box", async () => {
   const { DEFAULT_SCENE, DEFAULT_WORKBENCH_ID, FINISHED_BOX, referencedModels } = catalog;
   const instances = DEFAULT_SCENE.instances.filter(i =>

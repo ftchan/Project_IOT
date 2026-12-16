@@ -250,6 +250,8 @@ MONITOR_PATH = re.compile(
     r"|(?:cycles|trace|routing)/.+|operations/(?:catalog|trajectory|duration|program|robot|plc|quality|status))"
     r"|/api/v1/vision/(?:monitor|plc-handoff|sessions(?:/[^/]+(?:/evidence/\d+/(?:image|overlay|original))?)?"
     r"|simulation-evidence/(?:ok|ng)/(?:image|overlay))"
+    r"|/hmi/original/[a-f0-9-]+-\d+x\d+\.png"
+    r"|/assets/[^/]+\.glb"
     r"|/models/.+\.glb|/samples/[^/]+\.jpg"
 )
 
@@ -271,8 +273,8 @@ class DisplayOnly:
                 if path not in {"/ws/v1/assistant-link", "/ws/v1/speech"}:
                     await send({"type": "websocket.close", "code": 1008})
                     return
-            elif scope["method"] == "GET" and MONITOR_PATH.fullmatch(path):
-                if (not is_lan(connection) or not same_site(connection)
+            elif MONITOR_PATH.fullmatch(path):
+                if (scope["method"] != "GET" or not is_lan(connection) or not same_site(connection)
                         or connection.headers.get("sec-fetch-site", "same-origin") != "same-origin"):
                     await Response(status_code=403)(scope, receive, send)
                     return

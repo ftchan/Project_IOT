@@ -189,6 +189,8 @@ def _fuzzy_keyword_match(text_norm: str) -> str | None:
         QUALITY_COUNTS.search(text_norm) or any(pattern.search(text_norm) for pattern in QUALITY_RANKING.values())
     ):
         return None
+    if re.search(r"程序|RAPID|源码", text_norm) and re.search(r"分析|评审|审查|检查|解读|评估|改进", text_norm):
+        return None
     if re.search(r"优化|采样|坐标|走位|时长|节拍|行号|连上|联机|离线|掉线|点位值|读数|数值|"
                  r"(?:六轴|关节|PLC|机器人程序|TCP|轨迹|点云|后端通信).{0,8}记录", text_norm):
         return None

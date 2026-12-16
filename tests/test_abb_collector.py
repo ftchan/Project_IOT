@@ -23,7 +23,7 @@ from server.operation import Workcell
 
 
 @contextmanager
-def mock_abb_rws(group=None, *, gripper=None, dispense=None, mode="AUTO", joint=None, faults=None, requests=None):
+def mock_abb_rws(group=None, *, gripper=None, dispense=None, mode="AUTO", joint=None, faults=None, requests=None, modules=None):
     rapid_source = "\n".join([
         "MODULE MainModule",
         "  PROC main()",
@@ -92,6 +92,10 @@ def mock_abb_rws(group=None, *, gripper=None, dispense=None, mode="AUTO", joint=
                 body = xml_state("ios-signal", title="Local/DSQC/do_jiazhua", name="do_jiazhua", type="DO", lvalue=gripper[0])
             elif path.endswith("/signals/Local/DSQC/DO10_3") and dispense:
                 body = xml_state("ios-signal", title="Local/DSQC/DO10_3", name="DO10_3", type="DO", lvalue=dispense[0])
+            elif path.endswith("/rw/rapid/modules") and modules is not None:
+                body = json.dumps({"_embedded": {"_state": [
+                    {"_type": "rap-module-info-li", "name": name, "type": "ProgMod"} for name in modules
+                ]}}).encode()
             elif path.endswith("/program/modules/MainModule") and "resource=module-text" in parts.query:
                 body = rapid_source.encode("utf-8")
             else:

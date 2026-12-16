@@ -1,3 +1,5 @@
+import { preload } from "react-dom";
+import { previewUrls } from "./scene/previewModels";
 import { localHost } from "./ui/assistantLan";
 import xiaozhiLogo from "./assets/xiaozhi-logo.svg";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -34,7 +36,8 @@ const Blueprint = lazy(() => import("./ui/Blueprint").then(module => ({ default:
 const Communication = lazy(() => import("./ui/Communication").then(module => ({ default: module.Communication })));
 const Exchange = lazy(() => import("./ui/Exchange").then(module => ({ default: module.Exchange })));
 const DeveloperWorkbench = lazy(() => import("./vision/VisionWorkbench").then(module => ({ default: module.DeveloperWorkbench })));
-const SceneCanvas = lazy(() => import("./scene/SceneCanvas").then(module => ({ default: module.SceneCanvas })));
+const loadScene = () => import("./scene/SceneCanvas");
+const SceneCanvas = lazy(() => loadScene().then(module => ({ default: module.SceneCanvas })));
 const XiaozhiReporter = lazy(() => import("./ui/XiaozhiReporter"));
 const KnowledgePage = lazy(() => import("./knowledge/KnowledgePage"));
 const AnnotationStudio = lazy(() => import("./annotation/Studio"));
@@ -226,6 +229,19 @@ function WorkspaceApp({ fragment, setFragment }: { fragment: string; setFragment
   const liveTraceId = liveFrame?.cycleId || workcell?.liveCycleId || undefined;
   const playback = player.playback;
   const showScene = route === "monitor" || (route === "replay" && !viewingPointCloud) || route === "editor";
+  // Fetch the renderer while the workspace and monitor UI load. Keep WebGL creation after paint.
+  useEffect(() => {
+    if (showScene) void loadScene().catch(() => {}); // SceneCanvas handles a failed import on mount.
+  }, [showScene]);
+  useEffect(() => {
+    if (route !== "monitor" || !sceneReady) return;
+    let current = true;
+    void previewUrls(active).then(urls => {
+      if (!current) return;
+      for (const url of urls) preload(url, { as: "fetch", crossOrigin: "anonymous", fetchPriority: "low" });
+    });
+    return () => { current = false; };
+  }, [route, sceneReady, active]);
   const startScene = useCallback(() => setSceneRequested(true), []);
   const latestIsHistory = cycles.length > 0 && traceRecord === null &&
     (telemetry?.operation === "idle" || connection === "offline");
@@ -836,13 +852,13 @@ function WorkspaceApp({ fragment, setFragment }: { fragment: string; setFragment
       {workspace === "developer"
         ? <section className="workspace-panel" aria-label="AI 实验室">{page}</section>
         : <TabsContent value={workspace} className="workspace-panel">{page}</TabsContent>}
-      {local && <LoadBoundary fallback={null}>
+      {local && (!monitorLoading || hasMonitorVoice) && <LoadBoundary fallback={null}>
         <Suspense fallback={null}>
           <MonitorAssistant
             workspace={assistantLink}
             viewRequest={viewRequest}
             connection={connection}
-            active={!monitorLoading || hasMonitorVoice}
+            active
             visible={!monitorLoading}
             frame={route === "replay" ? sectionFrame : frame}
             contextCycleId={route === "replay" ? displayedTraceId ?? undefined : undefined}

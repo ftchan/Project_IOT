@@ -15,7 +15,8 @@ import { GantryFollower, type GantryPose } from "../sim/gantryFeedback";
 import { WORKCELL_BINDINGS, readBoundAction } from "../sim/workcellIo";
 import type { BlueprintLiveTelemetry, BlueprintProgram, BlueprintRunStatus } from "../blueprint/types";
 import { isRobotIoAddress } from "../blueprint/plcMemoryMap";
-import { ASSETS, DEFAULT_WORKBENCH_ID, FINISHED_BOX, WASTE_TRAY, getAssetFile, modelUrl, referencedModels, ROBOT_MODEL, sceneRobotJoints, usesRobotTool, type Asset, type AssetKind, type Instance, type Quaternion as Rotation, type SceneBundle } from "./document";
+import { previewUrl } from "./previewModels";
+import { DEFAULT_WORKBENCH_ID, FINISHED_BOX, WASTE_TRAY, getAssetFile, modelUrl, referencedModels, ROBOT_MODEL, sceneRobotJoints, usesRobotTool, type Asset, type AssetKind, type Instance, type Quaternion as Rotation, type SceneBundle } from "./document";
 import { BlueprintRunner, type ChoreographyScene } from "./BlueprintChoreography";
 import { Conveyor, Dispenser, Gantry, Robot, UV_BOARD_YAW, VisionCamera, type WristTool } from "./devices";
 import { canPlaceInWasteTray, infeedSensorPosition, WorkpieceMotion } from "./workpieceMotion";
@@ -204,13 +205,11 @@ function matteBumpTexture() {
   return texture;
 }
 
-function fetchModel(asset: Asset, bundle: SceneBundle, usePreview: boolean) {
-  const name = asset.filename;
-  const builtinName = usePreview && name && ASSETS.some(entry => entry.id === asset.id && entry.filename === name) ? name : undefined;
-  const preview = builtinName ? "/models/monitor/" + encodeURIComponent(builtinName) : "";
+async function fetchModel(asset: Asset, bundle: SceneBundle, usePreview: boolean) {
+  const preview = usePreview ? await previewUrl(asset) : "";
   const file = getAssetFile(bundle, asset);
   if (file) {
-    const original = builtinName ? previewOriginals[builtinName] : undefined;
+    const original = preview && asset.filename ? previewOriginals[asset.filename] : undefined;
     const subtle = globalThis.crypto?.subtle;
     const variant = original?.size === file.size && subtle ? preview : "";
     let variants = fileModels.get(file);

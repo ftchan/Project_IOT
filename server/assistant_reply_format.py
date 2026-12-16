@@ -10,6 +10,7 @@ FORMAT_INSTRUCTION = (
     "时刻使用二十四小时制和中文点、分、秒，例如八点三十分。按记录的当地时刻表达，省略时区名称、时区偏移和钟表数字之间的冒号。"
     "质检播报说观察结果和复核建议。"
 )
+ANALYSIS_FORMAT_INSTRUCTION = FORMAT_INSTRUCTION.replace("舍去不足一秒的部分", "保留有效小数，非零差值不能舍为零")
 PRODUCTION_REPORT_INSTRUCTION = (
     "质检和作业汇报只写记录中的判定、检测指标与有依据的复核建议。略去运行模式、图片来源和是否实拍的说明。"
     "使用‘图像检测’描述图片分析，保持图像检测与作业判定的区别。"
@@ -128,7 +129,7 @@ def format_clock(match):
     return f"{date}{hour}点{minute}分" + (f"{second}秒" if match["seconds"] else "")
 
 
-def format_value(match):
+def format_value(match, *, precise=False):
     if match["hours"] is not None:
         return format_clock(match)
     if match["standalone"]:
@@ -137,6 +138,10 @@ def format_value(match):
     seconds_divisor = DURATION_UNITS.get(unit)
     if seconds_divisor is None:
         return f"{number} {MEASUREMENT_UNITS[unit]}"
+    if precise:
+        value = number.replace(",", "")
+        if len(value) < 20:
+            return format_duration(float(value) / seconds_divisor)
     whole = number.lstrip("+-").replace(",", "").partition(".")[0]
     seconds = int(whole or "0") // seconds_divisor
     return format_duration(-seconds if number.startswith("-") else seconds)
@@ -158,11 +163,11 @@ def report_lines(text):
     return re.sub(r"(?<=[。！？])[ \t]*(?=[^\s。！？…」”）])", "\n", text.rstrip(), count=3)
 
 
-def format_assistant_reply(text, *, partial=False, production_report=False):
+def format_assistant_reply(text, *, partial=False, production_report=False, precise=False):
     if partial:
         for pattern in (REPORT_TERM_TAIL, VALUE_TAIL):
             if tail := pattern.search(text):
                 text = text[:tail.start()]
         if production_report and (tail := REPORT_SOURCE_TAIL.search(text)):
             text = text[:tail.start()]
-    return REPLY_VALUE.sub(format_value, report_wording(text, production_report=production_report))
+    return REPLY_VALUE.sub(lambda match: format_value(match, precise=precise), report_wording(text, production_report=production_report))

@@ -24,7 +24,7 @@
   display: flex;
   flex-direction: column;
   height: calc(100dvh - var(--lab-top) - var(--edge));
-  padding: 0 14px clamp(116px, 100dvh - 590px, 180px);
+  padding: 0 14px;
   overflow-y: auto;
   background: var(--ef-panel);
   border: 1px solid var(--ef-rule);
@@ -52,7 +52,7 @@
   gap: 22px;
   padding-top: 22px;
 }
-/* On short displays, scroll the links above the floating assistant. */
+/* Keep the heading visible when the tool list overflows. */
 @media (min-width: 901px) {
   .lab-tools { min-height: 0; overflow-y: auto; }
 }
