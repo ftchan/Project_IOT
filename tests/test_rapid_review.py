@@ -8,7 +8,7 @@ from unittest.mock import patch
 from fastapi import HTTPException
 
 from server import rapid_review
-from server.abb_collector import AbbCollectorManager, RwsPollingCache
+from server.abb_collector import AbbCollectorManager, AbbCollectorUpdate, RwsPollingCache, fetch_rapid_module
 from server.operation import AbbProgramSource, Workcell, PlcObservation, AbbObservation
 from server.operation_archive import OperationArchive
 from server.operation_assistant import assistant_router, OperationQuestion
@@ -66,6 +66,47 @@ class RapidReviewTest(TestCase):
             with self.assertRaises(HTTPException):
                 manager.review_sources()
             self.assertEqual(len(requests), 1)
+
+    def test_manual_review_uses_fresh_modules_and_checks_edits_before_sending(self):
+        source = ["MODULE MainModule\nPROC main()\n! original\nENDPROC\nENDMODULE"]
+        with mock_abb_rws(mode="MANR", modules=["MainModule"], source=source) as url, patch(
+            "server.operation_assistant.request_completion", return_value=(ANSWER, "stop")
+        ) as send:
+            self.addCleanup(self.collector.stop)
+            self.collector.update(AbbCollectorUpdate(url=url, user="", password=""))
+            self.assertEqual(self.collector.test()["programLines"], 5)
+            source[0] = source[0].replace("original", "edited")
+            self.ask(OperationQuestion(question=QUESTION))
+            send.assert_called_once()
+            self.assertEqual(json.loads(send.call_args.args[2])["source"][0]["lines"][2], "3|! edited")
+            send.reset_mock()
+
+            def edit_after_read(*args, **kwargs):
+                result = fetch_rapid_module(*args, **kwargs)
+                source[0] = source[0].replace("edited", "new")
+                return result
+
+            with patch("server.abb_collector.fetch_rapid_module", side_effect=edit_after_read):
+                result = self.ask(OperationQuestion(question=QUESTION))
+            self.assertIn("源码已变化", result["answer"]["text"])
+            send.assert_not_called()
+            self.collector.stop()
+
+    def test_only_stable_modes_can_read_programs(self):
+        mode = ["MANF"]
+        with mock_abb_rws(mode=mode, modules=["MainModule"]) as url, patch.object(self.collector, "_active", return_value=True):
+            m = self.collector
+            m.config = m.config.model_copy(update={"url": url})
+            m.connected = True
+            m._review_session = (m.config, self.cell.live_access_token(), RwsPollingCache())
+            for name in ("MANF", "MANUAL", "AUTO_CH", "MANF_CH", "INIT", ""):
+                mode[0] = name
+                m._last_result = {"opMode": name}
+                if name in ("MANF", "MANUAL"):
+                    self.assertEqual(len(m.review_sources()[0]), 1)
+                else:
+                    with self.assertRaises(HTTPException):
+                        m.review_sources()
 
     def test_no_source_or_local(self):
         with patch("server.operation_assistant.request_completion") as send:

@@ -158,6 +158,7 @@ interface AbbFrame {
   line?: number;
   statement?: string;
   programRevision?: string;
+  programSync?: "denied" | "mode" | "pending" | "unavailable";
 }
 
 export interface AbbLiveData extends AbbFrame {

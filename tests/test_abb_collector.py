@@ -23,7 +23,7 @@ from server.operation import Workcell
 
 
 @contextmanager
-def mock_abb_rws(group=None, *, gripper=None, dispense=None, mode="AUTO", joint=None, faults=None, requests=None, modules=None):
+def mock_abb_rws(group=None, *, gripper=None, dispense=None, mode="AUTO", joint=None, faults=None, requests=None, modules=None, source=None):
     rapid_source = "\n".join([
         "MODULE MainModule",
         "  PROC main()",
@@ -97,7 +97,7 @@ def mock_abb_rws(group=None, *, gripper=None, dispense=None, mode="AUTO", joint=
                     {"_type": "rap-module-info-li", "name": name, "type": "ProgMod"} for name in modules
                 ]}}).encode()
             elif path.endswith("/program/modules/MainModule") and "resource=module-text" in parts.query:
-                body = rapid_source.encode("utf-8")
+                body = (source[0] if source else rapid_source).encode("utf-8")
             else:
                 self.send_response(404)
                 self.end_headers()
@@ -160,7 +160,7 @@ class AbbLiveIntegrationTests(unittest.TestCase):
             faults.clear()
             self.assertTrue(poll_abb_once(client, url, cache=RwsPollingCache()).tcpValid)
 
-    def test_manual_mode_and_connection_test_share_the_collector_without_reading_source(self):
+    def test_manual_mode_and_connection_test_share_live_source(self):
         requests = []
         with TemporaryDirectory() as tmp, mock_abb_rws(mode="MANR", requests=requests) as url:
             cell = Workcell(Path(tmp) / "workcell.json")
@@ -173,36 +173,64 @@ class AbbLiveIntegrationTests(unittest.TestCase):
                 with patch("server.abb_collector.build_rws_client", side_effect=AssertionError("extra session")):
                     result = manager.test(cfg)
                     self.assertTrue(result["shared"])
-                    self.assertEqual(result["programLines"], 0)
+                    self.assertEqual(result["programLines"], 7)
                     self.assertEqual(cell.snapshot()["abbLive"]["line"], 4)
-                self.assertFalse(any("/modules" in path or "/fileservice" in path or "/program" in path
-                                     for path in requests))
+                    self.assertEqual(cell.snapshot()["abbLive"]["statement"], "MoveJ pHome, v500, z20, tool0;")
+                self.assertEqual(sum("/program/modules/MainModule" in path for path in requests), 1)
+                self.assertFalse(any("/fileservice" in path for path in requests))
                 manager.update(AbbCollectorUpdate(enabled=False))
                 self.assertFalse(manager.active())
-                self.assertEqual(manager.test()["programLines"], 0)
+                self.assertEqual(manager.test()["programLines"], 7)
             finally:
                 manager.stop()
 
-    def test_teaching_drops_cached_program_but_keeps_the_live_line(self):
+    def test_teaching_refreshes_edits_and_drops_incomplete_source(self):
         mode = ["AUTO"]
-        with TemporaryDirectory() as tmp, mock_abb_rws(mode=mode) as url:
+        source = ["MODULE MainModule\n  PROC main()\n    ! before\n    ! old\n  ENDPROC\nENDMODULE"]
+        with TemporaryDirectory() as tmp, mock_abb_rws(mode=mode, source=source) as url:
             cell = Workcell(Path(tmp) / "workcell.json")
             manager = AbbCollectorManager(cell, Path(tmp) / "abb.json")
             cache = RwsPollingCache()
             with patch("server.abb_collector.RwsPollingCache", return_value=cache):
                 try:
                     manager.update(AbbCollectorUpdate(url=url, user="", password=""))
-                    self.assertEqual(manager.test()["programLines"], 7)
-                    self.assertIn("statement", cell.snapshot()["abbLive"])
+                    self.assertEqual(manager.test()["programLines"], 6)
+                    revision = cell.get_abb_program()["revision"]
                     mode[0] = "MANR"
+                    source[0] = source[0].replace("! old", "! edited")
                     cache.resources.pop("opmode")
-                    self.assertEqual(manager.test()["programLines"], 0)
+                    self.assertEqual(manager.test()["programLines"], 6)
+                    self.assertNotEqual(revision, cell.get_abb_program()["revision"])
+                    self.assertEqual(cell.snapshot()["abbLive"]["statement"], "! edited")
+                    source[0] = source[0].replace("ENDMODULE", "")
+                    with patch("server.abb_collector.SOURCE_REFRESH_INTERVAL", 0):
+                        self.assertEqual(manager.test()["programLines"], 0)
+                    self.assertEqual(cell.snapshot()["abbLive"]["programSync"], "unavailable")
                     live = cell.snapshot()["abbLive"]
                     self.assertEqual(live["line"], 4)
                     self.assertNotIn("statement", live)
                     self.assertIsNone(cell.get_abb_program())
                 finally:
                     manager.stop()
+
+    def test_manual_read_denial_keeps_pointer_and_stops_retries(self):
+        requests = []
+        path = "/rw/rapid/modules/MainModule"
+        with TemporaryDirectory() as tmp, mock_abb_rws(
+            mode="MANR", requests=requests, faults={path: (403, 0)}
+        ) as url:
+            cell = Workcell(Path(tmp) / "workcell.json")
+            manager = AbbCollectorManager(cell, Path(tmp) / "abb.json")
+            try:
+                with self.assertLogs("server.abb_collector", level="WARNING"):
+                    manager.update(AbbCollectorUpdate(url=url, user="", password=""))
+                    self.assertEqual(manager.test()["programLines"], 0)
+                self.assertEqual(manager.test()["line"], 4)
+                self.assertEqual(cell.snapshot()["abbLive"]["programSync"], "denied")
+                self.assertEqual(sum(p.startswith(path) for p in requests), 1)
+                self.assertFalse(any("/fileservice" in p for p in requests))
+            finally:
+                manager.stop()
 
     def test_module_denial_stops_file_probes_without_disabling_the_pointer(self):
         requests = []

@@ -48,6 +48,8 @@ DEFAULT_ABB_URL = "http://192.168.125.1"
 RWS_TIMEOUT = 2.2
 RWS_OPTIONAL_TIMEOUT = 0.25
 RWS_SAMPLE_BUDGET = 1.0
+SOURCE_MODES = ("AUTO", *manual_robot_modes)
+SOURCE_REFRESH_INTERVAL = 10.0
 MANUAL_OUTPUT_INTERVAL = 0.12
 MAX_RWS_BYTES = 2 * 1024 * 1024
 MIN_MOTION_INTERVAL = 0.4
@@ -796,8 +798,9 @@ class AbbCollectorManager:
             if not session or not self.connected or not self._active():
                 raise HTTPException(409, "ABB 采集器未连接，无法读取 RAPID 源码。")
             cfg, access, cache = session
-            if not cfg.task or self._last_result.get("opMode") != "AUTO":
-                raise HTTPException(409, "仅在已配置 RAPID 任务且控制器处于自动模式时读取源码。")
+            expected_mode = self._last_result.get("opMode")
+            if not cfg.task or expected_mode not in SOURCE_MODES:
+                raise HTTPException(409, "请确认已配置 RAPID 任务且机器人处于稳定的手动或自动模式。")
         if {"source", "program"} & cache.denied.keys():
             raise HTTPException(403, "控制器已拒绝程序读取，请核对 RWS 权限。")
 
@@ -810,14 +813,14 @@ class AbbCollectorManager:
         def check_session():
             if (cfg is not self.config or access != self.workcell.live_access_token() or not self.connected
                     or session[2] is not self._review_session[2] or not self._active()
-                    or self._last_result.get("opMode") != "AUTO"):
+                    or self._last_result.get("opMode") != expected_mode):
                 raise HTTPException(409, "机器人连接或模式已改变，本次源码评审取消。")
 
         def check_mode():
             check_session()
             mode = rws_optional_state(panel, base + "/rw/panel/opmode", "pnl-opmode")
-            if not mode or mode.get("opmode", "").strip().upper() != "AUTO":
-                raise HTTPException(409, "未确认机器人处于自动模式，已停止读取源码。")
+            if not mode or mode.get("opmode", "").strip().upper() != expected_mode:
+                raise HTTPException(409, "无法确认机器人模式保持一致，请待模式稳定后重试。")
 
         check_mode()
         modules = rws_modules(client, base, cfg.task)
@@ -847,8 +850,24 @@ class AbbCollectorManager:
                 sources.append(source)
             else:
                 missing.append(name)
+        # Teaching edits need not change the program name. Validate the whole
+        # snapshot again before allowing any of its contents into an AI request.
+        if expected_mode in manual_robot_modes and sources:
+            if "source" in cache.denied:
+                raise HTTPException(403, "控制器拒绝读取，无法复核手动模式下的源码版本。")
+            check_mode()
+            current = rws_modules(client, base, cfg.task)
+            if sorted(row.get("name", "").strip() for row in current) != sorted(names):
+                raise HTTPException(409, "读取期间模块清单已变化，请完成编辑后重新评审。")
+            for source in sources:
+                check_session()
+                verified = fetch_rapid_module(client, base, cfg.task, source.module,
+                                              program_name=program, live_complete=True)
+                if not verified or verified.revision != source.revision:
+                    raise HTTPException(409, "手动模式下源码已变化或无法复核，请完成编辑后重新评审。")
+            check_mode()
         check_session()
-        if program and "source" not in cache.denied and time.monotonic() < deadline:
+        if program and "source" not in cache.denied:
             if program != rws_active_program_name(client, base, cfg.task):
                 raise HTTPException(409, "评审期间无法确认程序一致，请重新提问。")
         check_session()
@@ -886,11 +905,12 @@ class AbbCollectorManager:
         if access != self.workcell.live_access_token():
             raise HTTPException(409, "实时接入已切换，请重试。")
         program_source = None
-        if obs.task and obs.module and obs.opMode == "AUTO":
+        if obs.task and obs.module and obs.opMode in SOURCE_MODES:
             source_client = RwsReadBudget(client, started + RWS_SAMPLE_BUDGET, cache.denied, source=True)
             prog_name = rws_active_program_name(source_client, cfg.url.rstrip("/"), obs.task)
             program_source = fetch_rapid_module(
                 source_client, cfg.url.rstrip("/"), obs.task, obs.module, obs.routine or "", program_name=prog_name,
+                live_complete=obs.opMode in manual_robot_modes,
             )
         if access != self.workcell.live_access_token():
             raise HTTPException(409, "实时接入已切换，请重试。")
@@ -921,6 +941,7 @@ class AbbCollectorManager:
         client_access = None
         cache = None
         programs = {}
+        source_mode = None
         failures = 0
         while not self._stop.is_set():
             self._wake.clear()
@@ -952,26 +973,34 @@ class AbbCollectorManager:
                     continue
 
                 source = None
-                # Keep the live pointer, but do not probe module/file services
-                # during teaching or attach pre-edit code to new line numbers.
-                if obs.opMode != "AUTO":
+                # Never reuse a saved file or a previous mode's snapshot during teaching.
+                if source_mode != obs.opMode:
                     programs.clear()
-                elif obs.task and obs.module:
+                    self._program_fetched_at = 0.0
+                    source_mode = obs.opMode
+                manual = obs.opMode in manual_robot_modes
+                if obs.opMode in SOURCE_MODES and obs.task and obs.module:
                     mod_key = (obs.task, obs.module)
                     fetched_at, source = programs.get(mod_key, (0.0, None))
-                    refresh = (not fetched_at or (source is None and now - fetched_at >= 60.0) or
-                               (not obs.running and now - fetched_at >= 300.0))
+                    age = now - fetched_at
+                    if manual:
+                        refresh = not fetched_at or age >= SOURCE_REFRESH_INTERVAL
+                        if refresh or "source" in cache.denied:
+                            source = None
+                    else:
+                        refresh = (not fetched_at or (source is None and age >= 60.0) or
+                                   (not obs.running and age >= 300.0))
                     deadline = started + RWS_SAMPLE_BUDGET
                     if ("source" not in cache.denied and refresh
                             and deadline - time.monotonic() >= RWS_OPTIONAL_TIMEOUT and
-                            (not self._program_fetched_at or now - self._program_fetched_at >= 10.0)):
+                            (not self._program_fetched_at or now - self._program_fetched_at >= SOURCE_REFRESH_INTERVAL)):
                         self._program_fetched_at = now
                         try:
                             base = cfg.url.rstrip("/")
                             program_client = RwsReadBudget(client, deadline, cache.denied, source=True)
                             prog_name = rws_active_program_name(program_client, base, obs.task)
                             source = fetch_rapid_module(program_client, base, obs.task, obs.module, obs.routine or "",
-                                                       program_name=prog_name)
+                                                       program_name=prog_name, live_complete=manual)
                         except (HTTPError, URLError, OSError, ValueError, ElementTree.ParseError, json.JSONDecodeError):
                             pass  # RAPID source may be unavailable while motion telemetry is healthy.
                         programs.pop(mod_key, None)
@@ -987,6 +1016,16 @@ class AbbCollectorManager:
                             self._program_key = mod_key, source.revision
                         obs = obs.model_copy(update={"programRevision": source.revision})
 
+                if source is None and obs.task and obs.module:
+                    if "source" in cache.denied or "program" in cache.denied:
+                        status = "denied"
+                    elif obs.opMode not in SOURCE_MODES:
+                        status = "mode"
+                    elif (obs.task, obs.module) in programs:
+                        status = "unavailable"
+                    else:
+                        status = "pending"
+                    obs = obs.model_copy(update={"programSync": status})
                 if source is None and self._program_key is not None:
                     self.workcell.clear_abb_program(self._program_key[1], access=access)
                     self._program_key = None

@@ -1159,6 +1159,13 @@ function highlightRapid(line: string) {
     : text);
 }
 
+const rapidSyncHints = {
+  denied: "控制器拒绝读取程序，请在主机的机器人实时接入面板查看权限提示",
+  mode: "等待确认机器人处于稳定的手动或自动模式",
+  pending: "正在等待同步当前模块源码",
+  unavailable: "未取得可用的模块源码，采集器将自动重试",
+};
+
 const highlightedRapidPreview = RAPID_PREVIEW.map(highlightRapid);
 
 function ProgramPanel({ frame, abbLive }: { frame: Frame | null; abbLive: AbbLiveData | null }) {
@@ -1166,7 +1173,9 @@ function ProgramPanel({ frame, abbLive }: { frame: Frame | null; abbLive: AbbLiv
   const [loadedSource, setSource] = useState<AbbProgramSource | null>(null);
   const [followLine, setFollowLine] = useState(true);
   const activeLineRef = useRef<HTMLLIElement | null>(null);
-  const revision = abbLive?.programRevision ?? frame?.abb.programRevision;
+  const revision = abbLive ? abbLive.programRevision : frame?.abb.programRevision;
+  const sync = abbLive?.programSync;
+  const syncHint = sync ? rapidSyncHints[sync] : revision ? "正在加载模块源码" : "已读取当前行号，未同步模块源码";
   const source = loadedSource?.revision === revision ? loadedSource : null;
   const activeAbb = frame?.source === "live" ? frame.abb : abbLive;
   const position = frame ? rapidPosition(frame) : abbLive ? { line: abbLive.line, statement: abbLive.statement } : undefined;
@@ -1292,7 +1301,7 @@ function ProgramPanel({ frame, abbLive }: { frame: Frame | null; abbLive: AbbLiv
           <ol className="program-lines" aria-label="RAPID 当前程序行">
             <li aria-current="true">
               <span className="program-line-no">▶ {line}</span>
-              <code>{position?.statement ? highlightRapid(position.statement) : "（已读取当前行号，未同步模块源码）"}</code>
+              <code>{position?.statement ? highlightRapid(position.statement) : syncHint}</code>
             </li>
           </ol>
         )}

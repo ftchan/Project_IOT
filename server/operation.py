@@ -483,6 +483,7 @@ class AbbObservation(BaseModel):
     line: int | None = Field(default=None, ge=1)
     statement: str | None = Field(default=None, max_length=600)
     programRevision: str | None = Field(default=None, max_length=64)
+    programSync: Literal["denied", "mode", "pending", "unavailable"] | None = None
 
     @field_validator("io")
     @classmethod

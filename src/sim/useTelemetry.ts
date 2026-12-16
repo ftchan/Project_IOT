@@ -128,6 +128,7 @@ function createTelemetryFeed() {
         prevAbb?.execState !== nextAbb?.execState ||
         prevAbb?.program !== nextAbb?.program ||
         prevAbb?.line !== nextAbb?.line ||
+        prevAbb?.programSync !== nextAbb?.programSync ||
         prevAbb?.programRevision !== nextAbb?.programRevision;
       if (!prevSnapshot || connectionChanged || workcellChanged || cycleChanged || framePresenceChanged ||
           operationChanged || abbImportantChanged || announcementChanged || operationAnnouncementChanged || triggerChanged) {
