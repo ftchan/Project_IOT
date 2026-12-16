@@ -26,7 +26,7 @@ function Help() {
         <button className="lens-icon" aria-label="关闭" onClick={() => dialog.current?.close()}><X size={18} /></button>
       </header>
       <h3>采集照片</h3>
-      <p>上传 JPEG 或 PNG，或选择相机拍摄。检查缩略图，勾选需要的照片后加入待标注。首次打开的示例需保存后才会加入样本库。</p>
+      <p>上传 JPEG 或 PNG，或选择相机拍摄。检查缩略图，勾选需要的照片后加入待标注。</p>
       <p>已入库的照片可在「标注工作台」点击「导出 ZIP」，勾选原图后下载。在「图像采集」点击「导入 ZIP」即可读取照片。</p>
       <h3>标注电路板和电容</h3>
       <p>从板子左上角开始，顺时针点击四角。分别在蓝色、绿色电容金属顶盖的中心按下，向外拖到边缘。可以拖动控制点，或在右侧调整像素值。</p>
@@ -67,7 +67,7 @@ export default function Studio({ fragment, markDirty }: { fragment: string; mark
     return () => { document.title = previous; };
   }, []);
 
-  const list = data?.example ? [data.example] : data?.samples ?? [];
+  const list = data?.samples ?? [];
   const current = list.find(item => item.id === params.get("id")) ?? list.find(item => !item.split) ?? list[0];
   const open = (id: string) => { location.hash = "annotate?id=" + id; };
 
@@ -75,8 +75,7 @@ export default function Studio({ fragment, markDirty }: { fragment: string; mark
     const saved = await api.save(current, marks);
     markDirty(false);
     const following = next ? list[list.findIndex(item => item.id === id) + 1] : undefined;
-    if (id === "example") setMessage("示例已保存至样本库");
-    else if (next && !following) setMessage("已保存最后一张，可前往数据集与训练");
+    if (next && !following) setMessage("已保存最后一张，可前往数据集与训练");
     if (location.hash !== "#" + fragment) return;
     if (following || id !== saved.id || !params.has("id")) open(following?.id ?? saved.id);
     await reload();
@@ -110,9 +109,8 @@ export default function Studio({ fragment, markDirty }: { fragment: string; mark
         open(items[0].id);
       }} />
       : view === "dataset" ? <DatasetPage data={data} update={setData} open={open} experiment={params.get("mode") === "experiment"} />
-      : current ? <Editor key={current.id} samples={list} selected={current} onDirty={markDirty}
-        onSelect={open} onSave={save} />
-      : <div className="lens-state"><a className="lens-button primary" href="#annotate?view=capture">添加照片</a></div>}
+      : <Editor key={current?.id ?? "empty"} samples={list} selected={current} onDirty={markDirty}
+        onSelect={open} onSave={save} />}
     {message && <div className="lens-toast" role="status"><Check size={17} />{message}</div>}
   </div>;
 }

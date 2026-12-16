@@ -87,6 +87,8 @@
   user-select: none;
 }
 .le-art { display: block; min-width: 0; width: 100%; height: 100%; overflow: hidden; touch-action: none; cursor: crosshair; }
+.le-art[data-tool="empty"] { cursor: default; touch-action: auto; }
+.le-editor [inert] { opacity: 0.55; }
 .le-art[data-tool="pan"], .le-art[data-tool="pointer"] { cursor: grab; }
 .le-art:is([data-tool="pan"], [data-tool="pointer"]):active { cursor: grabbing; }
 .le-art[data-tool="pointer"] [data-object] { cursor: move; }

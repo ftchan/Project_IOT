@@ -182,3 +182,19 @@ test("adjusting controls and panning use the same original-image coordinates", a
     board: [[50, 30], ...board.slice(1)], blue: { x: 130, y: 120, r: 40 },
   });
 });
+
+test("empty library keeps the editor layout without loading or editing a sample", async t => {
+  const { find, pointer, key, saves, dirty } = await render(t, { selected: undefined, samples: [] });
+  assert.equal(find(".le-page").textContent.trim(), "0 / 0");
+  assert.ok(find(".le-palette[inert]"));
+  assert.ok(find(".le-details[inert]"));
+  assert.ok(find(".le-save button").disabled);
+  assert.ok(find(".le-export").disabled);
+  assert.equal(find(".le-tray a").getAttribute("href"), "#annotate?view=capture");
+  assert.equal(find(".le-art image"), null);
+  assert.equal(find(".le-hint"), null);
+  await pointer("pointerdown", [10, 10]);
+  await key("s", { ctrlKey: true });
+  assert.deepEqual(saves, []);
+  assert.ok(!dirty.includes(true));
+});

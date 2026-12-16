@@ -24,7 +24,6 @@ type Shot = {
 type Props = { onImported(samples: Sample[]): void; onDirty(dirty: boolean): void };
 const examples = [
   { variant: "before", label: "涂胶前", filename: "pcb-capacitors-before.jpg" },
-  { variant: "after", label: "涂胶后", filename: "pcb-capacitors-reference.png" },
 ] as const;
 
 function reason(error: unknown) {
@@ -70,7 +69,7 @@ export default function Capture({ onImported, onDirty }: Props) {
   const [focusUrl, setFocusUrl] = useState("");
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState("");
-  const [compressionMode, setCompressionMode] = useState("original");
+  const [compressionMode, setCompressionMode] = useState("light");
   const compression = compressionOptions.find(option => option.value === compressionMode)?.settings;
   const [timed, setTimed] = useState(false);
   const [delay, setDelay] = useState(2);

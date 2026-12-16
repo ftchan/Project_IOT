@@ -44,7 +44,6 @@ export type TrainingRecord = Omit<Model, "results"> & {
 export type Dataset = {
   trainingMs?: number;
   samples: Sample[];
-  example?: Sample;
   model: Model | null;
   active: number | null;
   history: TrainingRecord[];

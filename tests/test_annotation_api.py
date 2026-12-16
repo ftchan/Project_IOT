@@ -386,7 +386,8 @@ class AnnotationTests(unittest.TestCase):
     def test_train_holdout_and_activate_preview_only(self):
         state = self.call("GET")
         self.assertEqual(state["samples"], [])
-        example = self.call("PUT", "/samples/example", {"revision": 0, "marks": state["example"]["marks"]})
+        self.assertNotIn("example", state)
+        example = self.call("PUT", "/samples/example", {"revision": 0, "marks": annotation_api.EXAMPLE["marks"]})
         self.assertEqual(example["split"], "train")
         path = "/samples/" + self.upload()["id"]
         suggested = self.call("POST", path + "/suggest")

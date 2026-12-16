@@ -19,7 +19,7 @@ const missing = (marks: Marks) => targets.find(key => key === "board" ? marks.bo
 
 type EditorProps = {
   samples: Sample[];
-  selected: Sample;
+  selected?: Sample;
   onSelect(id: string): void;
   onSave(id: string, marks: Marks, next: boolean): Promise<void>;
   onDirty(dirty: boolean): void;
@@ -89,11 +89,13 @@ function PixelField({ label, value, onEdit }: { label: string; value: number; on
 }
 
 export default function Editor({ samples, selected, onSave, onSelect, onDirty }: EditorProps) {
-  const { width, height, id } = selected;
+  const id = selected?.id ?? "";
+  const dimensions = selected ?? { width: 1, height: 1 };
+  const { width, height } = dimensions;
   const index = samples.findIndex(s => s.id === id);
-  const [history, setHistory] = useState<Marks[]>([selected.marks]);
+  const [history, setHistory] = useState<Marks[]>([selected?.marks ?? {}]);
   const [step, setStep] = useState(0);
-  const [baseline, setBaseline] = useState(selected.marks);
+  const [baseline, setBaseline] = useState(selected?.marks ?? {});
   const saved = history[step];
   const [preview, setPreview] = useState<Marks>();
   const marks = preview ?? saved;
@@ -110,7 +112,7 @@ export default function Editor({ samples, selected, onSave, onSelect, onDirty }:
   const fit = Math.max(0.001, Math.min((size[0] - 16) / width, (size[1] - 16) / height));
   const center: Point = [size[0] / 2, size[1] / 2];
   const view = adjusted ?? { scale: fit, x: center[0] - width * fit / 2, y: center[1] - height * fit / 2 };
-  const image = imageUrl(id);
+  const image = selected ? imageUrl(id) : undefined;
   const dirty = JSON.stringify(saved) !== JSON.stringify(baseline);
   const badBoard = marks.board?.length === 4 && !validBoard(marks.board);
   const allHidden = targets.every(key => hidden[key]);
@@ -176,7 +178,7 @@ export default function Editor({ samples, selected, onSave, onSelect, onDirty }:
       const next = { ...saved };
       if (!next.board?.length && !locks.board && found.board?.length === 4) next.board = found.board;
       for (const key of lids) {
-        if (!next[key] && !locks[key] && found[key]) next[key] = fitLid(found[key], selected);
+        if (!next[key] && !locks[key] && found[key]) next[key] = fitLid(found[key], dimensions);
       }
       commit(next);
       advance(next);
@@ -204,11 +206,11 @@ export default function Editor({ samples, selected, onSave, onSelect, onDirty }:
   }
 
   function zoom(factor: number, at = center) {
-    if (!gesture.current) setAdjusted(zoomAt(view, clamp(view.scale * factor, fit * 0.5, fit * 12), at));
+    if (selected && !gesture.current) setAdjusted(zoomAt(view, clamp(view.scale * factor, fit * 0.5, fit * 12), at));
   }
 
   function pointerDown(event: PointerEvent<SVGSVGElement>) {
-    if (gesture.current || busy || event.button > 1) return;
+    if (!selected || gesture.current || busy || event.button > 1) return;
     if (event.button === 1) event.preventDefault();
     const local = position(event);
     const at = pixel(local, view);
@@ -220,12 +222,12 @@ export default function Editor({ samples, selected, onSave, onSelect, onDirty }:
       gesture.current = { ...base, at: local, action: "pan" };
     } else if (tool === "board" && !locks.board) {
       const points = marks.board?.length === 4 ? [] : marks.board ?? [];
-      const next = { ...marks, board: [...points, inside(at, selected)] };
+      const next = { ...marks, board: [...points, inside(at, dimensions)] };
       commit(next);
       if (next.board.length === 4) advance(next);
       return;
     } else if ((tool === "blue" || tool === "green") && !locks[tool]) {
-      const [x, y] = inside(at, selected, 2);
+      const [x, y] = inside(at, dimensions, 2);
       const circle = { x, y, r: 2 };
       gesture.current = { ...base, action: "radius", key: tool, lid: circle };
       setPreview({ ...saved, [tool]: circle });
@@ -253,12 +255,12 @@ export default function Editor({ samples, selected, onSave, onSelect, onDirty }:
     }
     const p = pixel(local, g.view);
     let next: Marks;
-    if (g.action === "vertex") next = corner(saved, g.index, p, selected);
-    else if (g.action === "move") next = translate(saved, g.key, p[0] - g.at[0], p[1] - g.at[1], selected);
+    if (g.action === "vertex") next = corner(saved, g.index, p, dimensions);
+    else if (g.action === "move") next = translate(saved, g.key, p[0] - g.at[0], p[1] - g.at[1], dimensions);
     else {
       const r = Math.hypot(p[0] - g.lid.x, p[1] - g.lid.y);
       if (end && r < 2) return;
-      next = { ...saved, [g.key]: fitLid({ ...g.lid, r }, selected) };
+      next = { ...saved, [g.key]: fitLid({ ...g.lid, r }, dimensions) };
       if (end && tool !== "pointer") advance(next);
     }
     if (end) commit(next);
@@ -272,7 +274,7 @@ export default function Editor({ samples, selected, onSave, onSelect, onDirty }:
   }
 
   const shortcut = useEffectEvent((e: KeyboardEvent) => {
-    if (busy || e.defaultPrevented || e.isComposing || e.altKey || (e.target as HTMLElement)?.closest?.("input,select,textarea,dialog,[contenteditable=true]")) return;
+    if (!selected || busy || e.defaultPrevented || e.isComposing || e.altKey || (e.target as HTMLElement)?.closest?.("input,select,textarea,dialog,[contenteditable=true]")) return;
     const key = e.key.toLowerCase();
     if (key === "escape") return cancel();
     if (gesture.current) return;
@@ -291,7 +293,7 @@ export default function Editor({ samples, selected, onSave, onSelect, onDirty }:
     else if (key.startsWith("arrow") && !locks[active] && !hidden[active]) {
       const amount = e.shiftKey ? 10 : 1;
       commit(translate(marks, active, (Number(key === "arrowright") - Number(key === "arrowleft")) * amount,
-        (Number(key === "arrowdown") - Number(key === "arrowup")) * amount, selected));
+        (Number(key === "arrowdown") - Number(key === "arrowup")) * amount, dimensions));
     } else return;
     e.preventDefault();
   });
@@ -321,38 +323,38 @@ export default function Editor({ samples, selected, onSave, onSelect, onDirty }:
   return <div className="le-editor">
     <section className="le-workspace lens-panel" aria-label="图像标注">
       <div className="le-bar">
-        <div className="le-file"><ImageIcon size={19} /><strong title={selected.name}>{selected.name}</strong>
-          <span>{width} × {height}</span>
+        <div className="le-file"><ImageIcon size={19} /><strong title={selected?.name}>{selected?.name ?? "暂无图片"}</strong>
+          {selected && <span>{width} × {height}</span>}
         </div>
         <div className="le-page">
           <button className="lens-icon" title="上一张" disabled={!!busy || index <= 0} onClick={() => onSelect(samples[index - 1].id)}><ChevronLeft /></button>
           {index + 1} / {samples.length}
           <button className="lens-icon" title="下一张" disabled={!!busy || index >= samples.length - 1} onClick={() => onSelect(samples[index + 1].id)}><ChevronRight /></button>
         </div>
-        <div className="le-tools">
+        <div className="le-tools" inert={!selected}>
           <button className="lens-icon" title="撤销 (Ctrl / ⌘ Z)" disabled={!!busy || step === 0} onClick={() => undo(-1)}><Undo2 /></button>
           <button className="lens-icon" title="重做 (Ctrl / ⌘ Shift Z)" disabled={!!busy || step === history.length - 1} onClick={() => undo(1)}><Redo2 /></button>
           <div className="le-zoom">
             <button className="lens-icon" title="缩小 (-)" onClick={() => zoom(0.8)}><Minus /></button>
-            <button title="原始大小" onClick={() => zoom(1 / view.scale)}>{Math.round(view.scale * 100)}%</button>
+            <button title="原始大小" onClick={() => zoom(1 / view.scale)}>{selected ? Math.round(view.scale * 100) + "%" : "—"}</button>
             <button className="lens-icon" title="放大 (+)" onClick={() => zoom(1.25)}><Plus /></button>
           </div>
           <button className="lens-icon" title="适应画布 (0)" onClick={() => setAdjusted(undefined)}><Maximize /></button>
-          <PhotoExport samples={samples} current={id} disabled={!!busy} />
+          <PhotoExport samples={samples} current={id} disabled={!selected || !!busy} />
         </div>
       </div>
       <div className="le-stage">
-        <div className="le-palette" role="group" aria-label="画布工具">
+        <div className="le-palette" inert={!selected} role="group" aria-label="画布工具">
           {actions.map(({ title, icon: Icon, pressed, run }) =>
             <button key={title} title={title} className="lens-icon" onClick={run} aria-pressed={pressed}><Icon size={20} /></button>)}
         </div>
-        <svg ref={canvas} className="le-art" data-tool={tool} role="img" aria-label={tip || "拖动标注或使用方向键调整位置"}
+        <svg ref={canvas} className="le-art" data-tool={selected ? tool : "empty"} role="img" aria-label={!selected ? "空白画布" : tip || "拖动标注或使用方向键调整位置"}
           onPointerDown={pointerDown} onPointerMove={event => drag(event)} onPointerUp={event => drag(event, true)}
           onPointerCancel={cancel} onWheel={event => {
             const bounds = event.currentTarget.getBoundingClientRect();
             zoom(Math.exp(-event.deltaY * 0.002), [event.clientX - bounds.left, event.clientY - bounds.top]);
           }}>
-          <image href={image} x={view.x} y={view.y} width={width * view.scale} height={height * view.scale} />
+          {selected && <image href={image} x={view.x} y={view.y} width={width * view.scale} height={height * view.scale} />}
           {!hidden.board && board.length > 0 && <g data-object="board" data-locked={!!locks.board}>
             <path d={"M" + board.join("L") + (board.length === 4 ? "Z" : "")} fill="none" stroke={color("board")} strokeWidth={2.5} />
             <path d={"M" + board.join("L") + (board.length === 4 ? "Z" : "")} fill="none" stroke="transparent" strokeWidth="16" />
@@ -379,15 +381,16 @@ export default function Editor({ samples, selected, onSave, onSelect, onDirty }:
             </g>;
           })}
         </svg>
-        {tip && !preview && <p className="le-hint">{tip}</p>}
+        {selected && tip && !preview && <p className="le-hint">{tip}</p>}
       </div>
       <div className="le-tray" aria-label="样本列表" inert={!!busy}>
+        {!selected && <a className="lens-button" href="#annotate?view=capture"><Plus size={16} />添加照片</a>}
         {samples.map(item => <Thumb sample={item} current={id === item.id} key={item.id} open={onSelect} />)}
       </div>
     </section>
 
     <aside className="le-inspector lens-panel">
-      <div className="le-details" inert={!!busy}>
+      <div className="le-details" inert={!selected || !!busy}>
         <div className="le-section">
           <div className="le-title">
             <h2>标注对象</h2><span>{targets.filter(k => marks[k]).length}</span>
@@ -409,7 +412,7 @@ export default function Editor({ samples, selected, onSave, onSelect, onDirty }:
               if (tool === key) setTool("pointer");
             }}>{locks[key] ? <Lock /> : <LockOpen />}</button>
           </div>)}
-          {done < 3 && <button className="lens-button le-suggest" disabled={!targets.some(key => !marks[key] && !locks[key])} onClick={fill}
+          {done < 3 && <button className="lens-button le-suggest" disabled={!selected || !targets.some(key => !marks[key] && !locks[key])} onClick={fill}
             title="保留已有标注，只补充缺失的对象"><WandSparkles size={16} />{busy === "suggest" ? "正在识别…" : "智能预标注"}</button>}
         </div>
         <div className="le-section" key={active}>
@@ -425,9 +428,9 @@ export default function Editor({ samples, selected, onSave, onSelect, onDirty }:
           </div>}
           <fieldset disabled={locks[active]} className="le-fields">
             {lid && <>
-              <PixelField label="中心 X" value={lid.x} onEdit={x => commit(translate(marks, active, x - lid.x, 0, selected))} />
-              <PixelField label="中心 Y" value={lid.y} onEdit={y => commit(translate(marks, active, 0, y - lid.y, selected))} />
-              <PixelField label="半径" value={lid.r} onEdit={r => commit({ ...marks, [active]: fitLid({ ...lid, r }, selected) })} />
+              <PixelField label="中心 X" value={lid.x} onEdit={x => commit(translate(marks, active, x - lid.x, 0, dimensions))} />
+              <PixelField label="中心 Y" value={lid.y} onEdit={y => commit(translate(marks, active, 0, y - lid.y, dimensions))} />
+              <PixelField label="半径" value={lid.r} onEdit={r => commit({ ...marks, [active]: fitLid({ ...lid, r }, dimensions) })} />
               <label className="le-occluded"><input type="checkbox" checked={!!lid.occluded} onChange={event => commit({
                 ...marks, [active]: { ...lid, occluded: event.target.checked },
               })} />部分遮挡</label>
@@ -435,7 +438,7 @@ export default function Editor({ samples, selected, onSave, onSelect, onDirty }:
             {active === "board" && marks.board?.map((point, i) => <div className="le-point" key={i}>
               <span>{corners[i]}</span>
               {point.map((v, axis) => <PixelField key={axis} value={v} label={axis ? "Y" : "X"}
-                onEdit={n => commit(corner(marks, i, axis ? [point[0], n] : [n, point[1]], selected))} />)}
+                onEdit={n => commit(corner(marks, i, axis ? [point[0], n] : [n, point[1]], dimensions))} />)}
             </div>)}
             {!marks[active] && <p className="le-guide">{active === "board" ? "从左上角起，沿顺时针方向依次点击电路板的四个角。" : "选中电容后，按住顶盖圆心并向外拖动，松开即可完成标注。"}</p>}
             <button className="lens-button le-draw" type="button" onClick={() => choose(active, true)}>

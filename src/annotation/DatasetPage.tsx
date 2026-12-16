@@ -292,7 +292,7 @@ export default function DatasetPage({ data, update, open, experiment = false }: 
             </article>)}
         </div> : <div className="ld-empty">
           {total ? "没有符合条件的图片" : <><ImagePlus size={36} /><h3>还没有保存的样本</h3>
-            <p>可上传照片、从相机采集，或到标注工作台保存内置示例。</p>
+            <p>可在图像采集页上传照片或使用相机拍摄。</p>
             <a className="lens-button primary" href="#annotate?view=capture">添加照片</a></>}
         </div>}
         {count > 1 && <footer>

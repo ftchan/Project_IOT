@@ -55,6 +55,7 @@ async function withCamera(media, run, fetch = async url => {
     HTMLMediaElement: dom.window.HTMLMediaElement, HTMLVideoElement: dom.window.HTMLVideoElement,
     HTMLImageElement: dom.window.HTMLImageElement,
     SVGElement: dom.window.SVGElement, Element: dom.window.Element, Node: dom.window.Node, getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+    createImageBitmap: async () => ({ width: 1920, height: 1080, close() {} }),
     IS_REACT_ACT_ENVIRONMENT: true,
     fetch,
   };
@@ -242,6 +243,12 @@ test("LAN annotation connects to the workstation only on demand over HTTP", asyn
   const base = "/api/v1/annotations/camera";
   const requests = [];
   await withCamera({}, async () => {
+    const encoded = [];
+    window.HTMLCanvasElement.prototype.getContext = () => ({ drawImage() {} });
+    window.HTMLCanvasElement.prototype.toBlob = function (callback, type, quality) {
+      encoded.push([this.width, this.height, type, quality]);
+      callback(new Blob([jpeg], { type }));
+    };
     assert.match(document.body.textContent, /局域网共享/);
     assert.equal(findButton("选择照片").disabled, false);
     assert.equal(findButton("实时相机").disabled, false);
@@ -252,6 +259,7 @@ test("LAN annotation connects to the workstation only on demand over HTTP", asyn
       base + "/annotation-test/preview");
     await act(async () => document.querySelector(".lc-action").click());
     assert.equal(document.querySelectorAll(".lc-shot").length, 1);
+    assert.deepEqual(encoded, [[1920, 1080, "image/jpeg", 0.85]]);
   }, async (url, init) => {
     requests.push(url);
     if (url === base + "/open") {
@@ -804,7 +812,10 @@ test("capture ZIP exports only checked camera frames and restores them without u
     await click("实时相机");
     assert.ok(findButton("导出 ZIP").disabled);
     const compression = document.querySelector("#lc-compression");
-    assert.match(compression.textContent, /不压缩 · 1920 × 1080/);
+    assert.match(compression.textContent, /轻度 · 1920 × 1080/);
+    window.HTMLElement.prototype.scrollIntoView = () => {};
+    await act(async () => compression.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    await act(async () => [...document.querySelectorAll('[role="option"]')].find(el => el.textContent.includes("不压缩")).click());
     const shutter = document.querySelector(".lc-action");
     for (let i = 0; i < 3; i++) await act(async () => shutter.click());
     assert.equal(document.querySelectorAll(".lc-shot").length, 3);

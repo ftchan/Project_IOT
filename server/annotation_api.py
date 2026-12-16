@@ -175,8 +175,7 @@ def state(db, sharing=None):
         if row["active"]:
             active = row["version"]
     return {"samples": items, "model": model, "active": active, "history": history,
-            "sharing": sharing or annotation_sharing.status(),
-            "example": EXAMPLE if not items else None}
+            "sharing": sharing or annotation_sharing.status()}
 
 
 @router.get("")
