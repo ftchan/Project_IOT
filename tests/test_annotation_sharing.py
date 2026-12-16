@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from fastapi import HTTPException
 
-from server import annotation_api as api, annotation_sharing, vision_api
+from server import annotation_api as api, annotation_sharing, defect_api, vision_api
 from server.vision import CAPACITOR_REFERENCE, COATED_CAPACITOR_REFERENCE
 from server.vision_profiles import capacitor_recipe
 
@@ -48,6 +48,38 @@ class SharingTests(unittest.TestCase):
         root = self.shared(name)
         return {p.relative_to(root): hashlib.sha256(p.read_bytes()).digest()
                 for p in root.rglob("*") if p.is_file()}
+
+    def test_maintenance_rolls_back_defects_and_syncs_sample_changes(self):
+        with self.station("A"):
+            api.add_examples()
+            item = defect_api.images()[0]
+            defect_api.save(item["id"], defect_api.Annotation(
+                digest=item["digest"], revision=0, split="train",
+                strokes=[{"label": 1, "width": .05, "points": [[.5, .5]]}]))
+            reset = api.SampleMaintenance(confirmation="重置全部标注", snapshot=api.maintenance_preview()["snapshot"])
+            before = self.files("A")
+            with patch.object(annotation_sharing, "publish", side_effect=OSError("write failed")):
+                with self.assertRaises(HTTPException):
+                    api.maintain_samples(reset)
+            self.assertEqual(self.files("A"), before)
+            self.assertEqual(api.maintenance_preview()["snapshot"], reset.snapshot)
+        self.pull()
+        with self.station("B"):
+            self.assertTrue(api.dataset()["samples"][0]["marks"])
+        with self.station("A"):
+            api.maintain_samples(reset)
+        self.pull()
+        with self.station("B"):
+            items = api.dataset()["samples"]
+            self.assertEqual(len(items), 2)
+            self.assertTrue(all(not item["marks"] for item in items))
+            self.assertTrue(all(not item["strokes"] for item in defect_api.images()))
+        with self.station("A"):
+            api.maintain_samples(api.SampleMaintenance(
+                confirmation="清空标注图片", snapshot=api.maintenance_preview()["snapshot"]))
+        self.pull()
+        with self.station("B"):
+            self.assertEqual(api.dataset()["samples"], [])
 
     def test_experiment_keeps_split_parameters_and_predictions_on_another_station(self):
         with self.station("A"):

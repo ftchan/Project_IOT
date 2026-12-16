@@ -92,6 +92,13 @@ export function upload(file: File, source: "camera" | "files") {
 
 export const predict = (version: number, file: File) =>
   request<Pick<Sample, "width" | "height" | "marks">>("/models/" + version + "/predict", photo(file));
+export type MaintenanceAction = "重置全部标注" | "清空标注图片";
+export const maintenancePreview = () => request<{ count: number; snapshot: string }>("/maintenance", { cache: "no-store" });
+export const maintainSamples = (confirmation: MaintenanceAction, snapshot: string) =>
+  request<{ count: number }>("/maintenance", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirmation, snapshot }),
+  });
+
 export const dataset = () => request<Dataset>("");
 export const suggest = (id: string) => request<Marks>("/samples/" + id + "/suggest", { method: "POST" });
 export const save = (sample: Sample, marks: Marks) => request<Sample>("/samples/" + sample.id, {

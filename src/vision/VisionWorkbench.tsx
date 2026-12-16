@@ -1,5 +1,5 @@
 import xiaozhiLogo from "../assets/xiaozhi-logo.svg";
-import { ListChecks, Aperture, ArrowUpRight, AudioLines, Bot, Camera, ChevronDown, CircuitBoard, FlaskConical, History, ImagePlus, Images, ScanLine, Search, SlidersHorizontal, Trash2 } from "lucide-react";
+import { Eraser, ListChecks, Aperture, ArrowUpRight, AudioLines, Bot, Camera, ChevronDown, CircuitBoard, FlaskConical, History, ImagePlus, Images, ScanLine, Search, SlidersHorizontal, Trash2 } from "lucide-react";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Button as DialogButton } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { TelemetryFeed } from "../sim/useTelemetry";
+import { maintenancePreview, maintainSamples, type MaintenanceAction } from "../annotation/api";
 import { clearWorkstationHistory } from "../sim/usePlayer";
 import { Button, Notice, Panel, ResultBadge, developerTools, type DeveloperTool } from "../ui/common";
 import { LabPage } from "../ui/LabPage";
@@ -91,10 +92,14 @@ export function DeveloperWorkbench({ view, query, onToolChange, feed, onBlueprin
             <Aperture size={18} aria-hidden="true" /><span>小智 AI 视觉标注</span><ArrowUpRight size={15} aria-hidden="true" />
           </a>}
         </div>)}
-        <HistoryReset onCleared={() => {
-          setHistoryRevision(revision => revision + 1);
-          onHistoryCleared();
-        }} />
+        <div className="developer-history-reset">
+          <ResetDialog action="重置全部标注" />
+          <ResetDialog action="清空标注图片" />
+          <ResetDialog action="清空所有数据" onCleared={() => {
+            setHistoryRevision(revision => revision + 1);
+            onHistoryCleared();
+          }} />
+        </div>
       </div>
     </nav>
     {view === "profiles" || view === "review" ? <Suspense fallback={<LoadingPanel message="正在加载实验工具…" />}>
@@ -112,39 +117,52 @@ export function DeveloperWorkbench({ view, query, onToolChange, feed, onBlueprin
   </div>;
 }
 
-const historyResetConfirmation = "清空所有数据";
-
-function HistoryReset({ onCleared }: { onCleared(): void }) {
+function ResetDialog({ action, onCleared }: { action: MaintenanceAction | "清空所有数据"; onCleared?(): void }) {
+  const history = action === "清空所有数据";
+  const [preview, setPreview] = useState<Awaited<ReturnType<typeof maintenancePreview>>>();
   const [open, setOpen] = useState(false);
-  const [confirmation, setConfirmation] = useState("");
   const [clearing, setClearing] = useState(false);
   const [error, setError] = useState("");
   const [cleared, setCleared] = useState(false);
   const pending = useRef(false);
 
+  useEffect(() => {
+    if (!open || history) return;
+    let active = true;
+    maintenancePreview().then(result => {
+      if (active) setPreview(result);
+    }).catch(cause => {
+      if (active) setError(cause.message);
+    });
+    return () => { active = false; };
+  }, [open, history]);
+
+  const ready = history || !!preview?.count;
   async function clear() {
-    if (pending.current || confirmation !== historyResetConfirmation) return;
+    if (pending.current || !ready) return;
     pending.current = true;
     setClearing(true);
     setError("");
     try {
-      await clearWorkstationHistory(confirmation);
+      if (history) await clearWorkstationHistory(action);
+      else if (preview) await maintainSamples(action, preview.snapshot);
+      else return;
       setOpen(false);
       setCleared(true);
-      onCleared();
+      onCleared?.();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "无法清空工作站历史数据。");
+      setError(cause instanceof Error ? cause.message : "操作失败，请重试。");
     } finally {
       pending.current = false;
       setClearing(false);
     }
   }
 
-  return <div className="developer-history-reset">
+  return <div>
     <Dialog open={open} onOpenChange={next => {
       if (pending.current) return;
       if (next) {
-        setConfirmation("");
+        setPreview(undefined);
         setError("");
         setCleared(false);
       }
@@ -152,33 +170,36 @@ function HistoryReset({ onCleared }: { onCleared(): void }) {
     }}>
       <DialogTrigger asChild>
         <DialogButton variant="ghost" className="lab-reset-button">
-          <Trash2 aria-hidden="true" />{historyResetConfirmation}
+          {action === "重置全部标注" ? <Eraser aria-hidden="true" /> : <Trash2 aria-hidden="true" />}{action}
         </DialogButton>
       </DialogTrigger>
       <DialogContent showCloseButton={!clearing}>
         <DialogHeader>
-          <DialogTitle>{historyResetConfirmation}</DialogTitle>
+          <DialogTitle>{action}</DialogTitle>
           <DialogDescription>
-            将删除本工作站的全部轨迹作业、回放、分流记录、质检结果及照片，以及产线助手对话和其中的质检证据。此操作无法在应用内撤销。
+            {history ? "将删除本工作站的全部轨迹作业、回放、分流记录、质检结果及照片，以及产线助手对话和其中的质检证据。此操作无法在应用内撤销。"
+              : !preview ? (error ? "无法读取标注样本库。" : "正在核对标注样本库…")
+              : !preview.count ? "标注样本库中没有图片。"
+              : <>
+                {action === "重置全部标注"
+                  ? `保留全部 ${preview.count} 张原图，清除普通标注、胶路和缺陷笔迹，并恢复默认分组。`
+                  : `将从标注工作台和胶路缺陷中删除全部 ${preview.count} 张共享图片及其标注和笔迹。`}
+                已训练模型和训练历史会保留。此操作无法在应用内撤销。
+              </>}
           </DialogDescription>
         </DialogHeader>
         <form className="grid gap-4" onSubmit={event => { event.preventDefault(); void clear(); }}>
-          <div className="grid gap-2">
-            <Label htmlFor="developer-history-confirm">输入「{historyResetConfirmation}」确认</Label>
-            <Input id="developer-history-confirm" autoComplete="off" value={confirmation} disabled={clearing}
-              onChange={event => setConfirmation(event.target.value)} />
-          </div>
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           <DialogFooter>
             <DialogClose asChild><DialogButton type="button" variant="outline" disabled={clearing}>取消</DialogButton></DialogClose>
-            <DialogButton type="submit" variant="destructive" disabled={clearing || confirmation !== historyResetConfirmation}>
-              {clearing ? "正在清空…" : "确认清空"}
+            <DialogButton type="submit" variant="destructive" disabled={clearing || !ready}>
+              {clearing ? "正在处理…" : action === "重置全部标注" ? "确认重置" : "确认清空"}
             </DialogButton>
           </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
-    {cleared && <p role="status" className="px-3 text-sm">工作站历史数据已清空</p>}
+    {cleared && <p role="status" className="px-3 text-sm">{history ? "工作站历史数据已清空" : action === "重置全部标注" ? "全部标注已重置" : "标注图片已清空"}</p>}
   </div>;
 }
 

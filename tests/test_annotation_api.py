@@ -16,7 +16,7 @@ import cv2
 from fastapi import FastAPI
 import numpy as np
 
-from server import annotation_api, vision_api, vision_camera
+from server import annotation_api, defect_api, vision_api, vision_camera
 from server.assistant_link import DisplayOnly
 from server.vision import CAPACITOR_REFERENCE, COATED_CAPACITOR_REFERENCE, image_from_bytes
 from server.vision_profiles import capacitor_recipe
@@ -27,6 +27,7 @@ class AnnotationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = FastAPI()
         cls.app.include_router(annotation_api.router)
+        cls.app.include_router(defect_api.router)
         cls.app.include_router(vision_api.router)
         cls.before = CAPACITOR_REFERENCE.read_bytes()
         cls.after = COATED_CAPACITOR_REFERENCE.read_bytes()
@@ -81,6 +82,38 @@ class AnnotationTests(unittest.TestCase):
 
     def upload(self):
         return self.call("POST", "/samples?source=camera&name=frame.jpg", self.before)
+
+    def test_sample_maintenance(self):
+        item = self.upload()
+        path = "/samples/" + item["id"]
+        self.call("PUT", path, {"revision": 0, "marks": self.marks})
+        self.call("POST", "/samples?name=second.png", self.after, mime="image/png")
+        def preview():
+            return self.call("GET", "/maintenance")["snapshot"]
+        reset = {"confirmation": "重置全部标注", "snapshot": preview()}
+        label = next(x for x in self.call("GET", "/defects")["items"] if x["id"] == item["id"])
+        edit = dict(digest=label["digest"], revision=0, split="train",
+                    strokes=[dict(label=1, width=.05, points=[[.5, .5]])])
+        self.call("PUT", "/defects/" + item["id"], edit)
+        self.call("POST", "/maintenance", reset, status=409)
+        reset["snapshot"] = preview()
+        self.call("POST", "/maintenance", dict(reset, confirmation=""), status=422)
+        self.call("POST", "/maintenance", reset, client="192.168.1.21", status=403)
+        self.assertEqual(self.call("POST", "/maintenance", reset), {"count": 2})
+        items = self.call("GET")["samples"]
+        self.assertEqual(len(items), 2)
+        self.assertTrue(all(not x["marks"] and x["split"] is None for x in items))
+        self.assertEqual(self.call("GET", path + "/image"), self.before)
+        self.assertTrue(all(not x["strokes"] and x["split"] == "exclude"
+                            for x in self.call("GET", "/defects")["items"]))
+        self.call("PUT", path, {"revision": 1, "marks": self.marks}, status=409)
+        self.call("PUT", "/defects/" + item["id"], dict(edit, revision=1), status=409)
+        self.call("PUT", "/defects/" + item["id"], dict(edit, revision=2))
+        self.call("POST", "/maintenance", {"confirmation": "清空标注图片", "snapshot": preview()})
+        self.assertEqual(self.call("GET")["samples"], [])
+        self.assertEqual(self.call("GET", "/defects")["items"], [])
+        self.upload()
+        self.assertEqual(self.call("GET", "/defects")["items"][0]["strokes"], [])
 
     def test_experiment_examples_preserve_drafts_and_reject_invalid_splits(self):
         draft = self.upload()

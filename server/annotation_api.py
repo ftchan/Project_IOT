@@ -23,7 +23,8 @@ from starlette.concurrency import run_in_threadpool
 
 from . import annotation_model, annotation_sharing, vision_camera
 from .annotation_store import Marks, active_model, samples, selected_items, snapshot
-from .local_access import require_annotation_access
+from .local_access import require_annotation_access, require_local
+from . import defect_api
 from .vision import CAPACITOR_REFERENCE, COATED_CAPACITOR_REFERENCE, image_from_bytes, jpeg
 from .vision_api import current_capacitor_reference, database, read_upload, tracking_result, utc_now
 from .vision_preview import locate_preview
@@ -200,6 +201,56 @@ def upload(data, name, source):
     with database() as db, annotation_sharing.editing(db):
         identifier = insert(db, data, name, source)
         return next(item for item in samples(db) if item["id"] == identifier)
+
+
+class SampleMaintenance(BaseModel):
+    confirmation: Literal["重置全部标注", "清空标注图片"]
+    snapshot: annotation_sharing.Digest
+
+
+def maintenance_state(db):
+    rows = db.execute("SELECT id, digest, revision FROM annotation_samples ORDER BY id").fetchall()
+    labels = [defect_api.label_data(row["digest"]) for row in rows]
+    stamp = hashlib.sha256()
+    for row, label in zip(rows, labels):
+        stamp.update(annotation_sharing.encoded([*row, label]))
+    return {"count": len(rows), "snapshot": stamp.hexdigest()}, labels
+
+
+@router.get("/maintenance", dependencies=[Depends(require_local)])
+def maintenance_preview():
+    with defect_api.writing, database() as db:
+        annotation_sharing.refresh(db)
+        return maintenance_state(db)[0]
+
+
+@router.post("/maintenance", dependencies=[Depends(require_local)])
+def maintain_samples(body: SampleMaintenance):
+    # Defect files live outside SQLite. Restore them if publication or the DB write fails.
+    backups = {}
+    with defect_api.writing, database() as db:
+        try:
+            with annotation_sharing.editing(db):
+                preview, labels = maintenance_state(db)
+                if preview["snapshot"] != body.snapshot:
+                    raise HTTPException(409, "图片或标注已变化，请关闭后重新确认。")
+                for label in labels:
+                    if not label["strokes"] and label["split"] == "exclude":
+                        continue
+                    file = defect_api.path("labels", label["digest"])
+                    original = file.read_bytes()
+                    reset = dict(label, strokes=[], split="exclude", revision=label["revision"] + 1)
+                    annotation_sharing.atomic_write(file, annotation_sharing.encoded(reset))
+                    backups[file] = original
+                if body.confirmation == "清空标注图片":
+                    db.execute("DELETE FROM annotation_samples")
+                else:
+                    db.execute("UPDATE annotation_samples SET marks = '{}', revision = revision + 1")
+        except Exception:
+            for file, original in backups.items():
+                annotation_sharing.atomic_write(file, original)
+            raise
+    return {"count": preview["count"]}
 
 
 @router.post("/samples")
