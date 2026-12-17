@@ -833,10 +833,12 @@ class OperationQueriesTest(TestCase):
 
     def test_unqualified_job_counts_select_latest_cycles_but_not_ordinals_or_repetitions(self):
         for question, count in (("分析两次作业轨迹", 2), ("帮我分析一下 2 次的作业轨迹", 2),
+                                ("分析三轮点胶轨迹", 3), ("分析 3 轮的涂胶路径", 3),
                                 ("比较三轮作业情况", 3), ("两次轨迹点云", 2), ("对比两个工件的轨迹", 2)):
             with self.subTest(question=question):
                 self.assertEqual(cycle_request(question), (count, False))
-        for question in ("分析第二次作业轨迹", "分析第 2 次作业轨迹", "分析倒数第二次作业轨迹",
+        for question in ("分析第三轮点胶轨迹", "本轮重复三次点胶",
+                         "分析第二次作业轨迹", "分析第 2 次作业轨迹", "分析倒数第二次作业轨迹",
                          "分析一次作业轨迹", "分析两次视觉质检", "本次作业重复两次抓取", "分析每次作业轨迹"):
             with self.subTest(question=question):
                 self.assertIsNone(cycle_request(question))
@@ -870,7 +872,7 @@ class OperationQueriesTest(TestCase):
             self.assertEqual(next(s["rowCount"] for s in result["sources"] if s["label"] == "作业结束记录"), 5)
             self.assertIn("5 次作业", ask(body, localOnly=True)["answer"]["text"])
 
-    def test_bare_two_trajectory_request_sends_both_cycles_despite_current_screen_context(self):
+    def test_trajectory_request_sends_requested_cycles_despite_current_screen_context(self):
         for index in (2, 3):
             stamp = round(self.when.timestamp() * 1000) + index * 100000
             plc = self.plc.model_copy(update={"cycleId": f"LIVE-10{index}", "stage": "dispense"})
@@ -883,6 +885,7 @@ class OperationQueriesTest(TestCase):
             "server.operation_assistant.request_completion", return_value=('{"text":"已对比。"}', "stop"),
         ) as ai:
             for question, expected in (("分析两次作业轨迹", ["LIVE-103", "LIVE-102"]),
+                                       ("分析三轮点胶轨迹", ["LIVE-103", "LIVE-102", "LIVE-101"]),
                                        ("分析最近两次作业轨迹", ["LIVE-103", "LIVE-102"]),
                                        ("分析前两次作业轨迹", ["LIVE-102", "LIVE-101"])):
                 context = "LIVE-101" if question == body.question else "LIVE-103"

@@ -115,7 +115,8 @@ RECENT_CYCLES = re.compile(
 BARE_CYCLES = re.compile(
     rf"(?:^|[，。！？,!?]|{RECORD_ACTION.pattern}|查看|看看|看|对比|比较|比对|调取|展示|查)"
     rf"\s*(?:一下)?\s*({INSPECTION_NUMBER})\s*"
-    r"(?:(?:次|轮)\s*的?\s*(?:作业|生产|加工|机器人作业|轨迹|路径|点云)|个工件|件工件)"
+    r"(?:(?:次|轮)\s*的?\s*(?:作业|生产|加工|机器人作业|"
+    r"(?:(?:点胶|涂胶|施胶)\s*的?\s*)?(?:轨迹|路径|点云))|个工件|件工件)"
 )
 DEFAULT_COMPARISON_CYCLES = 5
 MAX_COMPARISON_CYCLES = 10
