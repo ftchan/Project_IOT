@@ -107,7 +107,7 @@ class TraceWorkspaceTest(TestCase):
             db.execute("INSERT INTO manual_inspection_photo VALUES ('pending','2026-12-04',0,x'12',NULL)")
             db.execute("INSERT INTO inspection_preset_settings VALUES (1,1)")
             db.execute("INSERT INTO inspection_preset_photos VALUES ('preset','ok',0,'photo','{}','{}',x'12',x'12')")
-            db.execute("INSERT INTO automatic_preset_cursor VALUES (1,'ok')")
+            db.execute("INSERT INTO automatic_preset_cursor VALUES (1,2)")
             db.execute("INSERT INTO capacitor_references VALUES ('reference',1,'{}',x'12',x'12',x'12')")
 
         request = ClearHistoryRequest(confirmation="清空所有数据")

@@ -65,6 +65,9 @@ PRESET_PHOTOS_SCHEMA = """
 """
 
 
+AUTOMATIC_PRESET_CYCLE = ("ng", "ok", "ok")
+
+
 class ManualVerdict(BaseModel):
     verdict: Verdict
 
@@ -141,10 +144,6 @@ def initialize(path: Path, *, seed_presets=False):
             CREATE TABLE IF NOT EXISTS inspection_preset_shared_photos (
                 filename TEXT PRIMARY KEY
             );
-            CREATE TABLE IF NOT EXISTS automatic_preset_cursor (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
-                next_verdict TEXT NOT NULL CHECK (next_verdict IN ('ok', 'ng'))
-            );
             CREATE TABLE IF NOT EXISTS capacitor_references (
                 id TEXT PRIMARY KEY,
                 active INTEGER NOT NULL CHECK (active IN (0, 1)),
@@ -161,6 +160,7 @@ def initialize(path: Path, *, seed_presets=False):
             connection.execute("ALTER TABLE manual_inspection_photo ADD COLUMN capture_context TEXT")
         migrate_preset_photos(connection)
         migrate_preset_photo_cursors(connection)
+        migrate_automatic_preset_cursor(connection)
         if seed_presets:
             install_shared_presets(connection)
             import_shared_preset_gallery(connection)
@@ -181,6 +181,27 @@ def migrate_preset_photos(connection):
         """)
         connection.execute("DROP TABLE inspection_preset_photos_legacy")
     connection.execute("CREATE INDEX IF NOT EXISTS preset_gallery_order ON inspection_preset_photos(verdict, position)")
+
+
+def migrate_automatic_preset_cursor(connection):
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(automatic_preset_cursor)")}
+    if "next_step" in columns:
+        return
+    if "next_verdict" in columns:
+        connection.execute("ALTER TABLE automatic_preset_cursor RENAME TO automatic_preset_cursor_legacy")
+    connection.execute("""
+        CREATE TABLE automatic_preset_cursor (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            next_step INTEGER NOT NULL CHECK (next_step BETWEEN 0 AND 2)
+        )
+    """)
+    if "next_verdict" in columns:
+        # The old pending OK follows NG, so it is the first of the two OK steps.
+        connection.execute("""
+            INSERT INTO automatic_preset_cursor (id, next_step)
+            SELECT id, CASE next_verdict WHEN 'ok' THEN 1 ELSE 0 END FROM automatic_preset_cursor_legacy
+        """)
+        connection.execute("DROP TABLE automatic_preset_cursor_legacy")
 
 
 def migrate_preset_photo_cursors(connection):
@@ -930,14 +951,15 @@ def save_camera_capture(data: bytes, context=None, request_id=None, recorded=Non
                     image_from_bytes(data)
                 except ValueError as error:
                     raise HTTPException(422, str(error)) from error
-                cursor = connection.execute("SELECT next_verdict FROM automatic_preset_cursor WHERE id = 1").fetchone()
-                verdict = cursor["next_verdict"] if cursor else "ng"
+                cursor = connection.execute("SELECT next_step FROM automatic_preset_cursor WHERE id = 1").fetchone()
+                step = cursor["next_step"] if cursor else 0
+                verdict = AUTOMATIC_PRESET_CYCLE[step]
                 evaluation = capture_preset(connection, verdict, scope="automatic", **judgment, judgmentSource="automatic-preset",
                                             reason=f"真实自动作业按预设顺序选用 {verdict.upper()} 照片。")
                 saved = archive_camera_capture(connection, context, request_id, binding, digest, recorded,
                                                evaluation, config, original=data)
                 connection.execute("INSERT OR REPLACE INTO automatic_preset_cursor VALUES (1, ?)",
-                                   ("ok" if verdict == "ng" else "ng",))
+                                   ((step + 1) % len(AUTOMATIC_PRESET_CYCLE),))
                 return saved
     evaluation = analyze(data, config, workstation_lens(), capacitor_reference=current_capacitor_reference())
     evaluation.result.update(judgment)

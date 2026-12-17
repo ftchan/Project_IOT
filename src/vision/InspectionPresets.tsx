@@ -86,7 +86,7 @@ export function InspectionPresets() {
               const enabled = event.currentTarget.checked;
               void save(() => visionApi.setPresetsEnabled(enabled), enabled ? "真实作业已启用质检预设。" : "真实作业已关闭质检预设。");
             }} />
-          <p className="developer-page-desc" id="vision-preset-cycle-hint">两组都有照片时，自动作业按 NG、OK 交替判定。清空循环后从 NG 开始，两组都从第一张取图。</p>
+          <p className="developer-page-desc" id="vision-preset-cycle-hint">两组都有照片时，自动作业按 NG → OK → OK 循环判定。清空循环后从 NG 开始，两组都从第一张取图。</p>
           <details className="vision-preset-rules developer-page-desc">
             <summary>取图顺序与进度</summary>
             <p>每组按列表顺序循环取图。页面拍照和现场手动质检共用进度，自动作业单独记录。重新排序后，各模式都从该组第一张开始。</p>

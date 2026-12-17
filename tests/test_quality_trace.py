@@ -31,7 +31,7 @@ from server.vision_api import (
     ManualVerdict, PresetOrder, PresetSettings, analyze, announce_simulated_capture, append_preset_photo, camera_capture,
     database, decide_manual_inspection, delete_preset_photo, evidence, list_sessions, manual_inspection_image, order_preset_photos,
     plc_handoff, preset_photo_evidence, read_manual_inspection, read_presets, read_session, report_preset_without_camera,
-    manual_inspection_precheck, reset_preset_cycle,
+    initialize, manual_inspection_precheck, open_db, reset_preset_cycle,
     set_presets, simulation_evidence, stage_manual_inspection,
     submit_simulation_photo, upload_preset_photo,
 )
@@ -389,7 +389,9 @@ class QualityTraceTests(unittest.TestCase):
         take_automatic("ok", ok_b, second_ok)
         choose_panel(ng_b, "ng")
         choose_panel(ok_a, "ok")
+        take_automatic("ok", ok_a, self.good)
         take_automatic("ng", ng_b, second_ng)
+        take_automatic("ok", ok_b, second_ok)
         take_automatic("ok", ok_a, self.good)
 
         choose_panel(ok_b, "ok")
@@ -407,6 +409,7 @@ class QualityTraceTests(unittest.TestCase):
         self.assertEqual(read_session(before_reset["id"]), before_reset)
 
         trigger = uuid4()
+        take_automatic("ok", ok_b, second_ok)
         old = take_automatic("ng", ng_b, second_ng, trigger)
         reset_preset_cycle(request)
         self.assertEqual(take_automatic("ng", ng_b, second_ng, trigger), old)
@@ -551,7 +554,21 @@ class QualityTraceTests(unittest.TestCase):
         self.assertNotIn("evidenceSource", ordinary["captures"][0])
         self.assertEqual(set_presets(request, PresetSettings(enabled=True))["photos"], settings["photos"])
 
-    def test_live_automatic_presets_alternate_once_per_camera_trigger(self):
+    def test_automatic_preset_upgrade_and_restart_preserve_progress(self):
+        for verdict, expected in (("ng", 0), ("ok", 1)):
+            path = self.cell.path.with_name(f"legacy-{verdict}.sqlite3")
+            with open_db(path) as db:
+                db.execute("CREATE TABLE automatic_preset_cursor (id INTEGER PRIMARY KEY, next_verdict TEXT)")
+                db.execute("INSERT INTO automatic_preset_cursor VALUES (1, ?)", (verdict,))
+            initialize(path)
+            with open_db(path) as db:
+                self.assertEqual(db.execute("SELECT next_step FROM automatic_preset_cursor").fetchone()[0], expected)
+                db.execute("UPDATE automatic_preset_cursor SET next_step = 2")
+            initialize.__wrapped__(path)
+            with open_db(path) as db:
+                self.assertEqual(db.execute("SELECT next_step FROM automatic_preset_cursor").fetchone()[0], 2)
+
+    def test_live_automatic_presets_advance_once_per_camera_trigger(self):
         request = self.camera_request()
         collector = PlcCollectorManager(self.cell, self.cell.path.with_name("plc.json"))
 
@@ -575,7 +592,8 @@ class QualityTraceTests(unittest.TestCase):
         asyncio.run(upload_preset_photo(self.camera_request(self.bad), "ng"))
 
         for index, (verdict, live_photo, preset_photo) in enumerate((
-            ("ng", self.good, self.bad), ("ok", self.bad, self.good), ("ng", self.good, self.bad),
+            ("ng", self.good, self.bad), ("ok", self.bad, self.good), ("ok", self.bad, self.good),
+            ("ng", self.good, self.bad),
         )):
             with self.subTest(index=index, verdict=verdict):
                 trigger = open_visit(f"preset-cycle-{index}")

@@ -135,7 +135,7 @@ class PreviewTests(unittest.TestCase):
         }):
             with database() as connection:
                 save_preset_setting(connection, True)
-                connection.execute("INSERT INTO automatic_preset_cursor VALUES (1, 'ok')")
+                connection.execute("INSERT INTO automatic_preset_cursor VALUES (1, 2)")
                 connection.execute("INSERT INTO inspection_preset_photo_cursor VALUES ('manual','ok','unchanged')")
             with self.assertRaises(HTTPException) as remote:
                 asyncio.run(preview_location(request(client="192.0.2.1")))
@@ -164,7 +164,7 @@ class PreviewTests(unittest.TestCase):
             with database() as connection:
                 for table in ("sessions", "captures", "camera_requests", "manual_inspection_photo"):
                     self.assertEqual(connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
-                self.assertEqual(connection.execute("SELECT next_verdict FROM automatic_preset_cursor").fetchone()[0], "ok")
+                self.assertEqual(connection.execute("SELECT next_step FROM automatic_preset_cursor").fetchone()[0], 2)
                 self.assertEqual(connection.execute(
                     "SELECT last_revision FROM inspection_preset_photo_cursor"
                 ).fetchone()[0], "unchanged")
