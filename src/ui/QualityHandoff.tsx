@@ -9,7 +9,7 @@ const bits = [
 ];
 const transmissionLabel = {
   queued: "等待写入 PLC", "waiting-done": "结果位已写入，等待置位 M10.4",
-  sent: "PLC 已接受写入", failed: "PLC 写入失败",
+  sent: "M10.4 已置位，等待复位", reset: "质检握手位已复位", failed: "PLC 写入失败",
   expired: "工件或连接已切换，写入已结束", "read-only": "PLC 只读模式",
 };
 
@@ -63,6 +63,6 @@ export function QualityHandoff() {
           <td>{observed == null ? "未上报" : Number(observed)}{expected != null && observed != null && expected !== Number(observed) && " · 不一致"}</td></tr>;
       })}</tbody>
     </table>
-    <small>机器人上报 go_shuchu=5 或 6 时，复位 M10.4、M10.5、M10.6。</small>
+    <small>M10.4 置位满 1 秒后，工作站将 M10.4、M10.5、M10.6 一起清零。</small>
   </Panel>;
 }

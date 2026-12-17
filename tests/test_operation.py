@@ -181,6 +181,46 @@ class RealOperationTest(unittest.TestCase):
         self.assertEqual(status["liveEnd"]["cycleId"], "LIVE-101")
         self.assertEqual(sum("作业完成" in e["text"] for e in self.cell.snapshot()["operationAnnouncements"]), 1)
 
+    def test_next_board_can_enter_inspection_before_gantry_release(self):
+        self.start_live()
+        self.robot_state(5)
+
+        def sample(lamp, grip, trigger):
+            self.cell.observe("plc", self.plc.model_copy(update={
+                "io": {"Q8.4": lamp, "Q1.7": grip, "M10.7": trigger},
+            }))
+
+        sample(1, 1, 0)
+        self.robot_state(1)
+        sample(0, 0, 0)
+        sample(0, 0, 1)
+        second = self.robot_state(4)
+        self.assertEqual(second["downstreamCycleIds"], ["LIVE-101"])
+        self.assertNotEqual(second["liveCycleId"], "LIVE-101")
+        self.assertEqual(second["liveElapsed"], 0)
+        before = self.cell.capture_context()
+        self.assertTrue(before["triggerId"])
+        sample(0, 1, 0)
+        after = self.cell.capture_context()
+        for key in ("cycleId", "token", "triggerId", "traceStartMs"):
+            self.assertEqual(before[key], after[key])
+        self.assertEqual(self.cell.status()["downstreamCycleIds"], [])
+        self.assertEqual(self.cell.status()["liveStage"], "inspect")
+        self.robot_state(6)
+        end = self.robot_state(1)["liveEnd"]
+        self.assertEqual((end["cycleId"], end["status"]), (second["liveCycleId"], "ng"))
+
+    def test_stop_during_overlap_cancels_both_boards(self):
+        self.start_live()
+        self.robot_state(5)
+        self.cell.observe("plc", PlcObservation(running=False, io={"Q8.4": 1}))
+        self.robot_state(1)
+        self.assertEqual(self.robot_state(3)["downstreamCycleIds"], ["LIVE-101"])
+        self.cell.observe("plc", PlcObservation(running=False, io={stop_signal: stop_active_level}))
+        self.assertEqual(self.cell.status()["downstreamCycleIds"], [])
+        self.assertIsNone(self.cell.vision_target())
+        self.assertEqual(self.cell.status()["liveEnd"]["status"], "stopped")
+
     def test_stop_cancels_pending_uv_completion(self):
         self.start_live()
         self.robot_state(5)

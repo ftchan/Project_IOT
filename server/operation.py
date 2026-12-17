@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from copy import deepcopy
 from collections import deque
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
 import logging
@@ -512,6 +513,13 @@ def device_state(observation, now):
     return "online" if now - observation[1] <= sample_timeout else "stale"
 
 
+@dataclass
+class DownstreamBoard:
+    cycle_id: str
+    started_at: float
+    stage: str
+
+
 class Workcell:
     def __init__(self, config_path, archive=None):
         self.path = Path(config_path)
@@ -544,6 +552,7 @@ class Workcell:
         self._auto_started_at = None
         self._auto_cycle_id = None
         self._pending_uv_finish = None
+        self._downstream: deque[DownstreamBoard] = deque()
         self._auto_blocked_state = None
         self._auto_source_id = None
         self._auto_source_stage = None
@@ -643,7 +652,7 @@ class Workcell:
         with self.lock:
             now = time.monotonic()
             self._expire_live(now)
-            if self._live_active(now) or (self.io_debug_enabled and self.blueprint_run_state in ("running", "paused")):
+            if self._live_active(now) or self._downstream or (self.io_debug_enabled and self.blueprint_run_state in ("running", "paused")):
                 raise ValueError("当前作业正在运行或暂停，请结束作业后再清空数据。")
             yield
             self._end_live_work()
@@ -1044,6 +1053,7 @@ class Workcell:
         return self._production_run if self._live_active(now) or self._awaiting_next_board else None
 
     def _end_live_work(self):
+        self._downstream.clear()
         self._live_start_latched = False
         self._auto_started_at = None
         self._auto_cycle_id = None
@@ -1331,7 +1341,7 @@ class Workcell:
         plc_online = device_state(self.plc, now) == "online"
         if not plc_online:
             self.live_capture_id = self._camera_visit = None
-            if self._auto_cycle_id:
+            if self._auto_cycle_id or self._downstream:
                 self._end_live_work()
         if not plc_online or self._robot_mode(now) != "manual":
             self.manual_overrides.clear()
@@ -1353,19 +1363,48 @@ class Workcell:
         plc, observed_at = self.plc
         return round(plc.elapsed + now - observed_at, 2)
 
+    def _start_overlapping_board(self, now, stamp):
+        # The robot is handling another board while the gantry still owns this one.
+        self._downstream.append(DownstreamBoard(self._auto_cycle_id, self._auto_started_at, self._pending_uv_finish))
+        self._pending_uv_finish = None
+        self._auto_cycle_id = self._auto_started_at = None
+        self.inspection_token = None
+        self._clear_bound_camera_trigger()
+        self._reset_plc_blueprint()
+        plc, plc_at = self.plc
+        self.plc = (self._auto_plc(self._plc_source, plc, now, stamp), plc_at)
+
+    def _record_downstream(self, board, plc, now, stamp, status=None):
+        elapsed = round(now - board.started_at, 2)
+        sample = plc.model_copy(update={"cycleId": board.cycle_id, "stage": board.stage,
+                                        "running": status is None, "elapsed": elapsed})
+        self._archive_live("plc", sample, sample, now, stamp, elapsed, end_status=status)
+
     def _advance_uv_finish(self, plc, now, stamp):
-        # ABB is already ready. Only a post-cure grip followed by release ends this board.
+        # One physical release belongs only to the oldest board waiting for the gantry.
+        board = self._downstream[0] if self._downstream else None
+        stage = board.stage if board else self._pending_uv_finish
         lamp = plc.io.get("Q8.4")
         grip = plc.io.get("Q1.7")
         if lamp == 1:
-            self._pending_uv_finish = "cure"
+            stage = "cure"
         elif lamp == 0 and grip == 0:
-            self._pending_uv_finish = "gantry"
-        elif lamp == 0 and grip == 1 and self._pending_uv_finish == "gantry":
-            self._auto_blocked_state = self._robot_level
-            self._finish_live_board(plc, now, stamp, "ok")
+            stage = "gantry"
+        elif lamp == 0 and grip == 1 and stage == "gantry":
+            if board:
+                self._downstream.popleft()
+                self._record_downstream(board, plc, now, stamp, "ok")
+                self._announce_operation(workpiece_end_speech["ok"], stamp)
+            else:
+                self._auto_blocked_state = self._robot_level
+                self._finish_live_board(plc, now, stamp, "ok")
             return
-        self.plc = (plc.model_copy(update={"stage": self._pending_uv_finish}), now)
+        if board:
+            board.stage = stage
+            self._record_downstream(board, plc, now, stamp)
+        else:
+            self._pending_uv_finish = stage
+            self.plc = (plc.model_copy(update={"stage": stage}), now)
 
     def _finish_live_board(self, observation, now, stamp, status):
         previous = self.plc[0]
@@ -1464,6 +1503,8 @@ class Workcell:
                     self._live_stopped = observation.io[stop_signal] == stop_active_level
                 if self._live_stopped:
                     self._auto_blocked_state = self._robot_level
+                    for board in self._downstream:
+                        self._record_downstream(board, observation, now, stamp, "stopped")
                     if was_active:
                         self._finish_live_board(observation, now, stamp, "stopped")
                     self._end_live_work()
@@ -1473,7 +1514,7 @@ class Workcell:
                     self.inspection_token = None
                     self._clear_bound_camera_trigger()
                 self.plc = (observation, now)
-                if self._pending_uv_finish:
+                if self._pending_uv_finish or self._downstream:
                     self._advance_uv_finish(observation, now, stamp)
             else:
                 if (
@@ -1526,7 +1567,9 @@ class Workcell:
                         plc, plc_at = self.plc
                         if self._live_active(now):
                             result = ROBOT_ENDS.get(previous_robot_state) if robot_state == 1 else None
-                            if result == "ok" and plc.io.get("Q8.4") == 1:
+                            if self._pending_uv_finish and robot_state in (2, 3, 4):
+                                self._start_overlapping_board(now, stamp)
+                            elif result == "ok" and plc.io.get("Q8.4") == 1:
                                 self._pending_uv_finish = "cure"
                                 self.plc = (plc.model_copy(update={"stage": "cure"}), plc_at)
                             elif result and not self._pending_uv_finish:
@@ -1610,6 +1653,13 @@ class Workcell:
                     not self._live_stopped):
                 return self._vision_reset_marker
             return None
+
+    def can_reset_vision(self, target):
+        # A delayed clear belongs to one inspection, never to a later visit or board.
+        with self.lock:
+            cycle, visit = target
+            return (self._live_active(time.monotonic()) and self._auto_cycle_id == cycle
+                    and self.inspection_token in (None, visit))
 
     def status(self):
         with self.lock:
@@ -1704,6 +1754,7 @@ class Workcell:
             "unlinkedStage": unlinked,
             "liveReady": ready,
             "liveCycleId": plc.cycleId if active else None,
+            "downstreamCycleIds": [board.cycle_id for board in self._downstream],
             "liveStage": plc.stage if active else None,
             "liveElapsed": plc.elapsed if active else None,
             "liveMode": self._live_mode(plc, now),

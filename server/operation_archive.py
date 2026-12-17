@@ -172,48 +172,17 @@ def initialize(path):
         db.commit()
 
 
-class OperationArchive:
-    def __init__(self, path):
-        self.path = Path(path)
+class _BoardSamples:
+    """One board's visit and sampling clocks, independent of concurrent boards."""
+
+    def __init__(self, queue_writes):
+        self._queue_writes = queue_writes
         self.last = {}
         self._last_trace = None
         self._last_full_abb_at = None
         self._visit = None
         self._last_elapsed = 0.0
         self._last_record_at = None
-        self._pending = []
-        self._lock = Lock()
-        self._write_lock = Lock()
-        self._wake = Event()
-        self._stop = Event()
-        self._thread = None
-
-    @contextmanager
-    def database(self):
-        self.flush()
-        with self._database() as db:
-            yield db
-
-    @contextmanager
-    def history_write_database(self):
-        with self._write_lock, self._database() as db:
-            yield db
-
-    def discard_buffered_history(self):
-        with self._lock:
-            self._pending.clear()
-            self.last.clear()
-            self._last_trace = self._last_full_abb_at = self._visit = self._last_record_at = None
-            self._last_elapsed = 0.0
-
-    @contextmanager
-    def _database(self):
-        with _schema_lock:
-            initialize(self.path)
-        with closing(sqlite3.connect(self.path, timeout=5)) as db:
-            db.row_factory = sqlite3.Row
-            with db:
-                yield db
 
     def record(self, device, plc, observation, monotonic, milliseconds, *, elapsed=None, end_status=None):
         elapsed = plc.elapsed if elapsed is None else elapsed
@@ -280,6 +249,56 @@ class OperationArchive:
         if self._visit:
             self._queue_writes([self._end_visit_write(self._last_elapsed)])
             self._visit = None
+
+
+class OperationArchive:
+    def __init__(self, path):
+        self.path = Path(path)
+        self._streams = {}
+        self._pending = []
+        self._lock = Lock()
+        self._write_lock = Lock()
+        self._wake = Event()
+        self._stop = Event()
+        self._thread = None
+
+    @contextmanager
+    def database(self):
+        self.flush()
+        with self._database() as db:
+            yield db
+
+    @contextmanager
+    def history_write_database(self):
+        with self._write_lock, self._database() as db:
+            yield db
+
+    def discard_buffered_history(self):
+        with self._lock:
+            self._pending.clear()
+            self._streams.clear()
+
+    @contextmanager
+    def _database(self):
+        with _schema_lock:
+            initialize(self.path)
+        with closing(sqlite3.connect(self.path, timeout=5)) as db:
+            db.row_factory = sqlite3.Row
+            with db:
+                yield db
+
+    def record(self, device, plc, observation, monotonic, milliseconds, *, elapsed=None, end_status=None):
+        stream = self._streams.get(plc.cycleId)
+        if stream is None:
+            stream = self._streams[plc.cycleId] = _BoardSamples(self._queue_writes)
+        stream.record(device, plc, observation, monotonic, milliseconds, elapsed=elapsed, end_status=end_status)
+        if end_status or not plc.running:
+            self._streams.pop(plc.cycleId, None)
+
+    def finish_visit(self):
+        for stream in self._streams.values():
+            stream.finish_visit()
+        self._streams.clear()
 
     def _queue_writes(self, writes):
         with self._lock:

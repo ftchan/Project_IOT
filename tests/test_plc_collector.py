@@ -428,6 +428,76 @@ class PlcCollectorTests(unittest.TestCase):
             self.assertIn("回读值", mismatch.exception.detail)
 
     @patch("server.plc_collector.time.monotonic", return_value=100.0)
+    def test_vision_done_pulse_is_scoped_to_one_inspection(self, clock):
+        for case in ("held", "new-visit", "stop", "retry", "home", "finished", "reject"):
+            with self.subTest(case=case), TemporaryDirectory() as tmp:
+                clock.return_value = 100.0
+                cell = Workcell(Path(tmp) / "workcell.json")
+                manager = PlcCollectorManager(cell, Path(tmp) / "plc.json")
+                manager.config = manager.config.model_copy(update={"enabled": True, "accessMode": "read-write"})
+                robot = AbbObservation(running=True, joints=[0] * 6, tcpM=[0] * 3, opMode="AUTO", goShuchu=4)
+                cell.observe("abb", robot)
+                bits = {stop_signal: 1, "M10.4": 0, "M10.5": 0, "M10.6": 0, "M10.7": 1}
+                client = MagicMock(write_allowed=True)
+                client.write_vision_bits.side_effect = bits.update
+                sampler = WebPlcSampler(client)
+
+                def poll():
+                    observation = PlcObservation(running=False, io=bits.copy())
+                    cell.observe("plc", observation)
+                    return manager._service_vision(sampler, observation, manager.config)
+
+                poll()
+                manager.offer_vision_result(*cell.vision_target(), "first", "ng")
+                self.assertEqual(poll(), 101.)
+                self.assertEqual((bits["M10.6"], bits["M10.4"]), (1, 0))
+                clock.return_value = 101.1
+                self.assertEqual(poll(), 102.1)
+                self.assertEqual((bits["M10.6"], bits["M10.4"]), (1, 1))
+                if case == "new-visit":
+                    cell.observe("abb", robot.model_copy(update={"goShuchu": 3}))
+                    cell.observe("abb", robot)
+                    manager.offer_vision_result(*cell.vision_target(), "second", "ok")
+                    clock.return_value = 101.7
+                    self.assertEqual(poll(), 102.1)
+                elif case in ("finished", "reject"):
+                    cell.observe("abb", robot.model_copy(update={"goShuchu": 5 if case == "finished" else 6}))
+                    cell.observe("abb", robot.model_copy(update={"goShuchu": 1}))
+                elif case == "stop":
+                    bits[stop_signal] = 0
+                elif case == "home":
+                    cell.observe("abb", robot.model_copy(update={"goShuchu": 0}))
+                elif case == "retry":
+                    client.write_allowed = False
+                clock.return_value = 102.099
+                self.assertEqual(poll(), 102.1)
+                self.assertEqual(client.write_vision_bits.call_count, 2)
+                self.assertEqual((bits["M10.4"], bits["M10.5"], bits["M10.6"]), (1, 0, 1))
+                clock.return_value = 102.1
+                poll()
+                if case == "new-visit":
+                    self.assertEqual((bits["M10.4"], bits["M10.5"], bits["M10.6"]), (0, 1, 0))
+                    self.assertEqual(manager.vision_write_status()["state"], "waiting-done")
+                    clock.return_value = 102.2
+                    self.assertEqual(poll(), 103.1)
+                    self.assertEqual(bits["M10.5"], 1)
+                    continue
+                if case == "stop":
+                    self.assertEqual(client.write_vision_bits.call_count, 2)
+                    continue
+                if case == "retry":
+                    self.assertIn("error", manager.vision_write_status())
+                    client.write_allowed = True
+                    clock.return_value += 1.6
+                    cell.observe("abb", robot)
+                    poll()
+                self.assertEqual(manager.vision_write_status()["state"], "reset")
+                client.write_vision_bits.assert_called_with({"M10.4": 0, "M10.5": 0, "M10.6": 0})
+                self.assertEqual((bits["M10.4"], bits["M10.5"], bits["M10.6"]), (0, 0, 0))
+                poll()
+                self.assertEqual(client.write_vision_bits.call_count, 3)
+
+    @patch("server.plc_collector.time.monotonic", return_value=100.0)
     def test_vision_handoff_waits_one_second_and_clears_on_robot_placement(self, clock):
         with TemporaryDirectory() as tmp:
             cell = Workcell(Path(tmp) / "workcell.json")
@@ -513,10 +583,12 @@ class PlcCollectorTests(unittest.TestCase):
             self.assertEqual(manager.vision_write_status()["state"], "sent")
             self.assertEqual(methods[-4:], ["login", "get_permission", "write", "logout"])
 
-            # The next PLC poll still clears the bits after the robot has returned to ready.
+            # Placement and return to ready must not shorten the completed pulse.
             report(6)
             report(1)
-            service()
+            self.assertEqual(service(), 102.0)
+            self.assertEqual(len(writes), 4)
+            clock.return_value = 102.0
             service()
             self.assertEqual(writes[4:], [cleared])
 

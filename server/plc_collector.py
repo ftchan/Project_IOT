@@ -440,6 +440,7 @@ _WEB_SLOW_ADDRESSES = tuple(address for address, (area, _, _) in _REGISTERS.item
                             if area == "V" and address not in _FAST_REAL_REGISTERS)
 _WEB_REGISTER_REFRESH = 3.0
 _VISION_RESULT_DELAY = 1.0
+_VISION_DONE_HOLD = 1.0
 _VISION_PENDING = {"queued", "waiting-done"}
 
 
@@ -555,6 +556,7 @@ class PlcCollectorManager:
         self.last_summary: dict[str, Any] | None = None
         self._cycle_state: dict[str, Any] = {}
         self._vision_write = None
+        self._vision_hold_until = None
         self._vision_prepared = None
         self._vision_reset = None
         self._vision_retry_at = 0.0
@@ -589,20 +591,38 @@ class PlcCollectorManager:
                 pending = False
         if not isinstance(sampler, WebPlcSampler):
             return
+        # The pulse belongs to the physical outputs. A new inspection can queue a
+        # result, but neither that result nor robot placement may shorten the pulse.
+        hold_until = self._vision_hold_until
+        if hold_until is not None and time.monotonic() < hold_until:
+            return hold_until
         if not pending and time.monotonic() < self._vision_retry_at:
             return
 
-        def valid():
-            return cfg is self.config and not self._stop.is_set() and self.workcell.vision_target() == target
-
         done, ok, ng = (vision_signals[key] for key in ("done", "ok", "ng"))
         reset = self.workcell.vision_reset_marker()
-        reset_needed = reset is not None and reset != self._vision_reset
+        placement = reset is not None and reset != self._vision_reset
+        sent = entry is not None and entry["state"] == "sent"
+        timed = sent and not placement and self.workcell.can_reset_vision(entry["target"])
+
+        def valid():
+            return (cfg is self.config and not self._stop.is_set() and self.workcell.vision_target() == target
+                    and (not timed or (self._vision_write is entry and self.workcell.can_reset_vision(entry["target"]))))
+
+        def reset_complete():
+            self._vision_hold_until = None
+            self._vision_reset = reset
+            self._vision_prepared = target if timed else None
+            if sent:
+                with self.lock:
+                    entry["state"] = "reset"
+                    entry.pop("error", None)
+
+        reset_needed = placement or timed or (hold_until is not None and target is not None)
         reset_write = reset_needed and any(obs.io.get(address) != 0 for address in (done, ok, ng))
         if reset_needed and not reset_write:
-            self._vision_reset = reset
-            self._vision_prepared = None
-        preparing = target is not None and (pending or reset_needed or target != self._vision_prepared)
+            reset_complete()
+        preparing = not timed and target is not None and (pending or placement or target != self._vision_prepared)
         if not reset_write and not preparing:
             return
         waiting = pending and entry["state"] == "waiting-done"
@@ -618,17 +638,18 @@ class PlcCollectorManager:
             with sampler.write_session() as write_allowed:
                 if not write_allowed:
                     self._vision_retry_at = time.monotonic() + 1.5
-                    if pending:
+                    if pending or timed:
                         with self.lock:
-                            entry.update(state="failed", error="WebPLC 用户未授予写入权限。")
+                            if pending:
+                                entry["state"] = "failed"
+                            entry["error"] = "WebPLC 用户未授予写入权限。"
                     return
                 if not valid():
                     return
                 if reset_write:
                     sampler.client.write_vision_bits({done: 0, ok: 0, ng: 0})
                     self.workcell.record_vision_reset()
-                    self._vision_reset = reset
-                    self._vision_prepared = None
+                    reset_complete()
                 if not preparing:
                     return
                 if waiting:
@@ -638,6 +659,8 @@ class PlcCollectorManager:
                     with self.lock:
                         if entry["state"] == "waiting-done":
                             entry["state"] = "sent"
+                            self._vision_hold_until = time.monotonic() + _VISION_DONE_HOLD
+                            return self._vision_hold_until
                     return
 
                 if not reset_write and obs.io.get(done):
@@ -660,6 +683,9 @@ class PlcCollectorManager:
                 with self.lock:
                     entry.update(state="failed", error=str(error))
             else:
+                if timed:
+                    with self.lock:
+                        entry["error"] = str(error)
                 self._vision_prepared = None
                 if sampler.reader is None:
                     raise
@@ -701,7 +727,8 @@ class PlcCollectorManager:
     def refresh_access(self):
         with self.lock:
             self._reset_status()
-            if self._vision_write and self._vision_write["state"] in _VISION_PENDING:
+            self._vision_hold_until = None
+            if self._vision_write and self._vision_write["state"] in _VISION_PENDING | {"sent"}:
                 self._vision_write["state"] = "expired"
         self._wake.set()
 
@@ -814,7 +841,8 @@ class PlcCollectorManager:
             self._save_config(next_cfg)
             if self.config != next_cfg:
                 self._reset_status()
-                if self._vision_write and self._vision_write["state"] in _VISION_PENDING:
+                self._vision_hold_until = None
+                if self._vision_write and self._vision_write["state"] in _VISION_PENDING | {"sent"}:
                     self._vision_write["state"] = "expired"
             self.config = next_cfg
         self._wake.set()

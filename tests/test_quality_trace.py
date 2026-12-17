@@ -159,6 +159,68 @@ class QualityTraceTests(unittest.TestCase):
         client.write_vision_bits.assert_called_with({"M10.4": 1})
         self.assertEqual(collector.vision_write_status()["state"], "sent")
 
+    @patch("server.operation.time.monotonic", return_value=100.)
+    def test_gantry_release_during_next_inspection_keeps_handoff_and_reset(self, clock):
+        collector = PlcCollectorManager(self.cell, self.cell.path.with_name("plc.json"))
+        collector.config = collector.config.model_copy(update={"enabled": True, "accessMode": "read-write"})
+        bits = {"I0.0": 1, "Q8.4": 1, "Q1.7": 1, "M10.7": 0, "M10.4": 0, "M10.5": 0, "M10.6": 0}
+        client = Mock(write_allowed=True)
+        client.write_vision_bits.side_effect = bits.update
+        sampler = WebPlcSampler(client)
+
+        def poll(changes):
+            bits.update(changes)
+            sample = PlcObservation(io=bits.copy(), running=False)
+            self.cell.observe("plc", sample)
+            collector._service_vision(sampler, sample, collector.config)
+
+        self.abb(20, 5)
+        poll({})
+        first = self.cell.status()["liveCycleId"]
+        self.abb(21, 1)
+        clock.return_value += 0.5
+        self.abb(22, 2)
+        second = self.cell.status()["liveCycleId"]
+        self.assertNotEqual(first, second)
+        poll({"Q8.4": 0, "Q1.7": 0})
+        self.abb(23, 4)
+        poll({"M10.7": 1})
+        context = self.cell.capture_context()
+        self.assertEqual(context["cycleId"], second)
+        shot = self.snap(self.good, trigger_id=UUID(context["triggerId"]), collector=collector)
+        self.assertEqual(shot["workpiece"], second)
+        poll({"M10.7": 0})
+        self.assertEqual(collector.vision_write_status()["state"], "waiting-done")
+        self.assertEqual((bits["M10.5"], bits["M10.4"]), (1, 0))
+        clock.return_value += 0.6
+        poll({"Q1.7": 1})
+        self.assertEqual(self.cell.capture_context()["triggerId"], context["triggerId"])
+        self.assertEqual(self.cell.vision_target(), (second, context["token"]))
+        self.assertEqual(self.cell.status()["liveStage"], "inspect")
+        self.assertEqual((bits["M10.5"], bits["M10.4"]), (1, 0))
+        clock.return_value += 0.5
+        poll({})
+        self.assertEqual(collector.vision_write_status()["state"], "sent")
+        self.assertEqual((bits["M10.5"], bits["M10.4"]), (1, 1))
+        clock.return_value += 0.99
+        poll({})
+        self.assertEqual((bits["M10.5"], bits["M10.4"]), (1, 1))
+        clock.return_value += 0.02
+        poll({})
+        self.assertEqual([bits[k] for k in ("M10.4", "M10.5", "M10.6")], [0, 0, 0])
+        self.assertEqual(collector.vision_write_status()["state"], "reset")
+        status = plc_handoff(self.camera_request(collector=collector))
+        self.assertEqual(status["expected"], {"M10.4": 0, "M10.5": 0, "M10.6": 0})
+        self.assertEqual(status["verdict"], "ok")
+        self.abb(24, 5)
+        poll({})
+        self.assertEqual(client.write_vision_bits.call_count, 3)
+        older = read_cycle(self.archive, first)
+        newer = read_cycle(self.archive, second)
+        self.assertEqual((older["end"]["status"], older["captureCount"]), ("ok", 0))
+        self.assertEqual((newer.get("end"), newer["captureCount"]), (None, 1))
+        self.assertEqual(older["end"]["elapsed"], 1.1)
+
     def test_switch_to_manual_expires_the_automatic_camera_trigger(self):
         self.plc("automatic-board", "infeed", 3)
         robot = self.cell.abb[0].model_copy(update={"goShuchu": 4})

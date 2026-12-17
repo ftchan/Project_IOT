@@ -1015,8 +1015,11 @@ def plc_handoff(request: Request):
     expected = {"M10.4": int(verdict in ("ok", "ng")), "M10.5": int(verdict == "ok"), "M10.6": int(verdict == "ng")}
     if snapshot["workcell"]["robotWorkState"] in (5, 6):
         expected = dict.fromkeys(expected, 0)
-    elif shot and transmission and shot["id"] == transmission["inspectionId"] and transmission["state"] == "waiting-done":
-        expected["M10.4"] = 0
+    elif shot and transmission and shot["id"] == transmission["inspectionId"]:
+        if transmission["state"] == "waiting-done":
+            expected["M10.4"] = 0
+        elif transmission["state"] == "reset":
+            expected = dict.fromkeys(expected, 0)
     io = snapshot["plcIO"] or {}
     if snapshot["workcell"]["ioDebugEnabled"]:
         io = {}

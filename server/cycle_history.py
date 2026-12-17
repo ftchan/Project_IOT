@@ -426,7 +426,10 @@ def history_router(archive, workcell):
 
     def active_cycles():
         status = workcell.status() if workcell is not None else {}
-        return {status["liveCycleId"]} if status.get("liveCycleId") else set()
+        active = set(status.get("downstreamCycleIds", ()))
+        if status.get("liveCycleId"):
+            active.add(status["liveCycleId"])
+        return active
 
     def receive_event(writer, body, run):
         @contextmanager
