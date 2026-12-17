@@ -2,6 +2,8 @@
 
 from contextlib import nullcontext
 import json
+import logging
+import sqlite3
 import time
 from math import ceil, isfinite
 from typing import Annotated, Literal
@@ -98,37 +100,65 @@ def sample_fields(resource, row, query):
     return {**result, "io": io, "running": sample["running"]}
 
 
-def duration_rows(db, where, values, limit, visit_cycle):
-    # Apply identical scope to edge and sample evidence. A clipped pair stays incomplete.
+def duration_rows(db, query):
+    # Aggregate each source before combining it. Keep the sample and edge
+    # predicates identical so a time slice never completes a clipped pair.
+    where, values = filter_samples(None, query)
+    sliced = any(v is not None for v in (query.start, query.end, query.startElapsed, query.endElapsed))
+    # Replay visits have no absolute exit timestamp. Only include whole visits.
+    visit_scope = OperationQuery(cycleId=query.cycleId, stage=query.stage)
+    visit_where, visit_values = filter_samples(None, visit_scope) if query.cycleId and not sliced else ("0", [])
     return db.execute(f"""
         WITH evidence AS (
-            SELECT device, cycle_id, stage, observed_ms, elapsed, NULL AS phase, NULL AS visit, NULL AS span FROM operation_samples
-            UNION ALL SELECT 'plc', cycle_id, stage, observed_ms, elapsed, phase, visit, NULL FROM stage_edges
-            UNION ALL SELECT 'plc', cycle_id, stage, start_ms, COALESCE(end_elapsed, start_elapsed), 'transition', NULL,
-                CASE WHEN end_elapsed >= start_elapsed THEN end_elapsed - start_elapsed END
-                FROM operation_trace_visits WHERE cycle_id = ?
-        ), scoped AS (SELECT * FROM evidence WHERE {where}),
-        visits AS (
-            SELECT cycle_id, stage, visit, MAX(CASE WHEN phase='end' THEN elapsed END)
-                - MAX(CASE WHEN phase='start' THEN elapsed END) AS seconds
-            FROM scoped WHERE phase IN ('start', 'end') GROUP BY cycle_id, stage, visit
-        ), timing AS (
-            SELECT cycle_id, stage, COUNT(*) AS visits, COUNT(seconds) AS pairs,
-                   CASE WHEN COUNT(seconds)=COUNT(*) THEN SUM(seconds) END AS measured
-            FROM visits GROUP BY cycle_id, stage
-        ), stages AS (
-            SELECT cycle_id, stage, MIN(observed_ms) FILTER (WHERE phase IS NULL) AS first_ms,
-                   MAX(observed_ms) FILTER (WHERE phase IS NULL) AS last_ms,
-                   MIN(elapsed) FILTER (WHERE phase IS NULL) AS first_elapsed,
-                   MAX(elapsed) FILTER (WHERE phase IS NULL) AS last_elapsed,
-                   COUNT(*) FILTER (WHERE phase IS NULL) AS samples, MAX(observed_ms) AS stamp,
-                   CASE WHEN COUNT(span) = COUNT(*) FILTER (WHERE phase='transition') THEN SUM(span) END AS transition_span,
-                   MAX(MAX(elapsed)) OVER (PARTITION BY cycle_id) AS cycle_elapsed
-            FROM scoped GROUP BY cycle_id, stage
+            SELECT cycle_id, stage, MAX(observed_ms) AS stamp, MAX(elapsed) AS peak,
+                   MIN(observed_ms) AS first_ms, MAX(observed_ms) AS last_ms,
+                   MIN(elapsed) AS first_elapsed, MAX(elapsed) AS last_elapsed, COUNT(*) AS samples,
+                   NULL AS measured, NULL AS visits, NULL AS pairs, NULL AS transition_span
+            FROM operation_samples WHERE device='plc' AND {where} GROUP BY cycle_id, stage
+            UNION ALL
+            SELECT cycle_id, stage, MAX(stamp), MAX(peak), NULL, NULL, NULL, NULL, 0,
+                   CASE WHEN COUNT(seconds)=COUNT(*) THEN SUM(seconds) END, COUNT(*), COUNT(seconds), NULL
+            FROM (
+                SELECT cycle_id, stage, visit, MAX(observed_ms) AS stamp, MAX(elapsed) AS peak,
+                       MAX(CASE WHEN phase='end' THEN elapsed END)
+                       - MAX(CASE WHEN phase='start' THEN elapsed END) AS seconds
+                FROM stage_edges WHERE {where} GROUP BY cycle_id, stage, visit
+            ) GROUP BY cycle_id, stage
+            UNION ALL
+            SELECT cycle_id, stage, MAX(start_ms), MAX(COALESCE(end_elapsed, start_elapsed)),
+                   NULL, NULL, NULL, NULL, 0, NULL, NULL, NULL,
+                   CASE WHEN COUNT(CASE WHEN end_elapsed >= start_elapsed THEN 1 END)=COUNT(*)
+                        THEN SUM(end_elapsed - start_elapsed) END
+            FROM operation_trace_visits WHERE {visit_where} GROUP BY cycle_id, stage
+        ), combined AS (
+            SELECT cycle_id, stage, MAX(stamp) AS stamp, MAX(peak) AS peak,
+                   MAX(first_ms) AS first_ms, MAX(last_ms) AS last_ms,
+                   MAX(first_elapsed) AS first_elapsed, MAX(last_elapsed) AS last_elapsed,
+                   MAX(samples) AS samples, MAX(measured) AS measured, MAX(visits) AS visits,
+                   MAX(pairs) AS pairs, MAX(transition_span) AS transition_span
+            FROM evidence GROUP BY cycle_id, stage
         )
-        SELECT stages.*, timing.visits, timing.pairs, timing.measured FROM stages
-        LEFT JOIN timing USING(cycle_id, stage) ORDER BY stamp DESC, cycle_id, stage LIMIT ?
-    """, [visit_cycle, *values, limit]).fetchall()
+        SELECT *, MAX(peak) OVER (PARTITION BY cycle_id) AS cycle_elapsed
+        FROM combined ORDER BY stamp DESC, cycle_id, stage LIMIT ?
+    """, [*values, *values, *visit_values, query.limit + 1]).fetchall()
+
+
+def replay_duration_rows(db, query):
+    # Independent of sample/edge aggregation. Never include an unclosed visit
+    # in a stage estimate, or infer a whole cycle from a clipped time range.
+    if not query.cycleId or any(v is not None for v in (query.start, query.end, query.startElapsed, query.endElapsed)):
+        return []
+    where, values = filter_samples(None, query)
+    rows = db.execute(f"""
+        SELECT cycle_id, stage, MAX(COALESCE(end_elapsed, start_elapsed)) AS peak,
+               CASE WHEN MIN(CASE WHEN end_elapsed >= start_elapsed THEN 1 ELSE 0 END)=1
+                    THEN SUM(end_elapsed - start_elapsed) END AS transition_span
+        FROM operation_trace_visits WHERE {where}
+        GROUP BY cycle_id, stage ORDER BY MAX(start_ms) DESC, stage
+    """, values).fetchall()
+    total = max((row["peak"] for row in rows), default=None)
+    return [dict(row, cycle_elapsed=total, samples=0, first_elapsed=None, last_elapsed=None,
+                 measured=None, pairs=0, visits=0) for row in rows[:query.limit + 1]]
 
 
 class StageEdge(BaseModel):
@@ -236,14 +266,16 @@ def read_operation(archive, workcell, resource, scope, *, full_trajectory=False)
         else:
             rows = quality_rows(query)
     else:
-        device = "plc" if resource in {"plc", "duration"} else "abb"
-        where, values = filter_samples(device, query)
         if resource == "duration":
             with archive.database() as db:
-                # Visits have no absolute exit timestamp. Never import a whole visit into a time slice.
-                sliced = any(v is not None for v in (query.start, query.end, query.startElapsed, query.endElapsed))
-                raw = duration_rows(db, where, values, query.limit + 1, None if sliced else query.cycleId)
-            rows = [cycle_range(row) for row in raw]
+                try:
+                    rows = [cycle_range(row) for row in duration_rows(db, query)]
+                except (sqlite3.Error, OSError, OverflowError, ValueError, TypeError):
+                    logging.getLogger(__name__).exception("Duration aggregation failed (SQLite %s)", sqlite3.sqlite_version)
+                    replay = replay_duration_rows(db, query)
+                    if not replay:
+                        raise
+                    rows = [dict(cycle_range(row), timingFallback="replay") for row in replay]
         elif resource == "trajectory":
             trace_where, trace_values = filter_samples(None, query)
             limit = -1 if full_trajectory else query.limit + 1
@@ -260,6 +292,7 @@ def read_operation(archive, workcell, resource, scope, *, full_trajectory=False)
                         "program": row["program"], "line": row["line"],
                     } for row in trace]
                 else:
+                    where, values = filter_samples("abb", query)
                     raw = db.execute(f"""
                         SELECT * FROM operation_samples WHERE {where}
                         AND CASE WHEN json_valid(payload) THEN
@@ -275,6 +308,7 @@ def read_operation(archive, workcell, resource, scope, *, full_trajectory=False)
                     points = (sample_fields(resource, row, query) for row in raw)
                     rows = [point for point in points if all(isfinite(value) for value in point["tcpM"])]
         else:
+            where, values = filter_samples("plc" if resource == "plc" else "abb", query)
             with archive.database() as db:
                 raw = db.execute(f"""
                     SELECT * FROM operation_samples WHERE {where}

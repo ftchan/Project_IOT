@@ -180,6 +180,54 @@ class OperationQueriesTest(TestCase):
             self.assertIn('"source":"PLC实测"', ai.call_args.args[2])
             self.assertIn("耗时 3 秒", ask(body, localOnly=True)["answer"]["text"])
 
+    def test_recent_stage_duration_includes_all_replay_visits_in_local_and_ai_answers(self):
+        stamp = round(self.when.timestamp() * 1000) + 200000
+        stages = [("dispense", 0, 54.75), ("inspect", 54.75, 78.42),
+                  ("cure", 78.42, 116.62), ("gantry", 116.62, 144.48)]
+        with self.archive.database() as db:
+            db.execute("INSERT INTO operation_cycle_rollup VALUES ('LIVE-202',144.48,?)", (stamp,))
+            db.executemany("INSERT INTO operation_trace_visits VALUES ('LIVE-202',?,?,?,?)",
+                           [(name, stamp + i, start, end) for i, (name, start, end) in enumerate(stages)])
+        body = OperationQuestion(question="分析最近作业工序耗时", contextCycleId="LIVE-101", contextStage="inspect")
+        ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+        config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="test-model"))
+        with patch("server.operation_assistant.read_config", return_value=config), patch(
+            "server.operation_assistant.request_completion", return_value=('{"text":"已核对。"}', "stop")
+        ) as ai:
+            local = ask(body, localOnly=True)["answer"]["text"]
+            for seconds in (54.75, 23.67, 38.2, 27.86):
+                self.assertIn(f"约 {seconds} 秒", local)
+            self.assertIn("37.9%", local)
+            ask(body)
+            item, = json.loads(ai.call_args.args[2])["localData"]
+            self.assertEqual(item["filters"]["cycleId"], "LIVE-202")
+            self.assertEqual({row["stage"]: row["timing"]["seconds"] for row in item["rows"]},
+                             {"dispense": 54.75, "inspect": 23.67, "cure": 38.2, "gantry": 27.86})
+            self.assertTrue(all(row["timing"]["source"] == "切换估时" for row in item["rows"]))
+        self.assertEqual(self.query("duration", cycleId="NO-MATCH")["rows"], [])
+        limited = self.query("duration", limit=1)
+        self.assertTrue(limited["truncated"])
+        self.assertEqual(limited["rows"][0]["maxObservedCycleElapsedSeconds"], 144.48)
+
+    def test_duration_sql_error_uses_replay_only_for_unsliced_jobs(self):
+        with self.archive.database() as db:
+            db.execute("DELETE FROM operation_trace_visits")
+            db.executemany("INSERT INTO operation_trace_visits VALUES ('LIVE-101',?,?,?,?)",
+                           [("dispense", 1, 0, 2), ("dispense", 2, 3, 5), ("inspect", 3, 5, None)])
+        with patch("server.operation_queries.duration_rows", side_effect=OperationalError("test failure")), self.assertLogs(
+            "server.operation_queries", level="ERROR"
+        ):
+            rows = {row["stage"]: row for row in self.query("duration")["rows"]}
+            self.assertEqual(rows["dispense"]["transitionDurationSeconds"], 4)
+            self.assertIsNone(rows["dispense"]["measuredDurationSeconds"])
+            self.assertIsNone(rows["inspect"]["transitionDurationSeconds"])
+            ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+            answer = ask(OperationQuestion(question="分析最近作业工序耗时"), localOnly=True)["answer"]
+            self.assertIn("约 4 秒", answer["text"])
+            self.assertIn("回放", str(answer["notes"]))
+            with self.assertRaises(OperationalError):
+                self.query("duration", startElapsed=1)
+
     def test_open_visits_and_time_slices_do_not_claim_complete_stage_durations(self):
         with self.archive.database() as db:
             db.execute("DELETE FROM operation_trace_visits")

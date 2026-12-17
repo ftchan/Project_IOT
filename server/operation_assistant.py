@@ -956,7 +956,10 @@ def local_record_answer(data, sources, query, *, question="", omit_ids=False, an
                 if stage := stats.get("stages", {}).get(row["stage"]):
                     value += f"，对照中位数 {stage['medianSeconds']:g} 秒"
                 facts.append({"label": row["cycleId"] + " │ " + labels.get(row["stage"], "未识别工序"), "value": value})
-            if question and timings and "quality" in {part["resource"] for part in data} and not analyze_trajectory:
+            if question and timings and not analyze_trajectory and (
+                any(part["resource"] == "quality" for part in data)
+                or (len(data) == 1 and "工序" in question and not query.stage)
+            ):
                 parts = [f"{labels.get(stage, stage)}{timing_text(timings[stage])}" for stage in labels if stage in timings]
                 end = next((part["rows"][0] for part in data if part["resource"] == "cycleEnd" and part["rows"]
                             and part["rows"][0]["cycleId"] == first["cycleId"]), None)
@@ -1050,6 +1053,8 @@ def local_record_answer(data, sources, query, *, question="", omit_ids=False, an
             and any(item["resource"] == "cycleEnd" and item["rows"] for item in data)
             and not any(item["resource"] == "quality" and (item["rows"] or item.get("unavailable")) for item in data)):
         notes.append("未查到关联的视觉质检明细。")
+    if any(row.get("timingFallback") == "replay" for item in data if item["resource"] == "duration" for row in item["rows"]):
+        notes.append("工序统计查询失败，已使用回放中的工序切换记录估算。")
     if analysis_error:
         notes.insert(0, f"AI 分析未完成。{analysis_error}"[:240])
     title = "本机轨迹分析" if analyze_trajectory else "本机生产记录"
