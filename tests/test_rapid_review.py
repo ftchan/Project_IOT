@@ -135,7 +135,9 @@ class RapidReviewTest(TestCase):
             self.assertEqual([j["samples"] for j in payload["history"]], [8, 24])
             self.assertEqual(payload["history"][0]["versions"], {"版本未知": 8})
             self.assertEqual(payload["history"][1]["versions"], {"版本一致": 20, "版本不同": 4})
-            self.assertIn("Missing", result["answer"]["notes"][0])
+            self.assertIn("1 个模块未完整读取", result["answer"]["notes"][0])
+            self.assertNotRegex(str(result["answer"]), "T_ROB1|Missing|Main")
+            self.assertIn("第 2 行", result["answer"]["text"])
             self.assertNotIn("! note", str(result))
 
     def test_stream_and_chunk_coverage(self):

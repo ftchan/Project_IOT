@@ -1185,11 +1185,11 @@ class OperationQueriesTest(TestCase):
 
         text = "建议先复核点胶段的停留和 RAPID 行号。"
         long_text = text * 38 + "完成复核后，再比较两轮作业。"
-        formatted = long_text.replace("。", "。\n", 3)
+        formatted = long_text.replace("RAPID", "机器人程序").replace("。", "。\n", 3)
         complete = json.dumps({"text": text, "title": "轨迹分析"}, ensure_ascii=False)
         complete_long = json.dumps({"text": long_text, "title": "轨迹分析"}, ensure_ascii=False)
         cases = (
-            (complete, "stop", "轨迹分析", text, []),
+            (complete, "stop", "轨迹分析", text.replace("RAPID", "机器人程序"), []),
             (complete_long, "stop", "轨迹分析", formatted, []),
             (complete_long[:-1] + ',"facts":[', "length", "作业分析", formatted, ["附加明细未完整返回，已保留分析正文。"]),
             ('{"text":"' + long_text, None, "作业分析（未完成）", formatted, ["AI 接口响应超时，请稍后重试。"]),
@@ -1274,6 +1274,36 @@ class OperationQueriesTest(TestCase):
             events = [json.loads(event[5:]) for event in stream_plain_answer(settings, question, "", None)]
         self.assertEqual("".join(event["text"] for event in events[:-1]), "最近一次 该作业已完成。")
         self.assertEqual(events[-1]["result"]["answer"]["text"], "最近一次 该作业已完成。")
+
+    def test_technical_names_are_hidden_before_streaming_text_or_speech(self):
+        settings = AISettings(apiUrl="https://api.deepseek.com", model="test-model")
+        text = ("程序 MainModule/main 第 114 行，变量 go_shuchu 为 4。"
+                "检查 gi_shuru 和 M10.7，胶宽 0.35mm，判定 NG。"
+                "记录编号：123456789123，ID 为 550e8400-e29b-41d4-a716-446655440000。")
+        raw = {"text": text, "title": "T_ROB1 程序分析",
+               "facts": [{"label": "sampleCount", "value": "2029"}, {"label": "cycleId", "value": "123456789123"}],
+               "notes": ["复核 bStartDispensing 和 tool_data_01。"]}
+        encoded = json.dumps(raw, ensure_ascii=False)
+        fragments = [(char, None) for char in encoded] + [("", "stop")]
+        with patch("server.operation_assistant.stream_completion", return_value=iter(fragments)):
+            events = [json.loads(event[5:]) for event in stream_operation_answer(settings, "程序分析", [], "", [], None)]
+        answer = events[-1]["result"]["answer"]
+        self.assertEqual("".join(event["text"] for event in events[:-1]), answer["text"])
+        self.assertNotRegex(str(answer), "T_ROB|Main|main|go_|gi_|sampleCount|cycleId|bStart|tool_|123456789|550e8400")
+        self.assertEqual(answer["facts"], [{"label": "采样点数", "value": "2029"}])
+        for word in ("第 114 行", "机器人状态信号", "输入信号", "M10.7", "0.35 毫米", "NG"):
+            self.assertIn(word, answer["text"])
+        speech = Mock()
+        speech.finish.return_value = {}
+        with patch("server.operation_assistant.stream_completion", return_value=iter(fragments)):
+            list(stream_operation_answer(settings, "程序分析", [], "", [], None, speech=speech))
+        for call in speech.offer.call_args_list:
+            self.assertTrue(answer["text"].startswith(call.args[0]), call.args[0])
+        speech.finish.assert_called_once_with(answer["text"])
+        with patch("server.speech_replies.stream_completion", return_value=iter([(char, None) for char in text])):
+            plain = [json.loads(event[5:]) for event in stream_plain_answer(settings, "程序分析", "", None)]
+        self.assertEqual("".join(event["text"] for event in plain[:-1]), answer["text"].replace("\n", ""))
+        self.assertEqual(plain[-1]["result"]["answer"]["text"], answer["text"].replace("\n", ""))
 
     def test_combined_reply_retries_hidden_preview_and_preserves_text_when_audio_fails(self):
         settings = AISettings(apiUrl="https://api.deepseek.com", model="test-model")

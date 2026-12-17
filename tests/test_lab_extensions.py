@@ -105,6 +105,16 @@ class LabTests(unittest.TestCase):
         self.assertEqual([f["label"] for f in result["facts"]], ["B20","B21"])
         self.assertIn("减少 1 秒",result["text"])
         self.assertTrue(result["notes"])
+        from server.speech_reply_config import Configuration, AISettings
+        kb.configure(kb.KnowledgeOptions(generation=True))
+        config = Configuration(ai=AISettings(apiUrl="http://localhost:1", model="demo"))
+        with patch("server.operation_assistant.read_config", return_value=config), patch(
+            "server.production_review.text_answer", return_value="检查 B21 的 MainModule/main。"
+        ):
+            combined = ask(OperationQuestion(question="对比两轮工件的质检结果与点胶耗时，结合工艺知识库给出建议"))
+        self.assertFalse(combined["local"])
+        self.assertNotRegex(str(combined["answer"]), "B20|B21|MainModule")
+        self.assertEqual([f["label"] for f in combined["answer"]["facts"]], ["第 1 项", "第 2 项"])
         with archive.database() as db:
             for i,bit in enumerate([0,1,1,0,1,0]):
                 db.execute("""INSERT INTO operation_samples(device,cycle_id,stage,elapsed,observed_ms,payload)

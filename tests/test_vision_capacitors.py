@@ -58,7 +58,7 @@ class CapacitorVisionTests(unittest.TestCase):
                     self.assertEqual(photo.image, source.read_bytes())
                     self.assertEqual(photo.result["status"], verdict)
                     gallery = settings["galleries"][verdict]
-                    self.assertEqual(len(gallery), 5)
+                    self.assertEqual(len(gallery), 8)
                     for entry in gallery[1:]:
                         filename = entry["filename"]
                         photo = preset_photo(db, verdict, entry["id"])
@@ -122,7 +122,7 @@ class CapacitorVisionTests(unittest.TestCase):
                 settings = describe_presets(db)
                 self.assertTrue(settings["enabled"])
                 self.assertEqual({verdict: len(photos) for verdict, photos in settings["galleries"].items()},
-                                 {"ok": 4, "ng": 4})
+                                 {"ok": 7, "ng": 7})
                 save_preset_setting(db, False)
 
             initialize.cache_clear()
@@ -145,7 +145,7 @@ class CapacitorVisionTests(unittest.TestCase):
             with open_db(path) as db:
                 after = describe_presets(db)["galleries"]
                 self.assertEqual(after["ok"][:2], before)
-                self.assertEqual(len(after["ok"]), 5)
+                self.assertEqual(len(after["ok"]), 8)
                 duplicate = before[1]["id"]
                 removed = after["ng"][1]["id"]
                 db.execute("DELETE FROM inspection_preset_photos WHERE revision IN (?, ?)", (duplicate, removed))

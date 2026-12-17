@@ -4,7 +4,13 @@ from datetime import datetime, timedelta, timezone
 import re
 
 
-FORMAT_INSTRUCTION = (
+SPOKEN_REPLY_INSTRUCTION = (
+    "所有面向用户的字段都用适合朗读的中文。省略变量名、字段名、程序名、模块名、例程名、任务名、"
+    "文件名、原始代码、ID 和内部编号。用工序、动作、信号含义、相对顺序或时间区分对象，"
+    "例如说‘机器人正在等待质检结果’，不要念程序路径和变量。含义不确定时不要猜测。"
+    "保留判定、测量值和单位，定位问题时可给行号或必要的短点位。"
+)
+FORMAT_INSTRUCTION = SPOKEN_REPLY_INSTRUCTION + (
     "所有回复字段使用中文单位，例如毫米、毫米每秒、度和像素。"
     "时长用小时、分、秒表达，例如 1 小时 2 分 3 秒。不足一小时省略小时，不足一分钟只写秒，舍去不足一秒的部分。"
     "时刻使用二十四小时制和中文点、分、秒，例如八点三十分。按记录的当地时刻表达，省略时区名称、时区偏移和钟表数字之间的冒号。"
@@ -163,6 +169,84 @@ def report_lines(text):
     return re.sub(r"(?<=[。！？])[ \t]*(?=[^\s。！？…」”）])", "\n", text.rstrip(), count=3)
 
 
+# Apply after unit and time conversion. Keep short, actionable addresses and axis labels.
+SPOKEN_TERMS = {
+    "main": "主程序", "mainmodule": "主模块", "rapid": "机器人程序",
+    "go_shuchu": "机器人状态信号", "gi_shuru": "输入信号",
+    "robotworkstate": "机器人状态", "elapsedseconds": "累计用时", "samplecount": "采样点数",
+    "maxobservedcycleelapsedseconds": "作业累计用时", "cycleid": "作业编号", "id": "编号",
+    "infeed": "进料", "dispense": "点胶", "inspect": "质检", "cure": "固化", "gantry": "滑台",
+    "movel": "直线运动", "movej": "关节运动", "waitdi": "等待输入信号", "waittime": "定时等待",
+    "true": "真", "false": "假", "opencv": "图像检测",
+}
+SHORT_LABEL = re.compile(
+    r"(?:OK|NG|AI|PLC|ABB|TCP|PCB|PCBA|UV|I/O|OK/NG|NG/OK|[XYZABC]|J[1-6]|V|mA|Hz|kHz|W|kW|N|kg|rpm|"
+    r"[IQM]\d{1,3}\.\d|D[IO]\d{1,2}_\d|V[DBW]\d{1,4}|[UC]\d{1,2})"
+)
+TECH_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9_])(?:[A-Za-z_][A-Za-z0-9_]*|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|"
+    r"\d+[a-fA-F][0-9a-fA-F]{6,})(?:[./\\-][A-Za-z0-9_]+)*"
+)
+TECH_TAIL = re.compile(r"(?<![A-Za-z0-9_./\\-])[A-Za-z0-9_./\\-]+\Z")
+ID_LABEL = r"(?i:(?:cycle|session|inspection|workpiece|job|record)?id)(?![a-zA-Z_])|编号"
+NAME_LABELS = ("程序", "模块", "例程", "任务", "变量", "字段", "参数", "信号")
+NAME_LABEL = rf"(?:{alternatives(NAME_LABELS)})(?:名称|名)?"
+SEPARATOR = r"[ \t]*[为是:：=]?[ \t]*"
+ID_FIELD = re.compile(rf"(?<![A-Za-z0-9_])(?:{ID_LABEL}){SEPARATOR}"
+                      r"(?:该作业|[A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)*)")
+NUMERIC_REFERENCE = re.compile(r"(工件|作业|任务|记录|批次)[ \t]*\d{8,}(?![\d.])")
+NAME_FIELD = re.compile(rf"({NAME_LABEL}){SEPARATOR}({TECH_TOKEN.pattern})")
+LABEL_STARTS = alternatives({label[0] for label in NAME_LABELS} | {"编"})
+LABEL_TAIL = re.compile(rf"(?:(?<![A-Za-z0-9_])(?:{ID_LABEL})|{NAME_LABEL}|{LABEL_STARTS}){SEPARATOR}\Z")
+
+
+def named_term(match):
+    label, token = match.groups()
+    if SHORT_LABEL.fullmatch(token) or token.lower() in ("true", "false"):
+        return match[0]
+    name = label[:2]
+    if name in ("变量", "字段", "参数", "信号"):
+        return SPOKEN_TERMS.get(token.lower(), name)
+    return name
+
+
+def spoken_term(match):
+    token = match[0]
+    if SHORT_LABEL.fullmatch(token):
+        return token
+    if token.lower() in SPOKEN_TERMS:
+        return SPOKEN_TERMS[token.lower()]
+    if "/" in token or "\\" in token or token.lower().endswith((".mod", ".sys", ".prg")):
+        return "该程序"
+    if token.lower().startswith("t_rob"):
+        return "机器人任务"
+    if "-" in token or re.fullmatch(r"[0-9a-fA-F]{12,}", token):
+        return "该记录"
+    if token.lower().endswith(("module", "routine", "program")):
+        return "该程序"
+    return "该参数" if "_" in token or re.search(r"[a-z][A-Z]", token) else "该项"
+
+
+def spoken_identifiers(text, *, partial=False):
+    # Buffer only the unfinished token, so fragments like MainModule/ never reach speech.
+    text = text.replace("`", "")
+    if partial:
+        for pattern in (TECH_TAIL, LABEL_TAIL):
+            if tail := pattern.search(text):
+                text = text[:tail.start()]
+
+    def reference(match):
+        prefix = match.string[:match.start()].rstrip()
+        return "" if prefix.endswith(("工件", "作业", "任务", "记录", "批次")) else "该记录"
+
+    text = ID_FIELD.sub(reference, text)
+    text = NUMERIC_REFERENCE.sub(r"\1", text)
+    text = NAME_FIELD.sub(named_term, text)
+    text = TECH_TOKEN.sub(spoken_term, text)
+    text = re.sub(r"[ \t]+(?=[ \t，。；、）])", "", text)
+    return text.rstrip(" \t") if partial else text
+
+
 def format_assistant_reply(text, *, partial=False, production_report=False, precise=False):
     if partial:
         for pattern in (REPORT_TERM_TAIL, VALUE_TAIL):
@@ -170,4 +254,5 @@ def format_assistant_reply(text, *, partial=False, production_report=False, prec
                 text = text[:tail.start()]
         if production_report and (tail := REPORT_SOURCE_TAIL.search(text)):
             text = text[:tail.start()]
-    return REPLY_VALUE.sub(lambda match: format_value(match, precise=precise), report_wording(text, production_report=production_report))
+    text = REPLY_VALUE.sub(lambda match: format_value(match, precise=precise), report_wording(text, production_report=production_report))
+    return spoken_identifiers(text, partial=partial)

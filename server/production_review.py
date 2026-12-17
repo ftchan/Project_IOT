@@ -4,11 +4,12 @@ import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from .assistant_reply_format import spoken_identifiers
 from .local_access import require_local
 from .operation_queries import OperationQuery, quality_rows, read_operation
 from .operation_quality_review import metric_text
 from .process_knowledge import options, search
-from .speech_replies import ai_prompt, text_answer
+from .speech_replies import ai_prompt, text_answer, without_job_ids
 from .vision_api import database
 
 
@@ -120,6 +121,7 @@ def review(archive, cell, question, ids, *, context=None, ai=None):
     )):
         return
     lines, facts, notes, sources, reasons = [], [], [], [], []
+    boards = []
     if duration:
         if ids:
             boards = ids
@@ -204,7 +206,7 @@ def review(archive, cell, question, ids, *, context=None, ai=None):
                 context = json.dumps({"问题": question, "已核对结果": lines, "参考段落": [h["text"] for h in hits]},
                                      ensure_ascii=False)
                 try:
-                    summary = text_answer(ai, prompt, context)
+                    summary = text_answer(ai, prompt, context, known_ids=boards)
                 except (OSError, HTTPException, ValueError, KeyError, IndexError, TypeError):
                     notes.append("模型不可用，已改用本地原文。")
             lines.append(("工艺建议，"+summary) if summary else ("工艺参考，"+top["text"][:160]))
@@ -213,6 +215,17 @@ def review(archive, cell, question, ids, *, context=None, ai=None):
             sources.append(dict(label="小智 AI 工艺知识库", rowCount=len(hits), truncated=False))
         else:
             lines.append("知识库未找到匹配的工艺资料。")
+    if summary:
+        # The generated advice shares a response with locally assembled job details.
+        def clean(value):
+            return spoken_identifiers(without_job_ids(value, known_ids=boards))
+
+        lines = [clean(line) for line in lines]
+        notes = [clean(note) for note in notes]
+        for fact in facts:
+            if len(boards) == 2 and fact["label"] in boards:
+                fact["label"] = f"第 {boards.index(fact['label']) + 1} 项"
+            fact.update(label=clean(fact["label"]), value=clean(fact["value"]))
     return {"local": not bool(summary), "voice": None, "sources": sources,
             "answer": {"title": "工件联合分析" if compound else "喷胶计时" if duration else "工艺知识检索",
                        "text": "\n".join(lines), "facts": facts, "notes": notes}}
