@@ -1521,7 +1521,7 @@ export function MonitorAssistant({ active, visible = true, frame: mainFrame, wor
               </div>
               <p className="assistant-header-subtitle">
                 {reporting ? <>
-                  <span>设备连接 / 工序进度 / 质检结果</span><span>最近 {reports.length} 条</span>
+                  <span>工序进度 / 质检结果</span><span>最近 {reports.length} 条</span>
                 </> : <>
                   <span title={receivedReport || activeConversation?.title}>{receivedReport || (activeConversation?.title ?? "新对话")}</span>
                   <span>{activeConversation ? `${activeConversation.turnCount} 轮对话` : "质量分析 / 故障排查 / 数据问答"}</span>

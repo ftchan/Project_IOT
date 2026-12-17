@@ -14,7 +14,7 @@
   animation: none;
   border-radius: 0;
   display: grid;
-  grid-template: "title title" auto "layers panel" auto "photo panel" minmax(0, 1fr) / minmax(0, 1fr) clamp(340px, 29vw, 440px);
+  grid-template: "title title" auto "layers panel" auto "photo panel" minmax(0, 1fr) / minmax(0, 1fr) clamp(380px, 34vw, 560px);
   background: var(--background);
   color: var(--foreground);
   font-size: var(--ef-size-body);
@@ -30,9 +30,10 @@
   background: var(--card);
   border-bottom: 1px solid var(--border);
 }
-.diagnostic-dialog h2 { font-size: var(--ef-size-heading); font-weight: 650; }
-.diagnostic-dialog > header span, .diagnostic-dialog small, .diagnostic-note {
-  font-size: var(--ef-size-caption);
+.diagnostic-dialog h2 { font-size: 1.75rem; font-weight: 650; }
+.diagnostic-dialog > header span { font-size: var(--ef-size-caption); color: var(--muted-foreground); }
+.diagnostic-body small, .diagnostic-note {
+  font-size: var(--ef-size-heading);
   color: var(--muted-foreground);
 }
 .diagnostic-dialog > header .button:last-child { padding: 0; width: 36px; }
@@ -110,12 +111,15 @@
 }
 .diagnostic-panel {
   grid-area: panel;
+  container-type: inline-size;
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
   background: var(--card);
   border-inline-start: 1px solid var(--border);
 }
 .diagnostic-body {
+  font-size: var(--ef-size-title);
+  line-height: 1.4;
   overflow: auto;
   overscroll-behavior: contain;
   padding: var(--diagnostic-gutter);
@@ -127,15 +131,16 @@
   margin-top: 14px;
   padding: 16px;
   border-radius: var(--radius);
-  font-size: var(--ef-size-caption);
+  font-size: var(--ef-size-heading);
   background: var(--success-bg);
   color: var(--success);
 }
 .diagnostic-summary[data-retake="true"] { background: var(--warning-bg); color: var(--ef-on-signal); }
-.diagnostic-summary strong { font-size: 2rem; line-height: 1; letter-spacing: -.04em; }
+.diagnostic-summary strong { font-size: 3.5rem; line-height: 1; letter-spacing: -.04em; }
 .diagnostic-summary > div:first-child { white-space: nowrap; }
-.diagnostic-dialog h3 { font-size: var(--ef-size-body); font-weight: 650; }
-.diagnostic-advice { padding-inline-start: 18px; margin-top: 12px; list-style: disc; line-height: 1.65; }
+.diagnostic-dialog h3 { font-size: 1.5rem; font-weight: 650; }
+.diagnostic-summary h3 { font-size: var(--ef-size-display); }
+.diagnostic-advice { padding-inline-start: 1em; margin-top: 12px; list-style: disc; line-height: 1.65; }
 .diagnostic-advice li::marker { color: var(--warning); }
 .diagnostic-body section { margin-top: 20px; }
 .diagnostic-body section + section { border-top: 1px solid var(--border); padding-top: 16px; }
@@ -145,11 +150,10 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  padding-block: 6px;
-  font-size: var(--ef-size-secondary);
+  padding-block: 5px;
 }
-.diagnostic-body dt { color: var(--muted-foreground); }
-.diagnostic-body dd { font-variant-numeric: tabular-nums; font-weight: 600; }
+.diagnostic-body dt { font-weight: 500; }
+.diagnostic-body dd { text-align: end; font-variant-numeric: tabular-nums; font-size: 1.5rem; font-weight: 700; }
 .diagnostic-body small { font-weight: 400; }
 .diagnostic-note { margin-top: 14px; line-height: 1.65; }
 .diagnostic-note summary { cursor: pointer; color: var(--accent-foreground); }
@@ -163,6 +167,18 @@
 }
 .diagnostic-actions .button { flex: 1; min-height: 40px; padding-inline: 8px; }
 .diagnostic-actions [role="alert"] { color: var(--warning); }
+@container (max-width: 439px) {
+  .diagnostic-body { font-size: 1.25rem; }
+  .diagnostic-summary { gap: 12px; padding: 12px; }
+  .diagnostic-summary strong { font-size: 3rem; }
+  .diagnostic-summary h3 { font-size: var(--ef-size-title); }
+  .diagnostic-body small, .diagnostic-summary, .diagnostic-note { font-size: 1rem; }
+  .diagnostic-body dd { font-size: var(--ef-size-title); }
+}
+@container (max-width: 359px) {
+  .diagnostic-summary, .diagnostic-body dl > div { flex-wrap: wrap; }
+  .diagnostic-body dd { margin-inline-start: auto; }
+}
 @media (max-width: 800px), (max-height: 480px) {
   .diagnostic-dialog[data-slot="dialog-content"] {
     grid-template: "title" auto "layers" auto "photo" max(255px, 41dvh) "panel" auto / minmax(0, 1fr);

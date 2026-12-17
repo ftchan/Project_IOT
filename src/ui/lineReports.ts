@@ -38,32 +38,17 @@ function stageSpeech(cell: WorkcellStatus) {
   return robot || (cell.liveRunning ? "产线运行中。" : idleSpeech);
 }
 
-function devices(cell: WorkcellStatus, previous?: WorkcellStatus) {
-  if (cell.ioDebugEnabled) return "";
-  let text = "";
-  for (const key of ["plc", "abb"] as const) {
-    const online = cell[key] === "online";
-    if (previous && !previous.ioDebugEnabled && online === (previous[key] === "online")) continue;
-    const name = key === "plc" ? "PLC" : "机器人";
-    text += name + (online ? "已连接。" : "未连接。");
-  }
-  return text;
-}
-
 // Start from the current state, never replay the snapshot's recent history.
 // Subsequent server events take precedence over inferred stage changes.
 export function createLineReporter() {
-  let previous: WorkcellStatus | undefined;
+  let hasSnapshot = false;
   let lastStage = "";
-  let connection: Connection | undefined;
   let reporting = false;
   const seen = new Map<string, number>();
   return (next: Connection, snapshot: ReportSnapshot | null, detailed = true, refresh = false): LineReport[] => {
     const cell = snapshot?.workcell;
-    const changed = next !== connection;
     const joined = detailed && (!reporting || refresh);
     reporting = detailed;
-    connection = next;
     // A locally captured frame can be diagnosed even without PLC telemetry.
     const reports: LineReport[] = [];
     const cutoff = snapshot ? snapshot.sentAt - 60000 : -Infinity;
@@ -74,16 +59,12 @@ export function createLineReporter() {
       reports.push({ id: event.id, text: event.text });
     }
     if (next !== "online" || !cell) {
-      previous = undefined;
-      if (detailed && (changed || joined)) reports.push({ text: next === "offline" ? "产线数据连接已断开。" : "正在连接产线。", stage: true });
+      hasSnapshot = false;
       return reports;
     }
-    const startingLive = !previous && cell.liveRunning && !cell.ioDebugEnabled;
-    const startAtCurrent = !previous && (detailed || startingLive);
-    // Seed the display silently so only subsequent device changes are spoken.
-    const opening = joined || !previous;
-    const deviceChange = detailed && !opening && devices(cell, previous);
-    if (deviceChange) reports.push({ text: deviceChange });
+    const startingLive = !hasSnapshot && cell.liveRunning && !cell.ioDebugEnabled;
+    const startAtCurrent = !hasSnapshot && (detailed || startingLive);
+    const opening = joined || !hasSnapshot;
     for (const event of snapshot.operationAnnouncements ?? []) {
       if (seen.has(event.id) || event.observedAtMs <= cutoff) continue;
       seen.set(event.id, event.observedAtMs);
@@ -116,7 +97,7 @@ export function createLineReporter() {
       const text = prefix + event.text;
       reports.push({ id: event.id, text: text.length > 600 ? prefix + result : text });
     }
-    previous = cell;
+    hasSnapshot = true;
     return reports;
   };
 }

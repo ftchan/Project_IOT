@@ -43,11 +43,12 @@ test("pending inspection results, shared speech IDs, device loss and reconnectio
   assert.deepEqual(report("online", snapshot({}, [], [ready])), []);
   const both = { id: "shared", text: "质检完成。", observedAtMs: 100000, completedAtMs: 100000 };
   assert.equal(report("online", snapshot({}, [both], [ready, both])).length, 1);
-  assert.deepEqual(report("online", snapshot({ abb: "stale" })), [{ text: "机器人未连接。" }]);
-  assert.equal(report("offline", null).length, 1);
+  assert.deepEqual(report("online", snapshot({ abb: "stale" })), []);
+  assert.deepEqual(report("offline", null), []);
+  assert.deepEqual(report("connecting", null), []);
   assert.deepEqual(report("offline", null), []);
   const restored = report("online", snapshot({}, [both], [ready]));
-  assert.ok(restored.every(item => !item.id));
+  assert.deepEqual(restored, [{ text: "普通传送带进料。", stage: true }]);
 });
 
 test("simulation steps are reported as simulated and paused states do not repeat", () => {
@@ -104,17 +105,17 @@ test("a paired display receives current status, not old events, while the main k
   assert.deepEqual(report("online", snapshot({ liveStopped: true }), true).map(item => item.text), ["产线已停止。"]);
 });
 
-test("opening and reopening an idle display is silent while later changes still speak", () => {
+test("device connection changes stay silent while production transitions still speak", () => {
   const report = createLineReporter();
   const idle = snapshot({ liveRunning: false, robotWorkState: 7 });
   const disconnected = snapshot({ liveRunning: false, plc: "offline", abb: "offline" });
   assert.deepEqual(report("online", disconnected, false), []);
   assert.deepEqual(report("online", disconnected, true, true), []);
   assert.deepEqual(report("online", disconnected), []);
-  assert.deepEqual(report("online", idle), [{ text: "PLC已连接。机器人已连接。" }]);
+  assert.deepEqual(report("online", idle), []);
   assert.deepEqual(report("online", idle, true, true), []);
   assert.deepEqual(report("online", idle), []);
-  assert.deepEqual(report("online", disconnected), [{ text: "PLC未连接。机器人未连接。" }]);
+  assert.deepEqual(report("online", disconnected), []);
   assert.deepEqual(report("online", snapshot(), true, true).map(item => item.text), ["普通传送带进料。"]);
   assert.deepEqual(report("online", idle).map(item => item.text), ["等待产线作业。"]);
 });
