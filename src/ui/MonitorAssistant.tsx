@@ -1097,6 +1097,7 @@ export function MonitorAssistant({ active, visible = true, frame: mainFrame, wor
       const replyText = withCorrection.speech?.text ?? [withCorrection.title, withCorrection.text].filter(Boolean).join("。");
       const speechText = isProductionReply(withCorrection) ? productionReportWording(replyText) : replyText;
       if (settings.engine === "system") {
+        if (!play) system?.cancel();
         reply({ ...withCorrection, speech: withCorrection.error ? undefined : { text: speechText, systemRate: settings.speed } });
         if (play) {
           if (system) system.finish(speechText.startsWith(streamed.trimEnd()) ? speechText.slice(streamed.length) : "");
@@ -1140,13 +1141,13 @@ export function MonitorAssistant({ active, visible = true, frame: mainFrame, wor
         return;
       }
       const playAI = autoPlay === true || commandId === "speak_analysis" || (legacyPlayback && autoSpeakEnabled.current);
-      const onDelta = engine === "system" ? (delta: string) => {
+      const onDelta = engine === "system" ? (delta: string, localOpening = false) => {
         if (signal.aborted) return;
         streamed += delta;
         previewAssistantTurn(id, streamed);
         if (playAI) {
           system ??= playback.streamSystem(settings.speed, { onSegment });
-          system.append(delta);
+          system.append(delta, localOpening);
         }
       } : undefined;
       const analyze = !replyRule && (commandId === "analyze_workpiece" || commandId === "speak_analysis");
@@ -1206,6 +1207,10 @@ export function MonitorAssistant({ active, visible = true, frame: mainFrame, wor
       const history = getAssistantHistory().turns.flatMap(turn => turn.reply?.ai
         ? [{ question: turn.text, answer: turn.reply.speech?.text.trim() || turn.reply.text, structured: turn.reply.ai.structured }]
         : []);
+      if (engine === "system" && playAI && !localOnly && (replyRule ? replyRule.mode === "ai" : analyze || !commandId)) {
+        system = playback.streamSystem(settings.speed, { onSegment, waitingForAI: true });
+        signal.addEventListener("abort", system.cancel, { once: true });
+      }
       const operation = (!replyRule || localOnly) && (analyze || !commandId)
         ? await askOperationData(effectiveText, { contextCycleId: (contextCycleId ?? frame?.cycleId) || undefined,
           contextInspectionId, contextStage, history }, signal,
@@ -1213,7 +1218,9 @@ export function MonitorAssistant({ active, visible = true, frame: mainFrame, wor
         : null;
       signal.throwIfAborted();
       if (operation?.answer) {
-        if (operation.local && system) { system.cancel(); system = undefined; streamed = ""; offset = 0; }
+        if (operation.local && system && !operation.answer.text.startsWith(streamed)) {
+          system.cancel(); system = undefined; streamed = ""; offset = 0;
+        }
         if (operation.inspectionId && requestMain) {
           try {
             await requestMain({ type: "evidence", shot: 2, inspectionId: operation.inspectionId });

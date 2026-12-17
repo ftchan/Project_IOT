@@ -788,7 +788,11 @@ def operation_text_prefix(content, *, complete=False):
         return ""
 
 
-def stream_operation_answer(settings, question, data, instruction, sources, voice, *, intents=(), history=(), speech=None):
+def stream_operation_answer(settings, question, data, instruction, sources, voice, *, intents=(), history=(), speech=None,
+                            opening=""):
+    if opening:
+        yield reply_event("delta", text=opening, localOpening=True)
+        instruction += "已播报采样点数和工序数量。直接接续分析关键发现与依据，不重复开场统计。"
     system, user = operation_messages(question, data, instruction, intents=intents, history=history)
     known_ids = operation_ids(data)
     for attempt in range(2):
@@ -797,7 +801,8 @@ def stream_operation_answer(settings, question, data, instruction, sources, voic
         stream_error = None
         try:
             for fragment, reason in stream_completion(
-                settings, system, user, usage=usage, max_tokens=1500 if not attempt else 2600, **JSON_OUTPUT,
+                settings, system, user, usage=usage, max_tokens=1500 if not attempt else 2600,
+                request_timeout=10 if opening else 20, **JSON_OUTPUT,
             ):
                 finish = reason or finish
                 content += fragment
@@ -813,7 +818,7 @@ def stream_operation_answer(settings, question, data, instruction, sources, voic
                         speech.offer(updated)
                     preview = updated
         except HTTPException as error:
-            if error.status_code < 500:
+            if error.status_code < 500 or (opening and not preview):
                 raise
             stream_error = error
         try:
@@ -831,6 +836,8 @@ def stream_operation_answer(settings, question, data, instruction, sources, voic
         text = answer["text"]
         if speech is None and text.startswith(preview) and len(text) > len(preview):
             yield reply_event("delta", text=text[len(preview):])
+        if opening:
+            answer["text"] = opening + text
         result = {"answer": answer, "sources": sources, "voice": voice}
         if usage:
             result["usage"] = usage
@@ -878,8 +885,9 @@ def stream_plain_answer(settings, question, instruction, voice, speech=None, *, 
 def local_trajectory_report(item, labels):
     summaries = item["localTrajectorySummary"]
     stages = dict.fromkeys(labels.get(row["stage"], "未识别工序") for row in item["rows"])
-    scope = "当前提取的记录" if item["truncated"] else "当前范围的记录"
-    lines = [f"{scope}包含 {len(item['rows'])} 个 TCP 采样点，覆盖 {'、'.join(stages)}。"]
+    scope = "本次截取的轨迹" if item["truncated"] else "所查轨迹"
+    lines = [f"{scope}覆盖 {len(stages)} 道工序，共 {len(item['rows'])} 个 TCP 采样点。",
+             f"涉及工序有{'、'.join(stages)}。"]
     largest = max((row["maxAdjacentDistanceM"] for row in summaries if row["maxAdjacentDistanceM"] is not None), default=None)
     if largest is None:
         lines.append("当前采样不足以核对连续位移。")
@@ -1417,9 +1425,13 @@ def assistant_router(archive, workcell, collector=None):
             return local_answer()
         if stream:
             def events():
+                # System speech can start a complete local sentence before the AI connects.
+                opening = ""
+                if speech is None and analyze_trajectory and len(data) == 1 and query.cycleId and not query.stage:
+                    opening = local_answer()["answer"]["text"].splitlines()[0] + "\n"
                 try:
                     yield from stream_operation_answer(config.ai, body.question, data, "", sources, None,
-                                                       intents=intents, history=body.history, speech=speech)
+                                                       intents=intents, history=body.history, speech=speech, opening=opening)
                 except HTTPException as error:
                     if error.status_code < 500:
                         raise

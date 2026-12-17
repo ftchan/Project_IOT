@@ -25,6 +25,7 @@ type SystemRequest = {
   phrases: ReadableStream<string>;
   rate: number;
   signal: AbortSignal;
+  waitingForAI?: boolean;
   cancel(): void;
 };
 type AudioRequest = (
@@ -49,6 +50,7 @@ const minVolume = 0;
 const maxVolume = 3;
 const speechApi = "/api/v1/speech";
 const sentenceBreak = /[。！？!?；;\n]+/gu;
+const thinkingDelay = 5000;
 const initialism = /(?<![A-Za-z0-9])(?:ABB|PLC|TCP|UV|PCB|I\/O)(?![A-Za-z0-9])/gi;
 
 function storedVoice(key: string) {
@@ -358,7 +360,7 @@ export function useSpeechPlayback(
     playNext();
   }
 
-  function streamSystem(rate: number, options?: SpeechOptions) {
+  function streamSystem(rate: number, options?: SpeechOptions & { waitingForAI?: boolean }) {
     let pending = "";
     let queued = false;
     let closed = false;
@@ -372,10 +374,13 @@ export function useSpeechPlayback(
       cancel: () => controller.abort(),
     };
     pendingSystem.current.add(request.cancel);
+    const waitingTimer = request.waitingForAI ? window.setTimeout(start, thinkingDelay) : undefined;
 
     function close() {
       if (closed) return;
       closed = true;
+      window.clearTimeout(waitingTimer);
+      request.waitingForAI = false;
       pending = "";
       writer.close();
       pendingSystem.current.delete(request.cancel);
@@ -386,24 +391,29 @@ export function useSpeechPlayback(
       close();
     }, { once: true });
 
-    function send(text: string) {
-      const phrase = text.trim();
-      if (!phrase || !/[\p{L}\p{N}]/u.test(phrase)) return;
-      writer.enqueue(phrase);
-      if (!queued) {
-        queued = true;
-        queue.current.push(request);
-        playNext();
-      }
+    function start() {
+      if (closed || queued) return;
+      queued = true;
+      queue.current.push(request);
+      playNext();
     }
 
-    function append(text: string) {
+    function send(text: string, localOpening = false) {
+      const phrase = text.trim();
+      if (!phrase || !/[\p{L}\p{N}]/u.test(phrase)) return;
+      window.clearTimeout(waitingTimer);
+      if (!localOpening) request.waitingForAI = false;
+      writer.enqueue(phrase);
+      start();
+    }
+
+    function append(text: string, localOpening = false) {
       if (closed) return;
       pending += text;
       let start = 0;
       for (const match of pending.matchAll(sentenceBreak)) {
         const end = match.index + match[0].length;
-        send(pending.slice(start, end));
+        send(pending.slice(start, end), localOpening);
         start = end;
       }
       pending = pending.slice(start);
@@ -449,7 +459,8 @@ export function useSpeechPlayback(
     job.onStarted = undefined;
   }
 
-  function speakPhrase(synthesis: SpeechSynthesis, text: string, voice: SpeechSynthesisVoice, rate: number, job: Playback) {
+  function speakPhrase(synthesis: SpeechSynthesis, text: string, voice: SpeechSynthesisVoice, rate: number, job: Playback,
+    prompt = false) {
     return new Promise<void>((resolve, reject) => {
       const pronounced = text.replace(initialism, value => " " + Array.from(value.toUpperCase().replace("/", "")).join(" ") + " ");
       const utterance = new SpeechSynthesisUtterance(pronounced.trim());
@@ -465,7 +476,7 @@ export function useSpeechPlayback(
       };
       utterance.onstart = () => {
         window.clearTimeout(startTimer);
-        job.onSegment?.(text.length, Math.round(text.length * 240 / rate));
+        if (!prompt) job.onSegment?.(text.length, Math.round(text.length * 240 / rate));
         markPlaying(job);
       };
       utterance.onend = () => { reset(); resolve(); };
@@ -508,11 +519,28 @@ export function useSpeechPlayback(
 
     const reader = request.phrases.getReader();
     job.controller.signal.addEventListener("abort", request.cancel, { once: true });
+    let playedOpening = false;
     try {
       while (!job.controller.signal.aborted) {
+        // The initial wait elapsed before queueing. After a local summary, count from its end.
+        let prompt: Promise<void> | undefined;
+        const timer = request.waitingForAI ? window.setTimeout(() => {
+          if (!request.waitingForAI || job.controller.signal.aborted) return;
+          request.waitingForAI = false;
+          prompt = speakPhrase(synthesis, "小智正在思考中，请稍候", voice, request.rate, job, true)
+            .catch(() => {}) // A failed hint must not discard the answer.
+            .finally(() => { if (active.current === job) setStatus("preparing"); });
+        }, playedOpening ? thinkingDelay : 0) : undefined;
         const { done, value } = await reader.read();
+        window.clearTimeout(timer);
+        if (prompt) {
+          job.stop?.();
+          await prompt;
+        }
         if (done || job.controller.signal.aborted) break;
         await speakPhrase(synthesis, value, voice, request.rate, job);
+        playedOpening = true;
+        if (request.waitingForAI && active.current === job) setStatus("preparing");
       }
     } finally {
       job.controller.signal.removeEventListener("abort", request.cancel);

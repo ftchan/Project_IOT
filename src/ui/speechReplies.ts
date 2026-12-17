@@ -34,9 +34,9 @@ export type OperationAnswer = {
   notes: string[];
 };
 export type ReplyAudioResult = { audio?: string; audioError?: string };
-type ReplyOptions = { engine: SpeechEngine; onDelta?(text: string): void };
+type ReplyOptions = { engine: SpeechEngine; onDelta?(text: string, localOpening?: boolean): void };
 type StreamMessage<T> =
-  | { type: "delta"; text: string }
+  | { type: "delta"; text: string; localOpening?: boolean }
   | { type: "complete"; result: T }
   | { type: "error"; message: string };
 
@@ -66,7 +66,7 @@ export async function loadPlaybackSettings(signal: AbortSignal) {
   return response.json() as Promise<PlaybackSettings>;
 }
 
-async function requestReply<T>(url: string, body: object, signal: AbortSignal, fallback: string, onDelta?: (text: string) => void) {
+async function requestReply<T>(url: string, body: object, signal: AbortSignal, fallback: string, onDelta?: ReplyOptions["onDelta"]) {
   const response = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -96,7 +96,7 @@ async function requestReply<T>(url: string, body: object, signal: AbortSignal, f
         const message = JSON.parse(event.slice(5)) as StreamMessage<T>;
         if (message.type === "complete") return message.result;
         if (message.type === "error") throw new Error(message.message);
-        if (message.type === "delta") onDelta?.(message.text);
+        if (message.type === "delta") onDelta?.(message.text, message.localOpening);
       }
       scanned = Math.max(0, pending.length - 1);
     }

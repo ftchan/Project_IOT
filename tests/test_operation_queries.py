@@ -1025,6 +1025,38 @@ class OperationQueriesTest(TestCase):
         self.assertTrue({29.95, 30}.issubset(times))
         self.assertTrue({332 / 20, 333 / 20}.issubset(times))
 
+    def test_system_speech_starts_latest_trajectory_before_ai_and_keeps_prefix_on_timeout(self):
+        ask = assistant_router(self.archive, self.workcell).routes[0].endpoint
+        config = Configuration(ai=AISettings(apiUrl="https://api.deepseek.com", model="test-model"))
+        body = OperationQuestion(question="分析最近一次的作业轨迹")
+
+        async def collect(upstream):
+            response = ask(body, stream=True, audio=False)
+            first = json.loads((await anext(response.body_iterator))[5:])
+            upstream.assert_not_called()
+            self.assertEqual(first["type"], "delta")
+            self.assertTrue(first["localOpening"])
+            self.assertIn("采样点", first["text"])
+            self.assertTrue(first["text"].endswith("。\n"))
+            return [first] + [json.loads(event[5:]) async for event in response.body_iterator]
+
+        for timeout in (False, True):
+            with patch("server.operation_assistant.read_config", return_value=config), patch(
+                "server.operation_assistant.stream_completion",
+                side_effect=HTTPException(504, "超时") if timeout else None,
+                return_value=iter([('{"text":"请复核点胶段。"}', "stop")]),
+            ) as upstream:
+                events = asyncio.run(collect(upstream))
+            upstream.assert_called_once()
+            result = events[-1]["result"]
+            text = result["answer"]["text"]
+            self.assertEqual(text.count(events[0]["text"]), 1)
+            if timeout:
+                self.assertTrue(result["local"])
+                self.assertIn("超时", result["answer"]["notes"][0])
+            else:
+                self.assertEqual(text, "".join(event["text"] for event in events[:-1]))
+
     def test_json_mode_retries_blank_then_parses_data_and_documents(self):
         data = [self.query("duration", stage=["dispense"])]
         answer = {"title": "作业时长", "text": "观测跨度 4 秒。",

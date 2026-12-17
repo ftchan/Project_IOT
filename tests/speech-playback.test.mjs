@@ -137,6 +137,91 @@ function installPlaybackDom(dom, fetch) {
   };
 }
 
+test("system speech prompts once after five silent seconds and yields to the first speakable answer", async t => {
+  const vite = await createServer({
+    configFile: false, appType: "custom", optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, ws: false, hmr: false, watch: null },
+  });
+  t.after(() => vite.close());
+  const { useSpeechPlayback } = await vite.ssrLoadModule("/src/ui/useSpeechPlayback.ts");
+  const dom = new JSDOM("<div></div>", { url: "http://localhost/" });
+  const restore = installPlaybackDom(dom, async () => Response.json({ voices: [] }));
+  const root = createRoot(document.querySelector("div"));
+  t.after(async () => { await act(async () => root.unmount()); dom.window.close(); restore(); });
+  const spoken = [], captions = [];
+  let current, playback;
+  const timers = new Map();
+  let id = 0;
+  window.setTimeout = (callback, delay) => { timers.set(++id, { callback, delay }); return id; };
+  window.clearTimeout = key => timers.delete(key);
+  const fire = delay => act(async () => {
+    for (const [key, item] of [...timers]) {
+      if (item.delay === delay && timers.delete(key)) item.callback();
+    }
+  });
+  window.speechSynthesis = {
+    getVoices: () => [{ lang: "zh-CN", localService: true }],
+    speak(next) {
+      assert.equal(current, undefined);
+      current = next;
+      spoken.push(next.text);
+      next.onstart();
+    },
+    cancel() { current = undefined; },
+  };
+  const end = () => act(async () => { const done = current; current = undefined; done.onend(); });
+  function Player() {
+    playback = useSpeechPlayback(async () => true, () => {});
+    return null;
+  }
+  await act(async () => root.render(createElement(Player)));
+  const start = () => playback.streamSystem(1, { waitingForAI: true, onSegment: length => captions.push(length) });
+  const hint = "小智正在思考中，请稍候";
+  const slow = start();
+  slow.append("第一");
+  assert.deepEqual(spoken, []);
+  await fire(5000);
+  await fire(0);
+  assert.equal(current.text, hint);
+  assert.deepEqual(captions, []);
+  await act(async () => slow.append("句。"));
+  assert.equal(current.text, "第一句。");
+  assert.deepEqual(captions, [4]);
+  await end();
+  await fire(5000);
+  assert.deepEqual(spoken, [hint, "第一句。"]);
+  await act(async () => slow.finish());
+
+  const local = start();
+  await act(async () => local.append("本机统计。", true));
+  await fire(5000);
+  assert.equal(current.text, "本机统计。");
+  await end();
+  await fire(5000);
+  assert.equal(current.text, hint);
+  await act(async () => local.finish("分析完成。"));
+  assert.equal(current.text, "分析完成。");
+  await end();
+
+  const verySlow = start();
+  await fire(5000);
+  await fire(0);
+  await end();
+  assert.equal(playback.status, "preparing");
+  await fire(5000);
+  assert.equal(current, undefined);
+  await act(async () => verySlow.finish("本机结果。"));
+  await end();
+
+  const cancelled = start();
+  cancelled.cancel();
+  await act(async () => start().finish("很快。"));
+  await end();
+  await fire(5000);
+  await fire(0);
+  assert.deepEqual(spoken, [hint, "第一句。", "本机统计。", hint, "分析完成。", hint, "本机结果。", "很快。"]);
+});
+
 test("parallel playback instances serialize announcements, skip duplicates, and release on stop", async t => {
   const vite = await createServer({
     configFile: false, appType: "custom", optimizeDeps: { noDiscovery: true, include: [] },
